@@ -101,7 +101,7 @@ end
 
 function _coil_terms(pe::PerturbedEquilibriumState)
     ffs = pe.response.ffs
-    terms = ForcingTerms._rmp_terms(pe.forcing)
+    terms = ForcingTerms._field_terms(pe.forcing)
     coils = Vector{_CoilTerm}(undef, length(terms))
     for (i, t) in enumerate(terms)
         cfg = ForcingTerms.CoilConfig(t.ctrl)
@@ -440,10 +440,10 @@ end
 _surface_source(f::MagneticField) = only(src for src in f.sources if src isa _SurfaceSource)
 
 # Exterior B_ext exists off-surface only when every forcing term carries 3D coil geometry (file/spectrum modes live only on psilim).
-_has_coils(rmp::ForcingTerms.RMPField) = all(t -> t isa ForcingTerms.RMPSource && t.ctrl.forcing_data_format == "coil", ForcingTerms._rmp_terms(rmp))
+_has_coils(field::ForcingTerms.ForcingField) = all(t -> t isa ForcingTerms.ForcingSource && t.ctrl.forcing_data_format == "coil", ForcingTerms._field_terms(field))
 _has_coils(::Nothing) = false
 
-_is_replayable_coil(f) = f isa ForcingTerms.RMPSource && f.scale == 1 && f.ctrl.forcing_data_format == "coil"
+_is_replayable_coil(f) = f isa ForcingTerms.ForcingSource && f.scale == 1 && f.ctrl.forcing_data_format == "coil"
 _is_replayable_coil(δB::PerturbedField) = δB.coil !== nothing && any(s -> s isa _CoilSource && s.replayable, δB.coil.sources)
 
 @inline function _rz(equil, psi, theta, hint=(Ref(1), Ref(1)))
