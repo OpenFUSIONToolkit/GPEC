@@ -112,7 +112,8 @@ The energy matrices are power-normalized: the eigenmode energies are the general
 ## Integration domain
 
 The integration runs from the axis (`qlow` sets the inner edge) to `psilim`, the flux of the target safety factor `qlim`.
-`qlim` starts at `min(qmax, qhigh)`, with `qmax` the value of q at the equilibrium's `psihigh`.
+`qlim` starts at `min(qmax, qhigh)`, with `qmax` the largest q on the equilibrium grid.
+When `qlim` reaches `qmax`, the domain ends at `psihigh` and `qlim` is q there, which lies below `qmax` when q peaks inside the plasma.
 With `truncate_at_rational_offset = true` (the default, for diverted equilibria where q diverges at the separatrix), `qlim` moves to `(m_last + rational_offset_fraction)/n`, a fixed fraction of a rational spacing past the last surface, stepped back by `1/n` until it no longer exceeds the bound it started from; a bound that falls on a rational, or less than `rational_offset_fraction/n` above one, therefore excludes that surface.
 With `truncate_at_rational_offset = false` (limited or analytic equilibria with finite edge q), `qhigh` and `psihigh` set the domain directly.
 
