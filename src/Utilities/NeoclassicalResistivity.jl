@@ -178,8 +178,8 @@ end
 """
     trapped_fraction(avg_B, avg_Bsq, B_max, avg_fh) -> Float64
 
-Lin-Liu & Miller 1995, Phys. Plasmas **2**, 1666: f_t ≈ 0.75 f_tu + 0.25 f_tl, the weighted upper and lower
-bounds, with h = B / B_max and f(h) = h⁻² (1 − √(1 − h) · (1 + h/2)):
+Lin-Liu & Miller 1995, Phys. Plasmas **2**, 1666, Eqs. 18-19: f_t ≈ 0.75 f_tu + 0.25 f_tl, the weighted upper
+(Eq. 4) and lower (Eq. 7) bounds, with h = B / B_max and f(h) = h⁻² (1 − √(1 − h) · (1 + h/2)):
 
 ```
 f_tu = 1 − ⟨h²⟩ / ⟨h⟩² · (1 − √(1 − ⟨h⟩) · (1 + ⟨h⟩/2))
