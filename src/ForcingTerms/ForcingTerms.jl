@@ -361,10 +361,12 @@ unit-norm `Φ_x` convention the response consumes, plus a complex weight. Built 
 
 ## Fields
 
+  - `name::String` - The source's name in the results (default `"spectrum"`).
   - `modes::Vector{ForcingMode}` - The control-surface spectrum, copied at construction.
   - `scale::ComplexF64` - The leaf's weight in a linear combination, as for [`ForcingFile`](@ref).
 """
 struct ForcingSpectrum <: ForcingField
+    name::String
     modes::Vector{ForcingMode}
     scale::ComplexF64
 end
@@ -423,9 +425,8 @@ const _NORMALIZATIONS = ("normal_field_T", "sfl_flux_Wb", "unit_flux")
 # Read a forcing-mode file now, so a missing or malformed file fails when the source is built.
 function _check_forcing_file(path::AbstractString, format::AbstractString)
     isfile(path) || throw(ArgumentError("ForcingField: no forcing file at $path"))
-    modes = ForcingMode[]
-    tag = try
-        load_forcing_data!(modes, path, format)
+    sources = try
+        load_forcing_sources(path, format)
     catch err
         throw(
             ArgumentError(
@@ -435,8 +436,12 @@ function _check_forcing_file(path::AbstractString, format::AbstractString)
             )
         )
     end
-    isempty(modes) && throw(ArgumentError("ForcingField: $path holds no forcing modes"))
-    tag in _NORMALIZATIONS || throw(ArgumentError("ForcingField: $path declares normalization \"$tag\"; use one of $(join(_NORMALIZATIONS, ", "))"))
+    for src in sources
+        label = length(sources) == 1 ? path : "source \"$(src.name)\" of $path"
+        isempty(src.modes) && throw(ArgumentError("ForcingField: $label holds no forcing modes"))
+        src.normalization in _NORMALIZATIONS ||
+            throw(ArgumentError("ForcingField: $label declares normalization \"$(src.normalization)\"; use one of $(join(_NORMALIZATIONS, ", "))"))
+    end
     return nothing
 end
 
@@ -509,10 +514,10 @@ function ForcingField(materials::Vector{MagneticMaterial}; groups=nothing, mthet
 end
 ForcingField(material::MagneticMaterial; kwargs...) = ForcingField([material]; kwargs...)
 
-function ForcingField(modes::Vector{ForcingMode}; scale::Number=1.0)
+function ForcingField(modes::Vector{ForcingMode}; name::AbstractString="spectrum", scale::Number=1.0)
     isempty(modes) && throw(ArgumentError("ForcingField: a spectrum needs at least one forcing mode"))
     all(m -> isfinite(m.amplitude), modes) || throw(ArgumentError("ForcingField: a spectrum amplitude is not finite"))
-    return ForcingSpectrum([ForcingMode(; n=mode.n, m=mode.m, amplitude=mode.amplitude) for mode in modes], ComplexF64(scale))
+    return ForcingSpectrum(String(name), [ForcingMode(; n=mode.n, m=mode.m, amplitude=mode.amplitude) for mode in modes], ComplexF64(scale))
 end
 
 """
@@ -526,25 +531,70 @@ Base.:-(a::ForcingField) = -1 * a
 Base.:-(a::ForcingField, b::ForcingField) = a + (-1 * b)
 Base.:*(c::Number, f::ForcingFile) = ForcingFile(f.path, f.format, ComplexF64(c) * f.scale)
 Base.:*(c::Number, f::ForcingCoils) = ForcingCoils(f.config, ComplexF64(c) * f.scale)
-Base.:*(c::Number, f::ForcingSpectrum) = ForcingSpectrum(f.modes, ComplexF64(c) * f.scale)
+Base.:*(c::Number, f::ForcingSpectrum) = ForcingSpectrum(f.name, f.modes, ComplexF64(c) * f.scale)
 Base.:*(c::Number, f::ForcingMagneticMaterial) = ForcingMagneticMaterial(f.materials, f.groups, f.mtheta, f.nzeta, ComplexF64(c) * f.scale)
 Base.:*(c::Number, f::ForcingFieldSum) = ForcingFieldSum([c * t for t in f.terms])
 Base.:*(f::ForcingField, c::Number) = c * f
 
 """
-    snapshot_forcing_modes(f::ForcingFile; verbose=false) -> Tuple{Vector{ForcingMode},String}
+    load_forcing_sources(path, format) -> Vector{@NamedTuple{name::String, kind::String, modes::Vector{ForcingMode}, normalization::String}}
 
-The raw forcing modes of the file `f` and their normalization tag, so they land in
-`Input/RawInputs/ForcingTerms/` alongside the TOML blob. They feed only the writer:
-the PE stage reads and normalizes the forcing file itself.
+The forcing sources of a forcing-mode file, in order: one, named after the file, for an ASCII table or for an HDF5 file
+with its modes at the root; otherwise one per group of the multi-source layout written by
+[`save_forcing_sources_to_h5`](@ref). `kind` is the replay kind recorded with a source, `""` when none is.
 """
-function snapshot_forcing_modes(f::ForcingFile; verbose::Bool=false)
-    modes = ForcingMode[]
-    normalization = load_forcing_data!(modes, f.path, f.format, verbose)
-    return modes, normalization
+function load_forcing_sources(path::AbstractString, format::AbstractString)
+    if format != "hdf5"
+        modes = ForcingMode[]
+        normalization = load_forcing_data!(modes, String(path), String(format))
+        return [(; name=basename(path), kind="", modes, normalization)]
+    end
+    isfile(path) || error("Forcing data file not found: $path")
+    return h5open(f -> load_forcing_sources_from_h5_group(f, basename(path)), path, "r")
 end
 
+"""
+    load_forcing_sources_from_h5_group(group, name) -> Vector{@NamedTuple{name::String, kind::String, modes::Vector{ForcingMode}, normalization::String}}
+
+The forcing sources of an open HDF5 group: the single source `name` when the group holds `n`, `m`, `amplitude_real` and
+`amplitude_imag`, otherwise one per entry of its `source_name` dataset, each a subgroup in that layout.
+"""
+function load_forcing_sources_from_h5_group(group, name::AbstractString)
+    haskey(group, "n") && return [_read_forcing_source(group, name)]
+    haskey(group, "source_name") || error("a forcing group holds modes (n, m, amplitude_real, amplitude_imag) or a source_name list of source groups")
+    return [_read_forcing_source(group[source], source) for source in read(group, "source_name")]
+end
+
+function _read_forcing_source(group, name::AbstractString)
+    modes = ForcingMode[]
+    normalization = load_forcing_from_h5_group!(modes, group)
+    kind = haskey(HDF5.attrs(group), "kind") ? String(HDF5.attrs(group)["kind"]) : ""
+    return (; name=String(name), kind, modes, normalization)
+end
+
+"""
+    save_forcing_sources_to_h5(sources, group)
+
+Write named forcing sources to an open HDF5 group in the multi-source layout: a `source_name` dataset giving their order
+and one subgroup per source holding the datasets and `normalization` attribute of [`save_forcing_to_h5`](@ref), plus a
+`kind` attribute. Each source has the fields `name`, `kind`, `modes` and `normalization`.
+"""
+function save_forcing_sources_to_h5(sources, group)
+    names = String[s.name for s in sources]
+    allunique(names) || throw(ArgumentError("forcing source names must be unique, got $(join(names, ", "))"))
+    for name in names
+        (isempty(name) || occursin('/', name) || name in (".", "source_name")) && throw(ArgumentError("\"$name\" cannot name a forcing source group"))
+    end
+    group["source_name"] = names
+    for s in sources
+        g = create_group(group, s.name)
+        save_forcing_to_h5(s.modes, g; s.normalization)
+        HDF5.attrs(g)["kind"] = s.kind
+    end
+    return nothing
+end
 
 export ForcingTermsControl, ForcingMode, ForcingField, load_forcing_data!, save_forcing_to_h5, load_forcing_from_h5_group!
+export load_forcing_sources, load_forcing_sources_from_h5_group, save_forcing_sources_to_h5
 
 end # module ForcingTerms

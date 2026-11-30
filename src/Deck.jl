@@ -678,15 +678,24 @@ function deck_sections(ffs::ForceFreeStatesResult)
     return sections
 end
 
-# A single unweighted source is its own [ForcingTerms]; any other field replays from the modes its save records.
+# Coil sets at unit weight are stated by their blocks, so a replay rebuilds them from their stored geometry; a single
+# unweighted forcing file by its path; every other source replays from what its save records.
 function deck_sections(pe::PerturbedEquilibrium.PerturbedEquilibriumState)
     resp, forcing = pe.response, pe.forcing
     table = Dict{String,Any}("compute_singular_coupling" => resp.compute_singular_coupling,
         "compute_torque_response" => resp.compute_torque_response, "regularization_width" => pe.regularization_width)
     sections = Dict{String,Any}("PerturbedEquilibrium" => table)
     forcing === nothing && return sections
-    sections["ForcingTerms"] =
-        forcing isa Union{ForcingTerms.ForcingFile,ForcingTerms.ForcingCoils} && forcing.scale == 1 ? _forcing_table(forcing) :
-        Dict{String,Any}("forcing_data_format" => "hdf5", "forcing_data_file" => _RECORDED_FORCING)
+    terms = ForcingTerms._field_terms(forcing)
+    unit_coils = [t for t in terms if t isa ForcingTerms.ForcingCoils && t.scale == 1]
+    coils = length(unit_coils) == 1 ? only(unit_coils) : nothing
+    rest = [t for t in terms if t !== coils]
+    table = coils === nothing ? Dict{String,Any}() : _forcing_table(coils)
+    if length(rest) == 1 && only(rest) isa ForcingTerms.ForcingFile && only(rest).scale == 1
+        merge!(table, _forcing_table(only(rest)))
+    elseif !isempty(rest)
+        merge!(table, Dict{String,Any}("forcing_data_format" => "hdf5", "forcing_data_file" => _RECORDED_FORCING))
+    end
+    sections["ForcingTerms"] = table
     return sections
 end

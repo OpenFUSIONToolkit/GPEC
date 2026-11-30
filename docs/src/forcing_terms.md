@@ -37,6 +37,10 @@ h5open("forcing.h5", "w") do f
 end
 ```
 
+An HDF5 file may instead hold several named sources: a `source_name` dataset listing them in order and one group per source in the layout above, each with its own `normalization`.
+Each becomes its own forcing source of the run, under its name; `save_forcing_sources_to_h5` writes the layout and `load_forcing_sources` reads either one.
+A replay's `<stem>_forcing.h5` is such a file.
+
 ## Coils
 
 Coil sets compute the field from coil geometry: the plasma boundary is sampled on an `mtheta_coil × nzeta_coil` grid, the Biot–Savart field of every coil set is evaluated there, projected onto the normal flux and Fourier decomposed.

@@ -14,7 +14,7 @@ import ..ForceFreeStates
 import ..ForceFreeStates: SolutionProfiles, ForceFreeStatesResult, MatrixSplines, MetricData
 import ..Vacuum
 import ..ForcingTerms
-import ..ForcingTerms: ForcingMode, CoilSet, load_forcing_data!, convert_forcing_normalization
+import ..ForcingTerms: ForcingMode, CoilSet, convert_forcing_normalization
 import ..Utilities
 import ..Utilities.FourierTransforms
 
@@ -116,8 +116,7 @@ function perturbed_equilibrium(
     verbose::Bool=false,
     coil_sets::Union{Nothing,Vector{CoilSet}}=nothing
 )
-    # Injected coil geometry (gpec.h5 replay with `--coil-source coils`) lets the coil field
-    # be recomputed from stored geometry without the .dat/.h5 files.
+    # Injected coil geometry (a gpec.h5 replay) lets the coil field be recomputed without the .dat/.h5 files.
     pe_state = compute_perturbed_equilibrium(resp, field; regularization_width, verbose,
         preloaded_coil_sets=coil_sets === nothing ? CoilSet[] : copy(coil_sets))
 
@@ -148,9 +147,9 @@ function compute_perturbed_equilibrium(
     preloaded_coil_sets::Vector{CoilSet}=CoilSet[]
 )::PerturbedEquilibriumState
     ffs = resp.ffs
-    sources, coil_sets = materialize_forcing_modes(ffs, forcing; preloaded_coil_sets, verbose)
+    sources, coil_sets, replay = materialize_forcing_modes(ffs, forcing; preloaded_coil_sets, verbose)
     state = PerturbedEquilibriumState(; response=resp, forcing, forcing_modes=_total_forcing(sources),
-        source_names=_unique_names(first.(sources)), source_modes=last.(sources),
+        source_names=_unique_names(first.(sources)), source_modes=last.(sources), source_replay=replay,
         coil_sets=isempty(coil_sets) ? preloaded_coil_sets : coil_sets, regularization_width=Float64(regularization_width))
 
     isempty(resp.permeability_flux) || apply_response!(state; verbose)
@@ -190,15 +189,21 @@ function _grouped_sources(labels::Vector{String}, member_modes::Vector{Vector{Fo
     end
 end
 
+# What a replay reads back for one source: see `PerturbedEquilibriumState.source_replay`.
+const _SourceReplay = @NamedTuple{kind::String, modes::Vector{ForcingMode}, normalization::String}
+
+_replay_as(kind::String, sources) = _SourceReplay[(; kind, modes, normalization="unit_flux") for (_, modes) in sources]
+
 """
     materialize_forcing_modes(ffs, field; preloaded_coil_sets=CoilSet[], verbose=false)
-        -> (sources::Vector{Pair{String,Vector{ForcingMode}}}, coil_sets::Vector{CoilSet})
+        -> (sources::Vector{Pair{String,Vector{ForcingMode}}}, coil_sets::Vector{CoilSet}, replay)
 
 The control-surface spectrum of each forcing source of `field`, in the unit-norm Φ_x convention the response consumes,
 on the control surface `ffs.psilim` for every toroidal mode of the solve, with each leaf's weight applied. A source is a
-coil set, a forcing file (named after it), a spectrum literal (`"spectrum"`) or a magnetic material set; sets sharing a
-`group` are one source named by it. A sum concatenates its leaves' sources. The second return value is the coil geometry
-used, which the writer snapshots for replay (`preloaded_coil_sets` replaces it on the gpec.h5 replay path).
+coil set, a source of a forcing file (a single-source file is named after it), a spectrum literal (named by it) or a
+magnetic material set; sets sharing a `group` are one source named by it. A sum concatenates its leaves' sources. The
+second return value is the coil geometry used, which the writer snapshots for replay (`preloaded_coil_sets` replaces it
+on the gpec.h5 replay path); the third is what a replay of each source reads back, as `PerturbedEquilibriumState.source_replay`.
 """
 function materialize_forcing_modes(
     ffs::ForceFreeStatesResult,
@@ -218,20 +223,29 @@ function materialize_forcing_modes(
             append!(per_set[k], ForcingTerms.coil_forcing_modes(cs, grid, n, ffs.mlow, ffs.mhigh))
         end
     end
-    return _grouped_sources(labels, per_set, field.scale), coil_sets
+    sources = _grouped_sources(labels, per_set, field.scale)
+    return sources, coil_sets, _replay_as(field.scale == 1 ? "coils" : "modes", sources)
 end
 
 function materialize_forcing_modes(ffs::ForceFreeStatesResult, field::ForcingTerms.ForcingFile; verbose::Bool=false, kwargs...)
-    file_modes = ForcingMode[]
-    norm_tag = load_forcing_data!(file_modes, field.path, field.format, verbose)
-    modes = ForcingMode[]
-    for n in ffs.nlow:ffs.nhigh
-        modes_n = filter(m -> m.n == n, file_modes)
-        isempty(modes_n) && continue
-        # Normalize on the same control surface as the coil field: psilim, the integration limit.
-        append!(modes, convert_forcing_normalization(modes_n, norm_tag, ffs.equil, n, ffs.mlow:ffs.mhigh; psi=ffs.psilim))
+    file_sources = ForcingTerms.load_forcing_sources(field.path, field.format)
+    verbose && @info "Loaded $(length(file_sources)) forcing source(s) from $(field.path)"
+    per_source = map(file_sources) do src
+        modes = ForcingMode[]
+        for n in ffs.nlow:ffs.nhigh
+            modes_n = filter(m -> m.n == n, src.modes)
+            isempty(modes_n) && continue
+            # Normalize on the same control surface as the coil field: psilim, the integration limit.
+            append!(modes, convert_forcing_normalization(modes_n, src.normalization, ffs.equil, n, ffs.mlow:ffs.mhigh; psi=ffs.psilim))
+        end
+        modes
     end
-    return _grouped_sources([basename(field.path)], [modes], field.scale), ForcingTerms.CoilSet[]
+    sources = _grouped_sources([src.name for src in file_sources], per_source, field.scale)
+    # At unit weight a replay reads the file's own modes and normalizes them against its equilibrium, as this run did.
+    replay =
+        field.scale == 1 && length(sources) == length(file_sources) ?
+        _SourceReplay[(; kind="file", src.modes, src.normalization) for src in file_sources] : _replay_as("modes", sources)
+    return sources, ForcingTerms.CoilSet[], replay
 end
 
 function materialize_forcing_modes(ffs::ForceFreeStatesResult, field::ForcingTerms.ForcingMagneticMaterial; verbose::Bool=false, kwargs...)
@@ -246,11 +260,13 @@ function materialize_forcing_modes(ffs::ForceFreeStatesResult, field::ForcingTer
             append!(per_set[k], ForcingTerms.material_forcing_modes(field.materials[k:k], magnetizations[k:k], equil, cfg, n, ffs.mlow, ffs.mhigh; psi=ffs.psilim))
         end
     end
-    return _grouped_sources(labels, per_set, field.scale), ForcingTerms.CoilSet[]
+    sources = _grouped_sources(labels, per_set, field.scale)
+    return sources, ForcingTerms.CoilSet[], _replay_as("modes", sources)
 end
 
 function materialize_forcing_modes(::ForceFreeStatesResult, field::ForcingTerms.ForcingSpectrum; kwargs...)
-    return _grouped_sources(["spectrum"], [field.modes], field.scale), ForcingTerms.CoilSet[]
+    sources = _grouped_sources([field.name], [field.modes], field.scale)
+    return sources, ForcingTerms.CoilSet[], _replay_as("modes", sources)
 end
 
 function materialize_forcing_modes(ffs::ForceFreeStatesResult, field::ForcingTerms.ForcingFieldSum;
@@ -258,12 +274,14 @@ function materialize_forcing_modes(ffs::ForceFreeStatesResult, field::ForcingTer
     verbose::Bool=false)
     sources = Pair{String,Vector{ForcingMode}}[]
     coil_sets = ForcingTerms.CoilSet[]
+    replay = _SourceReplay[]
     for term in field.terms
-        term_sources, term_coils = materialize_forcing_modes(ffs, term; verbose=verbose)
+        term_sources, term_coils, term_replay = materialize_forcing_modes(ffs, term; preloaded_coil_sets, verbose)
         append!(sources, term_sources)
         append!(coil_sets, term_coils)
+        append!(replay, term_replay)
     end
-    return sources, coil_sets
+    return sources, coil_sets, replay
 end
 
 end # module PerturbedEquilibrium

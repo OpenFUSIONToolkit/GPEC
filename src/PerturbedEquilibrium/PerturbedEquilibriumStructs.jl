@@ -170,6 +170,10 @@ The perturbed equilibrium driven by one external field: the forcing materialized
   - `source_names::Vector{String}` - The forcing sources whose spectra sum to `forcing_modes`: one per coil set, forcing file,
     spectrum literal and magnetic material set, sets sharing a `group` as one source named by it `[nsource]`.
   - `source_modes::Vector{Vector{ForcingMode}}` - Each source's materialized control-surface forcing Φ_x `[nsource]`.
+  - `source_replay` - What a replay of each source reads back `[nsource]`, as named tuples of `kind`, `modes` and
+    `normalization`: `"coils"` for a coil set at unit weight, rebuilt from its stored geometry (`modes` is its Φ_x);
+    `"file"` for a source of a forcing file at unit weight, the file's modes and normalization; `"modes"` otherwise,
+    its Φ_x with normalization `"unit_flux"`.
   - `coil_sets::Vector{CoilSet}` - Coil geometry used (coil-format forcing); captured for the gpec.h5 rerun snapshot.
   - `regularization_width::Float64` - Width the profiles were reconstructed with (Fortran `reg_spot`): 0, no
     regularization (Fortran `reg_flag = f`). Set it, typically to 0.05, only to drive KineticForces with an
@@ -233,6 +237,8 @@ Torque response (kinetic forward solves with `compute_torque_response`):
     forcing_modes::Vector{ForcingMode} = ForcingMode[]
     source_names::Vector{String} = String[]
     source_modes::Vector{Vector{ForcingMode}} = Vector{ForcingMode}[]
+    source_replay::Vector{@NamedTuple{kind::String, modes::Vector{ForcingMode}, normalization::String}} =
+        @NamedTuple{kind::String, modes::Vector{ForcingMode}, normalization::String}[]
     coil_sets::Vector{CoilSet} = CoilSet[]
     regularization_width::Float64 = 0.0
 

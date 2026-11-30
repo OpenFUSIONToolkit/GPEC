@@ -88,11 +88,11 @@ Each save records in `Input/gpec_toml_raw` the deck sections that state the prob
 
 ```bash
 ./gpec gpec.h5                 # main(["gpec.h5"]) in Julia
-./gpec gpec.h5 --coil-source coils
 ```
 
-A coil run is replayed either from the stored deck coil configuration (`--coil-source forcing-modes`, the default, which needs the original geometry files) or from the coil geometry stored under `Input/RawInputs/Coils/` (`--coil-source coils`, which needs no original files and allows the equilibrium to be overridden).
-A forcing file is replayed from its raw contents under `Input/RawInputs/ForcingTerms/`, and a forcing no deck can state (a weighted field, a spectrum or a sum) from the control-surface modes the save records.
+Every forcing source is replayed under its own name.
+Coil sets the deck states are rebuilt from the geometry stored under `Input/RawInputs/Coils/`, so no original files are needed and the equilibrium may be overridden.
+Every other source is replayed from what `Input/RawInputs/ForcingTerms/<source>/` records for it: a forcing file's raw contents, renormalized against the replay's equilibrium, or the control-surface modes of anything else (a material set, a weighted field, a spectrum).
 
 ## Equilibrium and kinetic profiles
 
