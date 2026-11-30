@@ -53,7 +53,8 @@ with `perturbed_equilibrium(resp, rmp)` as many times as needed.
 A result without a ξ solution leaves the operators empty: the step warns and is skipped. A result without
 the free-boundary δW is an error (it needs `vac_flag`, and for Galerkin also `error_field_response`), and so is
 a solve with a wall: the surface inductance is free-space, and the response needs Λ from the same no-wall vacuum.
-A `:matched` result gets only the `_asymptotic` singular-coupling metrics and the penetrated field.
+A `:matched` result gets only the `_asymptotic` singular-coupling metrics and the penetrated field. A result whose least
+stable free-boundary eigenvalue is negative (ideal-unstable without a wall) warns that the response is not physical.
 """
 function plasma_response(ffs::ForceFreeStatesResult; compute_singular_coupling::Bool=true, compute_torque_response::Bool=false,
     verbose::Bool=false)::PlasmaResponse
@@ -67,6 +68,10 @@ function plasma_response(ffs::ForceFreeStatesResult; compute_singular_coupling::
             "plasma_response needs the free-boundary δW, which this $(ffs.integrator) result does not carry: solve with " *
             "vac_flag=true (and Galerkin(; error_field_response=true) for a Galerkin solve)"
         )
+    e1 = real(first(ffs.free_boundary.et))
+    e1 < 0 &&
+        @warn "The least stable free-boundary eigenvalue is $(@sprintf("%.3g", e1)) < 0: the plasma is ideal-unstable without a wall, " *
+              "so it has no perturbed equilibrium and the response is not physical. Move the edge (truncate_at_dW_peak) or change the equilibrium."
 
     m_modes, n_modes = mode_arrays(ffs)
     # A run has at most one ξ solution, already closed at the rationals and carrying populated

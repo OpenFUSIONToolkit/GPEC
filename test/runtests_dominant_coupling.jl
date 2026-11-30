@@ -199,6 +199,12 @@ include("h5_metadata_check.jl")
             resp = riccati_run(dir, 0.1).resp
             @test norm(resp.C_delta_mn[1, :]) < 0.9 * norm(resp.C_delta_mn_asymptotic[1, :])
         end
+
+        # Past the no-wall limit the least stable free-boundary eigenvalue is negative and the response warns.
+        mktempdir() do dir
+            run = @test_logs (:warn, r"ideal-unstable without a wall") match_mode = :any riccati_run(dir, 0.4)
+            @test real(run.ffs.free_boundary.et[1]) < 0
+        end
     end
 end
 
