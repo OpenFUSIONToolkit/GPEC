@@ -208,6 +208,7 @@ end
 # Coil-forcing helpers; these depend on ForcingTermsControl and ForcingMode defined above.
 include("CoilGeometry.jl")
 include("BiotSavart.jl")
+include("TriangleKernel.jl")
 include("MagneticMaterial.jl")
 include("CoilFourier.jl")
 

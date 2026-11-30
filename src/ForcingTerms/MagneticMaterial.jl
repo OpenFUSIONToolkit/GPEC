@@ -222,8 +222,8 @@ function compute_magnetic_material_field!(
         r = SVector(obs_R[i] * cp, obs_R[i] * sp, obs_Z[i])
         _check_outside(material, lo, hi, r)
         H = zero(SVector{3,Float64})
-        for f in faces
-            H += f.σ * _triangle_kernel(r, f)
+        for (f, σ) in faces
+            H += σ * _triangle_kernel(r, f)
         end
         B_R[i] = MU0_OVER_4PI * (H[1] * cp + H[2] * sp)
         B_phi[i] = MU0_OVER_4PI * (-H[1] * sp + H[2] * cp)
@@ -251,8 +251,7 @@ function _check_outside(material::MagneticMaterial, lo, hi, r)
         Ω = 0.0
         for t in (material.element_offsets[e]+1):material.element_offsets[e+1]
             a, b, c = (SVector{3,Float64}(view(material.vertices, :, material.triangles[k, t])) - r for k in 1:3)
-            na, nb, nc = norm(a), norm(b), norm(c)
-            Ω -= 2 * atan(dot(a, cross(b, c)), na * nb * nc + dot(a, b) * nc + dot(a, c) * nb + dot(b, c) * na)
+            Ω += _solid_angle(a, b, c)
         end
         abs(Ω) > 2π && throw(ArgumentError(@sprintf("magnetic material \"%s\": the point (x, y, z) = (%.3f, %.3f, %.3f) m lies inside element %d",
             material.name, r[1], r[2], r[3], e)))
@@ -260,42 +259,19 @@ function _check_outside(material::MagneticMaterial, lo, hi, r)
     return nothing
 end
 
-# A triangle with its unit normal, outward in-plane edge normals, edge lengths and surface charge σ = M·n̂.
-struct _ChargedFace
-    v::NTuple{3,SVector{3,Float64}}
-    n::SVector{3,Float64}
-    m::NTuple{3,SVector{3,Float64}}
-    len::NTuple{3,Float64}
-    σ::Float64
-end
-
+# Each face of the magnetized elements with its surface charge σ = M·n̂; uncharged faces are dropped.
 function _charged_faces(material::MagneticMaterial, magnetization)
-    faces = _ChargedFace[]
+    faces = Tuple{_TriangleFace,Float64}[]
     for e in 1:(length(material.element_offsets)-1)
         M = SVector{3,Float64}(magnetization[1, e], magnetization[2, e], magnetization[3, e])
         iszero(M) && continue
         for t in (material.element_offsets[e]+1):material.element_offsets[e+1]
-            v = ntuple(k -> SVector{3,Float64}(view(material.vertices, :, material.triangles[k, t])), 3)
-            normal = cross(v[2] - v[1], v[3] - v[1])
-            n = normal / norm(normal)
-            σ = dot(M, n)
-            σ == 0 && continue
-            tangents = ntuple(k -> v[mod1(k + 1, 3)] - v[k], 3)
-            push!(faces, _ChargedFace(v, n, ntuple(k -> cross(tangents[k], n) / norm(tangents[k]), 3), ntuple(k -> norm(tangents[k]), 3), σ))
+            face = _TriangleFace((view(material.vertices, :, material.triangles[k, t]) for k in 1:3)...)
+            σ = dot(M, face.n)
+            σ == 0 || push!(faces, (face, σ))
         end
     end
     return faces
-end
-
-# ∫ (r − r′)/|r − r′|³ dA′ over a flat triangle: the signed solid angle along n̂ plus the edge terms.
-@inline function _triangle_kernel(r, f::_ChargedFace)
-    a, b, c = f.v[1] - r, f.v[2] - r, f.v[3] - r
-    na, nb, nc = norm(a), norm(b), norm(c)
-    # Van Oosterom & Strackee: positive when r is on the side n̂ points to.
-    Ω = -2 * atan(dot(a, cross(b, c)), na * nb * nc + dot(a, b) * nc + dot(a, c) * nb + dot(b, c) * na)
-    R = (na, nb, nc)
-    edges = sum(f.m[k] * log((R[k] + R[mod1(k + 1, 3)] + f.len[k]) / (R[k] + R[mod1(k + 1, 3)] - f.len[k])) for k in 1:3)
-    return Ω * f.n + edges
 end
 
 """
