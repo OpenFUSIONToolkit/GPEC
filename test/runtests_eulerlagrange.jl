@@ -382,6 +382,21 @@ end
         intr.sing[2].q1 = 2.0
         intr.psilim = 0.50 + 0.5 * standoff    # the moved start would pass psilim: an error, not a silent move
         @test_throws ErrorException FFS.move_start_off_rational!(intr, ctrl)
+
+        # Exactly one standoff short of a surface: the helper and the chunker agree at the rounded endpoint
+        intr = FFS.ForceFreeStatesInternal(; mpert=8, numpert_total=8, mlow=0, mhigh=7, psilim=1.0, msing=1)
+        intr.sing = [FFS.SingType(; psifac=0.75, q=1.5, q1=2.0, m=[3], n=[2])]
+        intr.psilow = 0.75 - standoff
+        @test (@test_logs (:warn,) FFS.move_start_off_rational!(intr, ctrl)) ≈ 0.75 + standoff
+        odet = FFS.OdeState(8, 10, 2, 1)
+        odet.psifac = intr.psilow
+        odet.ising_start = 1
+        @test length(FFS.chunk_el_integration_bounds(odet, ctrl, intr)) == 1
+
+        # Kinetic runs check the start against the kinetic surfaces passed in, not intr.sing
+        intr.psilow = 0.75
+        ksurf = FFS.SingType(; psifac=0.75 + 0.5 * standoff, q=1.5, q1=2.0, m=[3], n=[2])
+        @test (@test_logs (:warn,) FFS.move_start_off_rational!(intr, ctrl, [ksurf])) ≈ 0.75 + 1.5 * standoff
     end
 
     @testset "compute_solution_norms!" begin

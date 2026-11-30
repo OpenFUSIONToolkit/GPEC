@@ -282,6 +282,9 @@ function prepare_force_free_states!(
     # Kinetically displaced singular surfaces (zeros of det(F̄)) for ODE crossings; singfac_min == 0 keeps a single chunk.
     if ctrl.kinetic !== nothing && ctrl.singfac_min > 0
         find_kinetic_singular_surfaces!(mats, equil, intr)
+        psilow = intr.psilow
+        move_start_off_rational!(intr, ctrl, intr.kinsing)
+        intr.psilow > psilow && remove_singular_surfs!(intr; psimin=intr.psilow)
     end
 
     return metric, mats, overlap, km
