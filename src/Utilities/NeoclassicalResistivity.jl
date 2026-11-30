@@ -4,7 +4,6 @@
 #   - eq 18b (nu*_e):         Sauter et al. 1999, Eq. (18b)
 #   - eq 13 (F_33 Sauter):    Sauter et al. 1999, Eqs. (13a)-(13b)
 #   - eq 17 (F_33 Redl):      Redl et al. 2021, Eqs. (17)-(18)
-#   - f_t (Lin-Liu & Miller): Phys. Plasmas 2, 1666 (1995), Eq. (6)
 #   - NRL Coulomb log:        NRL Plasma Formulary 2009
 
 """
@@ -16,32 +15,26 @@ physics when the same `NeoResistivityModel` is selected.
 
 # Exports
 
-| symbol                            | role                                                                  |
-|:--------------------------------- |:--------------------------------------------------------------------- |
-| `NeoResistivityModel`             | abstract tag                                                          |
-| `SpitzerModel`                    | plain Spitzer (no trapped-particle correction)                        |
-| `SpitzerHarmModel`                | Fitzpatrick/TJ Spitzer-Härm σ_∥ (legacy SLAYER τ_R)                   |
-| `SauterNeoModel`                  | Sauter 1999 F_33 neoclassical correction                              |
-| `RedlNeoModel`                    | Redl 2021 F_33 neoclassical correction                                |
-| `coulomb_log_e`                   | ln Λ_e (NRL or Sauter form)                                           |
-| `eta_spitzer`                     | Sauter 18a Spitzer resistivity [Ω·m]                                  |
-| `tau_ee_spitzer_harm`             | electron-electron collision time τ_ee [s]                             |
-| `eta_spitzer_harm`                | Fitzpatrick/TJ Spitzer-Härm resistivity 1/σ_∥ [Ω·m]                   |
-| `trapped_fraction`                | exact pitch-angle integral f_t from ⟨B²⟩/B_max² and ⟨√(1 − λB/B_max)⟩ |
-| `trapped_fraction_nodes`          | Gauss-Legendre pitch-angle nodes λ and weights for `trapped_fraction` |
-| `trapped_fraction_lin_liu_miller` | Lin-Liu & Miller 1995 f_t (OMFIT `fluxSurfaces` form)                 |
-| `trapped_fraction_eps`            | simple ε-only f_t fallback                                            |
-| `nu_star_e`                       | Sauter 18b electron collisionality                                    |
-| `eta_neoclassical`                | dispatched: Spitzer(-Härm) or F_33 · Spitzer                          |
+| symbol                | role                                                |
+|:--------------------- |:--------------------------------------------------- |
+| `NeoResistivityModel` | abstract tag                                        |
+| `SpitzerModel`        | plain Spitzer (no trapped-particle correction)      |
+| `SpitzerHarmModel`    | Fitzpatrick/TJ Spitzer-Härm σ_∥ (legacy SLAYER τ_R) |
+| `SauterNeoModel`      | Sauter 1999 F_33 neoclassical correction            |
+| `RedlNeoModel`        | Redl 2021 F_33 neoclassical correction              |
+| `coulomb_log_e`       | ln Λ_e (NRL or Sauter form)                         |
+| `eta_spitzer`         | Sauter 18a Spitzer resistivity [Ω·m]                |
+| `tau_ee_spitzer_harm` | electron-electron collision time τ_ee [s]           |
+| `eta_spitzer_harm`    | Fitzpatrick/TJ Spitzer-Härm resistivity 1/σ_∥ [Ω·m] |
+| `nu_star_e`           | Sauter 18b electron collisionality                  |
+| `eta_neoclassical`    | dispatched: Spitzer(-Härm) or F_33 · Spitzer        |
 """
 module NeoclassicalResistivity
 
 using ..PhysicalConstants: EPS_0, M_E, E_CHG
-using FastGaussQuadrature: gausslegendre
 
 export NeoResistivityModel, SpitzerModel, SpitzerHarmModel, SauterNeoModel, RedlNeoModel
 export coulomb_log_e, eta_spitzer, tau_ee_spitzer_harm, eta_spitzer_harm
-export trapped_fraction, trapped_fraction_nodes, trapped_fraction_lin_liu_miller, trapped_fraction_eps
 export nu_star_e, eta_neoclassical
 
 """
@@ -174,96 +167,6 @@ function eta_spitzer_harm(n_e::Real, T_e::Real, Z_eff::Real;
                 (Z_eff * (sqrt(2.0) + Z_eff)) *
                 (n_e * E_CHG^2 * tau_ee) / M_E
     return 1.0 / sigma_par
-end
-
-# Trapped fraction
-
-"""
-    trapped_fraction_nodes(h_min; n=16, ratio=8) -> (lambda, weight)
-
-Pitch-angle nodes for [`trapped_fraction`](@ref) on a surface with h_min = B_min/B_max, such that
-∫₀¹ λ g(λ) dλ ≈ Σₖ weight[k] g(lambda[k]). With λ = 1 − x², the integrand varies on the scale x ~ √(1 − h_min) near
-x = 0, so the nodes are `n`-point Gauss-Legendre on the panels [0, s], [s, ratio·s], … , 1 with s = √(1 − h_min).
-On the model surface B ∝ 1/(1 + ε cos θ) the defaults give f_t to within 1e-10 for 0 ≤ ε ≤ 0.9, with 16 to 112 nodes.
-"""
-function trapped_fraction_nodes(h_min::Real; n::Integer=16, ratio::Real=8)
-    ratio > 1 || throw(ArgumentError("trapped_fraction_nodes: ratio must be > 1"))
-    edges = [0.0]
-    s = sqrt(clamp(1.0 - h_min, 0.0, 1.0))
-    while 0 < s < 1
-        push!(edges, s)
-        s *= ratio
-    end
-    push!(edges, 1.0)
-    xg, wg = gausslegendre(n)
-    lambda = Float64[]
-    weight = Float64[]
-    for (a, b) in zip(edges[1:end-1], edges[2:end])
-        x = @. a + 0.5 * (b - a) * (xg + 1.0)
-        append!(lambda, @. 1.0 - x^2)
-        append!(weight, @. 0.5 * (b - a) * wg * 2.0 * x * (1.0 - x^2))
-    end
-    return lambda, weight
-end
-
-"""
-    trapped_fraction(avg_h2, avg_sqrt, weight) -> Float64
-
-Exact trapped-particle fraction (Hirshman & Sigmar 1981, Nucl. Fusion **21**, 1079, Eq. 4.54):
-
-```
-f_t = 1 − ¾ ⟨h²⟩ ∫₀¹ λ dλ / ⟨√(1 − λh)⟩,   h = B/B_max
-```
-
-`avg_h2` = ⟨B²⟩/B_max², `avg_sqrt[k]` = ⟨√(1 − λₖ h)⟩ at the nodes of [`trapped_fraction_nodes`](@ref), whose weights
-are `weight`.
-"""
-function trapped_fraction(avg_h2::Real, avg_sqrt::AbstractVector{<:Real}, weight::AbstractVector{<:Real})
-    length(avg_sqrt) == length(weight) || throw(ArgumentError("trapped_fraction: avg_sqrt and weight lengths differ"))
-    all(>(0), avg_sqrt) || throw(ArgumentError("trapped_fraction: ⟨√(1 − λh)⟩ must be > 0"))
-    return clamp(1.0 - 0.75 * avg_h2 * sum(weight ./ avg_sqrt), 0.0, 1.0)
-end
-
-"""
-    trapped_fraction_lin_liu_miller(avg_B, avg_Bsq, B_max, avg_hf) -> Float64
-
-Lin-Liu & Miller 1995, Phys. Plasmas **2**, 1666: the weighted mean (Eqs. 18-19) of the upper (Eq. 4) and
-lower (Eq. 7) bounds,
-
-```
-f_tu = 1 − ⟨h²⟩/h̄² · (1 − √(1 − h̄) · (1 + h̄/2)),   h̄ = ⟨B⟩/B_max,   ⟨h²⟩ = ⟨B²⟩/B_max²
-f_tl = 1 − ⟨h²⟩ · ⟨(1 − √(1 − h) · (1 + h/2)) / h²⟩,   h = B/B_max
-f_t  = 0.75 f_tu + 0.25 f_tl
-```
-
-`avg_hf` is ⟨(1 − √(1 − h)(1 + h/2)) / h²⟩. Same form as OMFIT `fluxSurfaces`; within ~1e-3 of [`trapped_fraction`](@ref).
-"""
-function trapped_fraction_lin_liu_miller(avg_B::Real, avg_Bsq::Real, B_max::Real, avg_hf::Real)
-    B_max > 0 || throw(ArgumentError("trapped_fraction_lin_liu_miller: B_max must be > 0"))
-    avg_B > 0 || throw(ArgumentError("trapped_fraction_lin_liu_miller: avg_B must be > 0"))
-    h = clamp(avg_B / B_max, 0.0, 1.0)
-    h2 = avg_Bsq / B_max^2
-    f_tu = 1.0 - h2 / h^2 * (1.0 - sqrt(1.0 - h) * (1.0 + 0.5 * h))
-    f_tl = 1.0 - h2 * avg_hf
-    return clamp(0.75 * f_tu + 0.25 * f_tl, 0.0, 1.0)
-end
-
-"""
-    trapped_fraction_eps(eps) -> Float64
-
-Simple ε-only trapped-fraction approximation (OMFIT `f_t`):
-
-```
-f_c ≈ (1 − ε)² / (√(1 − ε²) · (1 + 1.46·√ε + 0.2·ε))
-f_t = 1 − f_c
-```
-
-Fallback for when the (⟨B⟩, ⟨B²⟩, B_min, B_max) moments of [`trapped_fraction`](@ref) are unavailable.
-"""
-function trapped_fraction_eps(eps::Real)
-    e = clamp(eps, 0.0, 1.0 - 1e-12)
-    fc = (1.0 - e)^2 / (sqrt(1.0 - e^2) * (1.0 + 1.46 * sqrt(e) + 0.2 * e))
-    return clamp(1.0 - fc, 0.0, 1.0)
 end
 
 # Electron collisionality (Sauter 1999 Eq. 18b)

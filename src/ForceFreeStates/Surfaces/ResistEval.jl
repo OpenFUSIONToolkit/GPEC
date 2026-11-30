@@ -3,8 +3,8 @@
 #
 # θ-integrands, each weighted by `jac / v1` before integration (1-6 follow Fortran `resist_eval`):
 #   1: B² / |∇ψ|²   2: 1 / |∇ψ|²   3: 1 / B²   4: 1 / (B² · |∇ψ|²)   5: B²   6: |∇ψ|² / B²
-#   7: B   8: |∇ψ|² (toroidal critical-Δ, ⟨|∇V|²⟩ = v1²⟨|∇ψ_N|²⟩)
-#   9…8+nλ: √(1 − λₖ h), h = B/B_max, at the pitch-angle nodes λₖ of the exact trapped-fraction integral
+#   7: |∇ψ|² (toroidal critical-Δ, ⟨|∇V|²⟩ = v1²⟨|∇ψ_N|²⟩)
+# |B| and the weights are also kept per θ node for the trapped fraction.
 
 """
     ResistGeometry
@@ -30,9 +30,9 @@ averages (⟨1⟩ = 1), and `‖∇ψ_N‖` is the gradient of the normalized po
 | `p1_local`            | dp/dψ at this surface                                    |
 | `v1_local`            | dV/dψ at this surface                                    |
 
-`H` equals the `H` from `mercier_scan!` (`LocalStability/h`). `f_trap`, `R_major` and `eps_local` feed
-`NeoclassicalResistivity.eta_neoclassical` (Sauter, Angioni & Lin-Liu 1999, Phys. Plasmas 6, 2834;
-Lin-Liu & Miller 1995, Phys. Plasmas 2, 1666).
+`H` equals the `H` from `mercier_scan!` (`LocalStability/h`). `f_trap` is `Utilities.trapped_fraction` with its
+default method; it, `R_major` and `eps_local` feed `NeoclassicalResistivity.eta_neoclassical` (Sauter, Angioni &
+Lin-Liu 1999, Phys. Plasmas 6, 2834).
 """
 struct ResistGeometry
     E::Float64
@@ -87,12 +87,11 @@ function resist_geometry(equil::Equilibrium.PlasmaEquilibrium,
     v2 = profiles.dVdpsi_deriv(psi_f)
     q = profiles.q_spline(psi_f)
 
-    # θ-integrands (see file header) plus running extrema of B (f_trap) and R (ε).
+    # θ-integrands (see file header), |B| and the weights for f_trap, and running extrema of R for ε.
     ntheta = length(equil.rzphi_ys)
-    ff = zeros(Float64, ntheta, 8)
+    ff = zeros(Float64, ntheta, 7)
+    B = zeros(Float64, ntheta)
     weight = zeros(Float64, ntheta)
-    B_max = -Inf
-    B_min = Inf
     R_max = -Inf
     R_min = Inf
     for itheta in 1:ntheta
@@ -115,9 +114,6 @@ function resist_geometry(equil::Equilibrium.PlasmaEquilibrium,
         bsq = chi1^2 * (v21^2 + v22^2 + (v23 + q * v33)^2)
         dpsisq = (twopi * r)^2 * (v21^2 + v22^2)
 
-        B_here = sqrt(bsq)
-        B_max = max(B_max, B_here)
-        B_min = min(B_min, B_here)
         R_max = max(R_max, r)
         R_min = min(R_min, r)
 
@@ -127,13 +123,10 @@ function resist_geometry(equil::Equilibrium.PlasmaEquilibrium,
         ff[itheta, 4] = 1.0 / (bsq * dpsisq)
         ff[itheta, 5] = bsq
         ff[itheta, 6] = dpsisq / bsq
-        ff[itheta, 7] = B_here
-        ff[itheta, 8] = dpsisq
+        ff[itheta, 7] = dpsisq
+        B[itheta] = sqrt(bsq)
         weight[itheta] = jac / v1
     end
-    # The pitch-angle nodes and columns need B_min and B_max over the whole surface, so they follow the θ loop.
-    lambda, lambda_weight = Utilities.NeoclassicalResistivity.trapped_fraction_nodes(B_min / B_max)
-    ff = hcat(ff, @. sqrt(max(1.0 - lambda' * ff[:, 7] / B_max, 0.0)))
     ff .*= weight
     # Snap the repeated endpoint exactly equal to the start
     @views ff[end, :] .= ff[1, :]
@@ -141,10 +134,11 @@ function resist_geometry(equil::Equilibrium.PlasmaEquilibrium,
     # Periodic cubic-spline θ-integral of each column, as in Mercier.jl
     itp = cubic_interp(equil.rzphi_ys, Series(ff); bc=PeriodicBC())
     avg = FastInterpolations.integrate(itp)
-    avg_B = avg[7]
     R_major = 0.5 * (R_max + R_min)
     eps_local = R_major > 0 ? 0.5 * (R_max - R_min) / R_major : 0.0
-    f_trap = Utilities.NeoclassicalResistivity.trapped_fraction(avg[5] / B_max^2, avg[9:end], lambda_weight)
+    # Periodic trapezoid weights of the distinct θ nodes; on a uniform grid this is the spline integral above.
+    dtheta = diff(equil.rzphi_ys)
+    f_trap = Utilities.trapped_fraction(B[1:end-1], @. weight[1:end-1] * (dtheta + $circshift(dtheta, 1)) / 2)
 
     # GGJ coefficients (Fortran RDCON resist_eval)
     E_coef = p1 * v1 / (q1 * chi1^2)^2 * avg[1] *
@@ -161,7 +155,7 @@ function resist_geometry(equil::Equilibrium.PlasmaEquilibrium,
 
     return ResistGeometry(
         E_coef, F_coef, G_coef, H_coef, K_coef, M_coef,
-        avg[1], avg[5], avg[8],
+        avg[1], avg[5], avg[7],
         f_trap, R_major, eps_local,
         p, p1, v1
     )
