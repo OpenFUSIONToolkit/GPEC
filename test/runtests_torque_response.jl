@@ -83,6 +83,10 @@ compute_torque_response = true          # Build the ψ-resolved torque response 
                 fs = h5["PerturbedEquilibrium/ForcingSources"]
                 @test read(fs["source_name"]) == pe.source_names
                 @test read(fs["forcing_b_root_area"]) == pe.source_b_rootarea
+                # Each coil set is recorded by name for replay, rebuilt from its stored geometry.
+                rec = h5["Input/RawInputs/ForcingTerms"]
+                @test read(rec["source_name"]) == pe.source_names
+                @test all(HDF5.attrs(rec[name])["kind"] == "coils" for name in pe.source_names)
                 @test haskey(h5, "ForceFreeStates/EulerLagrangeMatrices/Kinetic/f0")
                 bad = _collect_metadata_violations(h5)
                 isempty(bad) || @error "metadata violations" bad
@@ -179,6 +183,31 @@ compute_torque_response = true          # Build the ψ-resolved torque response 
             @test ts.source_names == ["forcing.dat"]
             @test size(ts.T_source) == (1, 1, npsi)
             @test ts.T_source[1, 1, :] ./ 2 ≈ tr.T_applied rtol = 1e-8
+        end
+
+        @testset "forcing-source matrix: a multi-source file keeps each source" begin
+            # Each coil set's materialized spectrum, written by name, drives the same sources as the coil sets.
+            multi = joinpath(dir, "sources.h5")
+            h5open(multi, "w") do f
+                _GPE_TR.ForcingTerms.save_forcing_sources_to_h5(
+                    [(; name, kind="modes", modes, normalization="unit_flux") for (name, modes) in zip(pe.source_names, pe.source_modes)], f)
+            end
+            @test [s.name for s in _GPE_TR.ForcingTerms.load_forcing_sources(multi, "hdf5")] == pe.source_names
+            pm = perturbed_equilibrium(resp, _GPE_TR.ForcingTerms.ForcingField(multi); verbose=false)
+            @test pm.source_names == pe.source_names
+            @test pm.source_b_rootarea ≈ pe.source_b_rootarea rtol = 1e-10
+            @test [r.kind for r in pm.source_replay] == ["file", "file"]
+            # A weight scales every source, and a weighted file replays from its materialized spectrum.
+            p2 = perturbed_equilibrium(resp, 2 * _GPE_TR.ForcingTerms.ForcingField(multi); verbose=false)
+            @test p2.source_b_rootarea ≈ 2 * pe.source_b_rootarea rtol = 1e-10
+            @test [r.kind for r in p2.source_replay] == ["modes", "modes"]
+            # A spectrum literal is one source under the name it is given.
+            ps = perturbed_equilibrium(resp, _GPE_TR.ForcingTerms.ForcingField(pe.source_modes[1]; name="upper"); verbose=false)
+            @test ps.source_names == ["upper"]
+            @test vec(ps.source_b_rootarea) ≈ pe.source_b_rootarea[:, 1] rtol = 1e-10
+            @test_throws ArgumentError h5open(
+                f -> _GPE_TR.ForcingTerms.save_forcing_sources_to_h5(
+                    [(; name="a/b", kind="modes", modes=pe.forcing_modes, normalization="unit_flux")], f), joinpath(dir, "bad.h5"), "w")
         end
 
         @testset "regularization on a kinetic result" begin

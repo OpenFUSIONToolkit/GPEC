@@ -299,7 +299,8 @@ function _field_label(f::ForcingCoils)
     return string(isempty(c.machine) ? "" : c.machine * " ", "coils ", _list(sets))
 end
 _field_label(f::ForcingMagneticMaterial) = string("magnetic material ", _list([m.name for m in f.materials]))
-_field_label(f::ForcingSpectrum) = string("spectrum of ", _plural(length(f.modes), "mode"), ", n = ", _irange([m.n for m in f.modes]))
+_field_label(f::ForcingSpectrum) =
+    string(f.name == "spectrum" ? "spectrum" : "spectrum \"$(f.name)\"", " of ", _plural(length(f.modes), "mode"), ", n = ", _irange([m.n for m in f.modes]))
 
 Base.show(io::IO, f::ForcingLeaf) = print(io, "ForcingField(", f.scale == 1 ? "" : _weight(f.scale), _field_label(f), ")")
 Base.show(io::IO, f::ForcingFieldSum) = print(io, "ForcingField(sum of ", _plural(length(f.terms), "term"), ")")

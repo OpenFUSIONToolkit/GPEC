@@ -213,17 +213,11 @@ function save_to_hdf5(file::Union{HDF5.File,HDF5.Group}, state::PerturbedEquilib
     return nothing
 end
 
-# The forcing a replay reads back from Input/RawInputs/ForcingTerms: a file source's raw contents with their
-# normalization, or the materialized control-surface modes of a field no deck can state (a weighted source, a spectrum,
-# a sum). Coil forcing is replayed from its recorded geometry instead.
+# Every forcing source as a replay reads it back, by name, under Input/RawInputs/ForcingTerms; see `source_replay`.
 function _record_forcing_snapshot!(file, state::PerturbedEquilibriumState)
-    forcing = state.forcing
-    forcing === nothing && return nothing
-    forcing isa ForcingTerms.ForcingCoils && forcing.scale == 1 && return nothing
-    snapshot = forcing isa ForcingTerms.ForcingFile && forcing.scale == 1 ? ForcingTerms.snapshot_forcing_modes(forcing) :
-               (state.forcing_modes, "unit_flux")
-    modes, normalization = snapshot
-    ForcingTerms.save_forcing_to_h5(modes, replace_group!(file, "Input/RawInputs/ForcingTerms"); normalization)
+    isempty(state.source_replay) && return nothing
+    sources = [(; name, r.kind, r.modes, r.normalization) for (name, r) in zip(state.source_names, state.source_replay)]
+    ForcingTerms.save_forcing_sources_to_h5(sources, replace_group!(file, "Input/RawInputs/ForcingTerms"))
     return nothing
 end
 
