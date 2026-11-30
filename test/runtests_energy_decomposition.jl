@@ -1,11 +1,9 @@
 using TOML
-using Plots
 
 # Analysis.EnergyDecomposition on the Solovev fixture (forward integrator, vac_flag = true) at mpsi = 32, since its own 16 knots
 # leave the metric between them too coarse, and in Boozer coordinates, which unlike the deck's PEST coordinates have nonzero
 # g_θζ and g_ψζ: one solve and one decomposition, shared by every testset but the last two.
 @testset "Analysis.EnergyDecomposition" begin
-    ENV["GKSwstype"] = "100"
     GPEC = GeneralizedPerturbedEquilibrium
     ED = GPEC.Analysis.EnergyDecomposition
 
@@ -96,12 +94,6 @@ using Plots
         from_left = ForceFreeStates.solution_state_at(ffs, (a + b) / 2 - 1e-9 * (b - a))
         from_right = ForceFreeStates.solution_state_at(ffs, (a + b) / 2 + 1e-9 * (b - a))
         @test maximum(abs, from_left - from_right) / maximum(abs, from_left) < 1e-6
-    end
-
-    @testset "plot" begin
-        path = joinpath(mktempdir(), "energy_decomposition.png")
-        @test ED.plot_energy_decomposition(ed; eigenmode=2, save_path=path) isa Plots.Plot
-        @test isfile(path)
     end
 
     @testset "ψ integrals start at the ODE start" begin

@@ -92,7 +92,6 @@ using GeneralizedPerturbedEquilibrium
 const ED = GeneralizedPerturbedEquilibrium.Analysis.EnergyDecomposition
 ffs = GeneralizedPerturbedEquilibrium.main(["examples/Solovev_ideal_example"]).ffs
 ed = ED.decompose_plasma_energy(ffs; eigenmodes=[1, 2])
-ED.plot_energy_decomposition(ed; eigenmode=1, save_path="energy_decomposition.png")
 ```
 
 The ψ integrals run over every saved ODE step as well as the equilibrium knots, since the knots alone miss the structure of ξ at the rational surfaces. The effective-field total can differ from the standard-form one by a grid-independent amount whose cause is still open (−0.4 % on the DIII-D-like example).

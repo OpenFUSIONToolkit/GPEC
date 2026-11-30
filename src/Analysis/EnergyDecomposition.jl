@@ -12,8 +12,7 @@ K₃ = 2p'κ_ψ (pressure curvature). The Fortran counterpart is `gpout_recon` w
 and `standard_form_flag`. Both totals are scaled by 2μ₀/ψ₀² so they read in the normalization of
 `ffs.free_boundary.ep`.
 
-Call [`decompose_plasma_energy`](@ref) on a `ForceFreeStatesResult` and plot the result with
-[`plot_energy_decomposition`](@ref).
+Call [`decompose_plasma_energy`](@ref) on a `ForceFreeStatesResult`.
 
 ## References
 
@@ -28,13 +27,12 @@ module EnergyDecomposition
 
 using FastInterpolations
 using LinearAlgebra
-using Plots
 import ...ForceFreeStates as FFS
 import ...PerturbedEquilibrium as PE
 import ...Utilities.FourierTransforms: FourierTransform, inverse
 import ...Utilities.PhysicalConstants: MU_0
 
-export decompose_plasma_energy, plot_energy_decomposition
+export decompose_plasma_energy
 
 """
 Names of the seven density terms, in the order of the third axis of `density` and the second of `profile`.
@@ -323,29 +321,6 @@ function decompose_plasma_energy(ffs::FFS.ForceFreeStatesResult; eigenmodes::Abs
     end
     return (; psi, theta=equil.rzphi_ys[1:mtheta], R=geo.R, Z=geo.Z, terms=TERMS, eigenmodes=collect(eigenmodes), density, profile,
         dW_effective, dW_standard, relative_error_effective, relative_error_standard, curl_residual=curl)
-end
-
-"""
-    plot_energy_decomposition(ed; eigenmode=first(ed.eigenmodes), save_path=nothing) -> Plots.Plot
-
-Radial profiles of the seven terms of `ed` (from `decompose_plasma_energy`) for one eigenmode, over
-the cumulative effective-field and standard-form δW_p.
-"""
-function plot_energy_decomposition(ed::NamedTuple; eigenmode::Integer=first(ed.eigenmodes), save_path=nothing)
-    m = findfirst(==(eigenmode), ed.eigenmodes)
-    m === nothing && throw(ArgumentError("eigenmode $eigenmode was not decomposed"))
-    prof = real.(ed.profile[:, :, m])
-    cum = reduce(hcat, (vec(cumulative_integrate(cubic_interp(ed.psi, prof[:, t]; bc=CubicFit()))) for t in eachindex(ed.terms)))
-    eff = 0.5 .* (cum[:, 1] .- cum[:, 2] .- cum[:, 3] .- cum[:, 4])
-    std = 0.5 .* (cum[:, 5] .- cum[:, 6] .+ cum[:, 7])
-    p1 = plot(ed.psi, prof; label=permutedims(collect(string.(ed.terms))), xlabel="ψ_N", ylabel="∮ J·density dθ", title="Eigenmode $eigenmode")
-    p2 = plot(ed.psi, [eff std]; label=["effective field" "standard form"], xlabel="ψ_N", ylabel="cumulative δW_p")
-    p = plot(p1, p2; layout=(2, 1), size=(800, 800), left_margin=12Plots.mm, bottom_margin=4Plots.mm)
-    if save_path !== nothing
-        savefig(p, save_path)
-        println("Saved energy decomposition plot to ", abspath(save_path))
-    end
-    return p
 end
 
 end # module EnergyDecomposition
