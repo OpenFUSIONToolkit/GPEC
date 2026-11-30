@@ -188,15 +188,17 @@ output is thread-count independent. Only the last sub-chunk of a split keeps its
 """
 function balance_integration_chunks(chunks::Vector{IntegrationChunk}, ctrl::ForceFreeStatesControl, intr::ForceFreeStatesInternal)
     min_chunks = 2 * intr.msing + 3
-    # Enough sub-chunks per segment that no single long-span propagator is too ill-conditioned for the BVP
-    min_bvp_intervals = 8 * (intr.msing + 1) + intr.msing
+    # Enough sub-chunks per segment that no long-span propagator is too ill-conditioned for the BVP, and that a chunk's
+    # principal solution seldom crosses zero: its per-step count misses a crossing that shares an ODE step with a
+    # passage through ∞, while crossings_beyond_principal counts the solution's other crossings exactly
+    min_intervals = 24 * (intr.msing + 1) + intr.msing
     if ctrl.algorithm.nchunks > 0
         if ctrl.algorithm.nchunks < min_chunks
             @warn "nchunks = $(ctrl.algorithm.nchunks) is below the $min_chunks chunks required by $(intr.msing) singular surfaces; clamping up."
         end
         target_n = max(ctrl.algorithm.nchunks, min_chunks)
     else
-        target_n = max(min_chunks, min_bvp_intervals)
+        target_n = max(min_chunks, min_intervals)
     end
 
     result = collect(chunks)

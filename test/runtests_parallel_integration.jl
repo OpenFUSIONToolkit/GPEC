@@ -145,7 +145,7 @@ end
 
     @testset "balance_integration_chunks produces target count" begin
         # Verify that balance_integration_chunks creates at least
-        # max(2*msing+3, 8*(msing+1)+msing) chunks from a small set of base chunks.
+        # max(2*msing+3, 24*(msing+1)+msing) chunks from a small set of base chunks.
         ctrl, intr, equil, metric, mats = _prepared_solovev("Riccati")
 
         odet = GeneralizedPerturbedEquilibrium.ForceFreeStates.OdeState(intr.numpert_total, ctrl.algorithm.numsteps_init, ctrl.algorithm.numunorms_init, intr.msing)
@@ -158,7 +158,7 @@ end
         # (src/ForceFreeStates/EulerLagrange.jl). Keep this in sync. The formula reads only
         # intr.msing — no thread count enters it, which is what makes Riccati outputs
         # independent of how many threads `julia -t` provides.
-        target_n = max(2 * intr.msing + 3, 8 * (intr.msing + 1) + intr.msing)
+        target_n = max(2 * intr.msing + 3, 24 * (intr.msing + 1) + intr.msing)
 
         # After balancing, chunk count equals target_n: the while-loop adds exactly one
         # chunk per iteration (a bisection split) and exits when length(result) >= target_n,
