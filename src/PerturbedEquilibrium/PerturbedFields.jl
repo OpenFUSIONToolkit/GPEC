@@ -1,5 +1,5 @@
 # Fields off the flux surfaces: each field is a sum of physical sources (the control-surface vacuum solution, the coil
-# field, the equilibrium), each kept in the vacuum, the plasma or everywhere.
+# field, the response's b inside the plasma, the equilibrium), each kept in the vacuum, the plasma or everywhere.
 
 # Targets
 
@@ -97,6 +97,23 @@ _harmonics(s::_CoilSource, R, Z, region) = map(_n_modes(s.pe)) do n
     X = _coil_field(s.pe.response.ffs, s.pe.forcing, n, collect(Float64, R), collect(Float64, Z);
         preloaded_coil_sets=s.pe.coil_sets, cache=s.cache)
     n => (X.B_R, X.B_φ, X.B_Z)
+end
+
+# Perturbed field b of the response at the plasma-region points
+struct _InteriorSource <: _FieldSource
+    pe::PerturbedEquilibriumState
+    seeds::_Lazy{Any}
+end
+_InteriorSource(pe::PerturbedEquilibriumState) = _InteriorSource(pe, _Lazy{Any}(() -> _flux_seeds(pe)))
+
+function _harmonics(s::_InteriorSource, R, Z, region)
+    ns = _n_modes(s.pe)
+    inside = findall(==(0), region)
+    isempty(inside) && return [n => (zeros(ComplexF64, length(R)), zeros(ComplexF64, length(R)), zeros(ComplexF64, length(R))) for n in ns]
+    coords = _flux_coordinates(s.pe, R[inside], Z[inside]; seeds=s.seeds[])
+    fields = _interior_fields(s.pe, coords, ns)
+    full(x) = (v = zeros(ComplexF64, length(R)); v[inside] .= x; v)
+    return [n => (full(X.B_R), full(X.B_φ), full(X.B_Z)) for (n, X) in zip(ns, fields)]
 end
 
 # Equilibrium field from ψ(R, Z) of a direct equilibrium (Fortran eqbrzphi)
@@ -229,7 +246,7 @@ end
 
 The parts of a perturbed equilibrium's field ([`perturbed_field`](@ref)), each a [`MagneticField`](@ref): `plasma` (the
 response minus the forcing, outside the plasma), `coil` (the free-space coil field, everywhere; `nothing` without coil
-forcing), `total` (plasma + coil, outside the plasma) and `equilibrium` (B₀). Calling it evaluates `total`.
+forcing), `total` (plasma + coil outside, the perturbed field b inside) and `equilibrium` (B₀). Calling it evaluates `total`.
 """
 struct PerturbedField
     plasma::MagneticField
@@ -283,7 +300,9 @@ _helicity(ffs) = ffs.equil.params.bt_sign * ffs.equil.params.ip_sign
     perturbed_field(pe; mtheta=mtheta_vacuum) -> PerturbedField
 
 The perturbed field of `pe` off the flux surfaces, its parts and the equilibrium field ([`PerturbedField`](@ref)). No
-wall, as in the response. The coil field is NaN within R/256 of a wire.
+wall, as in the response. Inside the plasma `total` is `pe.b_modes` in m ∈ [mlow, mhigh] (Fortran `brzphi`), each point's
+(ψ, θ) by Newton inversion of the equilibrium map; across the plasma surface its normal flux is continuous in those
+harmonics. The coil field is NaN within R/256 of a wire.
 """
 function perturbed_field(pe::PerturbedEquilibriumState; mtheta::Int=pe.response.ffs.control.mtheta_vacuum)
     ffs = pe.response.ffs
@@ -291,7 +310,7 @@ function perturbed_field(pe::PerturbedEquilibriumState; mtheta::Int=pe.response.
     ops = perturbed_field_operators(pe.response; mtheta)
     field(terms, label) = MagneticField(terms, ops[1].plasma, _helicity(ffs), collect(ffs.nlow:ffs.nhigh), mtheta, label)
     plasma = _SurfaceSource(_Lazy{Vector{Vacuum.VacuumFieldOperator}}(() -> ops), _Lazy{Matrix{ComplexF64}}(() -> control_surface_flux(pe)), false)
-    total = Tuple{_FieldSource,Symbol}[(plasma, :vacuum)]
+    total = Tuple{_FieldSource,Symbol}[(plasma, :vacuum), (_InteriorSource(pe), :plasma)]
     coil = nothing
     if _has_coils(pe.forcing)
         coil_source = _CoilSource(pe)
@@ -384,6 +403,123 @@ _has_coils(rmp::ForcingTerms.RMPSource) = rmp.ctrl.forcing_data_format == "coil"
 _has_coils(rmp::ForcingTerms.RMPFieldSum) = all(_has_coils, rmp.terms)
 _has_coils(::Union{Nothing,ForcingTerms.RMPSpectrum}) = false
 
+# (R, Z) of the equilibrium map at (ψ, θ)
+function _rz(equil, psi, theta)
+    rf, η = sqrt(equil.rzphi_rsquared((psi, theta))), 2π * (theta + equil.rzphi_offset((psi, theta)))
+    return equil.ro + rf * cos(η), equil.zo + rf * sin(η)
+end
+
+# x(√ψ, θ) of the equilibrium map and its Jacobian (∂R/∂ρ, ∂Z/∂ρ, ∂R/∂θ, ∂Z/∂θ), ρ = √ψ
+function _rz_jacobian(equil, ρ, θ)
+    p = (ρ^2, θ)
+    g = Equilibrium.rzphi_primitives(equil, p...)
+    rf, η = sqrt(g.r2), 2π * (θ + g.deta)
+    c, s = cos(η), sin(η)
+    v11 = equil.rzphi_rsquared(p; deriv=DerivOp(1, 0)) / (2rf)
+    v12 = equil.rzphi_offset(p; deriv=DerivOp(1, 0)) * 2π * rf
+    v21, v22 = g.r2_y / (2rf), (1 + g.deta_y) * 2π * rf
+    return (equil.ro + rf * c, equil.zo + rf * s), (2ρ * (c * v11 - s * v12), 2ρ * (s * v11 + c * v12), c * v21 - s * v22, s * v21 + c * v22)
+end
+
+_flux_seeds(pe::PerturbedEquilibriumState) =
+    map(((ρ, θ),) -> (ρ, θ, _rz(pe.response.ffs.equil, ρ^2, θ)...), Iterators.product(range(0.02, sqrt(pe.psi_grid[end]), 64), (0:127) ./ 128))
+
+"""
+    _flux_coordinates(pe, R, Z; seeds=_flux_seeds(pe)) -> (; psi, theta, residual)
+
+(ψ, θ) of points `(R, Z)` inside the plasma by damped Newton in (√ψ, θ) on the equilibrium map, seeded at the nearest
+node of a (√ψ, θ) table; `residual` is |x(ψ, θ) − (R, Z)| in m. A point outside the map stops on its edge.
+"""
+function _flux_coordinates(pe::PerturbedEquilibriumState, R, Z; seeds=_flux_seeds(pe))
+    equil = pe.response.ffs.equil
+    rho_max = sqrt(pe.psi_grid[end])
+    psi, theta, residual = (zeros(length(R)) for _ in 1:3)
+    Threads.@threads for k in eachindex(R)
+        ρ, θ = argmin(s -> (s[3] - R[k])^2 + (s[4] - Z[k])^2, seeds)[1:2]
+        f = hypot((_rz(equil, ρ^2, θ) .- (R[k], Z[k]))...)
+        for _ in 1:60
+            f < 1e-13 && break
+            x, (xρ, zρ, xθ, zθ) = _rz_jacobian(equil, ρ, θ)
+            dx, dz = x[1] - R[k], x[2] - Z[k]
+            det = xρ * zθ - xθ * zρ
+            abs(det) < 1e-30 && break
+            dρ, dθ = (dx * zθ - dz * xθ) / det, (dz * xρ - dx * zρ) / det
+            # one step length for both components (clipping them apart turns the step), kept in ρ ∈ [1e-7, ρ_max],
+            # halved until the residual drops
+            λ = min(1.0, 0.1 / max(abs(dρ), abs(dθ)))
+            ρ - λ * dρ < 1e-7 && (λ = (ρ - 1e-7) / dρ)
+            ρ - λ * dρ > rho_max && (λ = (ρ - rho_max) / dρ)
+            fλ = Inf
+            while λ > 1e-6
+                fλ = hypot((_rz(equil, (ρ - λ * dρ)^2, mod(θ - λ * dθ, 1)) .- (R[k], Z[k]))...)
+                fλ < f && break
+                λ /= 2
+            end
+            fλ < f || break                     # stalled on the map's edge: a point outside it
+            ρ, θ, f = ρ - λ * dρ, θ - λ * dθ, fλ
+        end
+        psi[k], theta[k], residual[k] = ρ^2, mod(θ, 1), f
+    end
+    # Newton lands within ~1e-12 m; points inside ψ < psi_grid[1] are clamped to psi_grid[1] in _interior_fields,
+    # so only misses outside the core (clamped onto the outer edge S_p) are warned.
+    tol = 1e-6 * maximum(s -> hypot(s[3] - equil.ro, s[4] - equil.zo), seeds[end, :])
+    off = [residual[k] for k in eachindex(residual) if residual[k] > tol && psi[k] > pe.psi_grid[1]]
+    !isempty(off) && @warn "$(length(off)) plasma-region points lie off the equilibrium map by up to $(maximum(off)) m" maxlog=1
+    return (; psi, theta, residual)
+end
+
+"""
+    _interior_fields(pe, coords, ns) -> Vector{(; B_R, B_Z, B_φ)}
+
+Toroidal modes `ns` of the perturbed field `pe.b_modes` at the flux coordinates `coords` of `_flux_coordinates`:
+b^ψ, unregularized b^θ and b_ζ, linear in ψ between the `pe.psi_grid` nodes, mapped to (R, Z, ϕ) with e^{inν}
+(ϕ = 2πζ + ν; Fortran `gpout_xbrzphi`).
+"""
+function _interior_fields(pe::PerturbedEquilibriumState, coords, ns)
+    ffs, psi_grid, bm = pe.response.ffs, pe.psi_grid, pe.b_modes
+    (; equil, mpert, mlow) = ffs
+    npts, nn = length(coords.psi), length(ns)
+    out = [(; B_R=zeros(ComplexF64, npts), B_Z=zeros(ComplexF64, npts), B_φ=zeros(ComplexF64, npts)) for _ in 1:nn]
+    Threads.@threads for k in eachindex(coords.psi)
+        # Clamp ψ to psi_grid[1] so the equilibrium metric stays in its spline domain and matched to the clamped b_modes
+        p = (max(coords.psi[k], psi_grid[1]), coords.theta[k])
+        i = clamp(searchsortedlast(psi_grid, p[1]), 1, length(psi_grid) - 1)
+        w = clamp((p[1] - psi_grid[i]) / (psi_grid[i+1] - psi_grid[i]), 0, 1)
+        w1 = 1 - w
+        g = Equilibrium.rzphi_primitives(equil, p...)
+        (; rfac, r, jac) = Equilibrium.metric_from_primitives(equil.ro, p[2], g)
+        η = 2π * (p[2] + g.deta)
+        cη, sη = cos(η), sin(η)
+        v11 = equil.rzphi_rsquared(p; deriv=DerivOp(1, 0)) / (2rfac)
+        v12 = equil.rzphi_offset(p; deriv=DerivOp(1, 0)) * 2π * rfac
+        v21 = g.r2_y / (2rfac)
+        v22 = (1 + g.deta_y) * 2π * rfac
+        cψR, cψZ = (cη * v11 - sη * v12) / jac, (sη * v11 + cη * v12) / jac
+        cθR, cθZ = (cη * v21 - sη * v22) / jac, (sη * v21 + cη * v22) / jac
+        inv2πr = 1 / (2π * r)
+        ν = equil.rzphi_nu(p)
+        e0 = cis(2π * mlow * p[2])
+        e_step = cis(2π * p[2])
+        for i_n in 1:nn
+            blk_off = (i_n - 1) * mpert
+            bwp = bwt = bvz = zero(ComplexF64)
+            e = e0
+            @inbounds for j in 1:mpert
+                c = blk_off + j
+                bwp += (w1 * bm.psi[i, c] + w * bm.psi[i+1, c]) * e
+                bwt += (w1 * bm.theta[i, c] + w * bm.theta[i+1, c]) * e
+                bvz += (w1 * bm.cova_zeta[i, c] + w * bm.cova_zeta[i+1, c]) * e
+                e *= e_step
+            end
+            phase = cis(ns[i_n] * ν)
+            out[i_n].B_R[k] = phase * (cψR * bwp + cθR * bwt)
+            out[i_n].B_Z[k] = phase * (cψZ * bwp + cθZ * bwt)
+            out[i_n].B_φ[k] = phase * bvz * inv2πr
+        end
+    end
+    return out
+end
+
 # HDF5
 
 const _FIELD_PARTS = (:plasma, :coil, :total, :equilibrium)
@@ -465,7 +601,7 @@ end
     read_perturbed_field(target) -> MagneticField
 
 The `plasma` part saved in `PerturbedFields/` of `target` (a file path, open file or group), rebuilt from its operators and
-flux to evaluate at new points without rerunning. The coil field needs the run.
+flux to evaluate at new points without rerunning. The coil field and the field inside the plasma need the run.
 """
 read_perturbed_field(filename::AbstractString) = h5open(read_perturbed_field, filename, "r")
 

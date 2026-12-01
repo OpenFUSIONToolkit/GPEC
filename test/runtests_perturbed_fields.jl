@@ -83,10 +83,10 @@ include("h5_metadata_check.jl")
             f = V.vacuum_field(op, Φ, grid.R, grid.Z)
             @test f.B_R[:, 1] ≈ H.B_R[:, 1] && f.B_φ[:, 1] ≈ H.B_ϕ[:, 1] && f.region == H.region
             @test f.B_Z[:, 1] ≈ f.B_Z[:, 2] .- f.B_Z[:, 3] rtol = 1e-12
-            # Outside the plasma total is plasma (no coils here); inside it is zero
+            # Inside the plasma total is b; outside it is plasma (no coils here)
             Ht = PE.harmonics(δB, grid)
             out = Ht.region .== 1
-            @test Ht.B_R[out, :] == H.B_R[out, :] && all(iszero, Ht.B_R[.!out, 1])
+            @test Ht.B_R[out, :] == H.B_R[out, :] && !any(iszero, Ht.B_R[.!out, 1])
             @test PE.harmonics(δB.plasma, pts).region == [1, 1, 0]
         end
 
@@ -172,13 +172,57 @@ include("h5_metadata_check.jl")
             out = Hc.region .== 1
             for k in (:B_R, :B_Z, :B_ϕ)
                 @test getfield(Ht, k)[out, 1] ≈ getfield(Hp, k)[out, 1] .+ getfield(Hc, k)[out, 1] rtol = 1e-12
-                @test all(iszero, getfield(Ht, k)[.!out, 1])
+                @test !any(iszero, getfield(Ht, k)[.!out, 1])
             end
             # the coil part is given inside the plasma too, and is the coil field everywhere
             X = coil_at(pts.R, pts.Z)
             np = length(pts.R)
             @test Hc.B_R[(end-np+1):end, 1] ≈ X.B_R && Hc.B_ϕ[(end-np+1):end, 1] ≈ X.B_φ
             @test PE.control_surface_flux(pe_c, :surface_external)[:, 1] ≈ [m.amplitude for m in pe_c.forcing_modes] rtol = 1e-12
+        end
+
+        # Inside the plasma `total` is the response's b (Fortran brzphi): (R, Z) → (ψ, θ) inverts the equilibrium map, and B·n̂
+        # just inside S_p, projected as in T10, is pe's b_n there.
+        @testset "Total inside the plasma" begin
+            eq = ffs.equil
+            ψθ = [(ψ, θ) for ψ in (0.05, 0.4, 0.9), θ in (0.0, 0.3, 0.77)]
+            x = [PE._rz(eq, p...) for p in ψθ]
+            fc = PE._flux_coordinates(pe_c, vec(first.(x)), vec(last.(x)))
+            @test maximum(abs, fc.psi .- vec(first.(ψθ))) < 1e-10 && maximum(abs, fc.theta .- vec(last.(ψθ))) < 1e-10
+            @test maximum(fc.residual) < 1e-12
+
+            c = op.plasma
+            h = hypot.(c.dx_dθ, c.dz_dθ)
+            nR, nZ = c.dz_dθ ./ h, -c.dx_dθ ./ h
+            # millimetres inside S_p, where Newton steps clipped per component stalled on ρ_max (F43)
+            for d in (2e-3, 2e-2)
+                @test maximum(PE._flux_coordinates(pe_c, c.x .- d .* nR, c.z .- d .* nZ).residual) < 1e-12
+            end
+            @test_logs (:warn, r"off the equilibrium map") PE._flux_coordinates(pe_c, [c.x[1] + 0.01nR[1]], [c.z[1] + 0.01nZ[1]])
+            # Magnetic axis core (ψ < psi_grid[1]): no false warning, metric clamped to psi_grid[1] so no 1/r blowup or drop
+            ax_R, ax_Z = [eq.ro, eq.ro + 1e-4, PE._rz(eq, pe_c.psi_grid[1], 0.0)[1]], [eq.zo, eq.zo, PE._rz(eq, pe_c.psi_grid[1], 0.0)[2]]
+            @test_logs PE._flux_coordinates(pe_c, ax_R, ax_Z)
+            H_ax = PE.harmonics(δC.total, ax_R, ax_Z)
+            B_ax = [sqrt(abs2(H_ax.B_R[k, 1]) + abs2(H_ax.B_Z[k, 1]) + abs2(H_ax.B_ϕ[k, 1])) for k in 1:3]
+            @test all(isfinite, B_ax)
+            @test B_ax[2] ≈ B_ax[3] rtol = 1e-2
+            Rs, Zs = vcat(c.x .- 1e-7 .* nR, c.x .+ 1e-7 .* nR), vcat(c.z .- 1e-7 .* nZ, c.z .+ 1e-7 .* nZ)
+            Hs, Hcs = PE.harmonics(δC.total, Rs, Zs), PE.harmonics(δC.coil, Rs, Zs)
+            M = length(c.x)
+            @test all(==(0), Hs.region[1:M]) && all(==(1), Hs.region[(M+1):end])
+            ν = V.PlasmaGeometry(vin).ν
+            θ = 2π .* (0:(M-1)) ./ M
+            Bn(X, k) = X.B_R[k, 1] .* nR .+ X.B_Z[k, 1] .* nZ
+            proj(k) = [sum(Bn(Hs, k) .* cis.(-(m .* θ) .- ν)) / M for m in ffs.mlow:ffs.mhigh]
+            b_n = pe_c.b_n_modes[end, 1:ffs.mpert]
+            @test norm(proj(1:M) .- b_n) / norm(b_n) < 1e-4
+            # Continuity in the operators' flux harmonics Φ_m of b̃ = R|∂_θx|B·n̂ (the coil field's b̃ outside the m range is a
+            # jump), up to the coil field's own harmonics against the forcing Φ_x
+            Φ(X, k) = op.flux_basis \ (c.x .* h .* Bn(X, k))
+            Φ_resp = PE.control_surface_flux(pe_c, :surface_total)[:, 1]
+            Φ_x = PE.control_surface_flux(pe_c, :surface_external)[:, 1]
+            @test norm(Φ(Hs, 1:M) .- Φ_resp) / norm(Φ_resp) < 1e-3
+            @test norm((Φ(Hs, (M+1):2M) .- Φ(Hs, 1:M)) .- (Φ(Hcs, (M+1):2M) .- Φ_x)) / norm(Φ_resp) < 1e-3
         end
 
         # T8: the coil Φ_x continued into the plasma (interior potential) is the coil field there: locks the harmonic's
