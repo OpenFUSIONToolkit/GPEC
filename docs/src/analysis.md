@@ -85,7 +85,7 @@ Modules = [GeneralizedPerturbedEquilibrium.Analysis.ErrorFields]
 
 ## EnergyDecomposition
 
-A scripted diagnostic, the Julia counterpart of the Fortran `gpout_recon` with `effective_field_flag` and `standard_form_flag`. It needs `integrator = "forward"`, `vac_flag = true`, one toroidal mode number and an ideal solve.
+A scripted diagnostic, the Julia counterpart of the Fortran `gpout_recon` with `effective_field_flag` and `standard_form_flag`. It needs `integrator = "Forward"` or `"Riccati"`, `vac_flag = true`, one toroidal mode number and an ideal solve.
 
 ```julia
 using GeneralizedPerturbedEquilibrium

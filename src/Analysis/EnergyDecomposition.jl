@@ -1,8 +1,8 @@
 """
     EnergyDecomposition
 
-Decomposition of the plasma potential energy δW_p of the free-boundary DCON eigenmodes of a forward
-ForceFreeStates (FFS) solve on the (ψ, θ) grid, in two forms:
+Decomposition of the plasma potential energy δW_p of the free-boundary DCON eigenmodes of a Forward or
+Riccati ForceFreeStates (FFS) solve on the (ψ, θ) grid, in two forms:
 
     effective-field form   2δW_p = ∫ [ |b_eff|²/μ₀ − K|ξ_n|² ] dV,   K = K₁ + K₂ + K₃
     standard form          2δW_p = ∫ [ |b|²/μ₀ − j·(b×ξ*) + (∇·ξ)*(ξ·∇p) ] dV
@@ -45,7 +45,7 @@ const SAME_NODE_TOL = 1e-10
 """
     radial_nodes(ffs) -> Vector{Float64}
 
-The start and every saved step of the forward ODE sweep (e.g. from a `qlow` crossing to the edge),
+The start and every saved step of the ODE integration (e.g. from a `qlow` crossing to the edge),
 plus the equilibrium ψ knots inside that domain. The saved steps follow ξ into the rational surfaces,
 where the densities vary too fast for the knots alone; on the knots the metric, the Euler-Lagrange
 matrices and the geometry are exact.
@@ -237,8 +237,8 @@ end
 """
     decompose_plasma_energy(ffs; eigenmodes=[1]) -> NamedTuple
 
-Decompose δW_p of the free-boundary eigenmodes `eigenmodes` of a forward, ideal, single-n FFS solve
-with the vacuum response (`vac_flag = true`). Fields of the result:
+Decompose δW_p of the free-boundary eigenmodes `eigenmodes` of an ideal, single-n FFS solve by the Forward
+or Riccati integrator with the vacuum response (`vac_flag = true`). Fields of the result:
 
   - `psi` - radial nodes (`radial_nodes`); `theta` - θ knots in [0, 1); `R`, `Z` - node positions in m
   - `terms` - `TERMS`, the names along the term axis
@@ -258,7 +258,7 @@ effective-field total can also differ by a grid-independent amount on some equil
 not a check of the algebra, since an error that moves a total by a few percent stays below it.
 """
 function decompose_plasma_energy(ffs::FFS.ForceFreeStatesResult; eigenmodes::AbstractVector{<:Integer}=[1])
-    ffs.integrator === :forward && ffs.solution !== nothing || throw(ArgumentError("energy decomposition needs a forward-integrator solve"))
+    ffs.solution !== nothing && ffs.solution.basis === :el_axis || throw(ArgumentError("energy decomposition needs an ODE integrator's ξ solution"))
     ffs.free_boundary === nothing && throw(ArgumentError("energy decomposition needs the free-boundary eigenmodes (vac_flag = true)"))
     ffs.nlow == ffs.nhigh || throw(ArgumentError("energy decomposition handles a single toroidal mode number"))
     ffs.mats.kinetic === nothing || throw(ArgumentError("energy decomposition handles ideal solves only, not kinetic ones"))

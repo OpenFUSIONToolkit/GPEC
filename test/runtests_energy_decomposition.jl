@@ -7,10 +7,12 @@ using TOML
     GPEC = GeneralizedPerturbedEquilibrium
     ED = GPEC.Analysis.EnergyDecomposition
 
-    # Forward solve of a deck for toroidal mode number 1, with `[Equilibrium]` and `[ForceFreeStates]` overrides.
-    function forward_solve(dir; eq_overrides=Dict{String,Any}(), ffs_overrides=Dict{Symbol,Any}())
+    # Solve of a deck for toroidal mode number 1 by `integrator`, with `[Equilibrium]` and `[ForceFreeStates]` overrides.
+    function solve_deck(dir; integrator="Forward", eq_overrides=Dict{String,Any}(), ffs_overrides=Dict{Symbol,Any}())
         deck = TOML.parsefile(joinpath(dir, "gpec.toml"))
         merge!(deck["Equilibrium"], eq_overrides)
+        deck["ForceFreeStates"]["integrator"] = integrator
+        integrator == "Forward" || delete!(deck, "Forward")
         equil = GPEC.Equilibrium.PlasmaEquilibrium(GPEC.equilibrium_config(deck, dir), GPEC.analytic_config(deck))
         keywords = merge(GPEC.force_balance_keywords(deck, dir), ffs_overrides)
         return solve(GPEC.ForceBalanceProblem(equil; keywords...), GPEC.force_balance_algorithm(deck))
@@ -43,7 +45,7 @@ using TOML
 
     template = joinpath(@__DIR__, "test_data", "regression_solovev_ideal_example")
     overrides = Dict{String,Any}("jac_type" => "boozer", "mpsi" => 32)
-    ffs = forward_solve(template; eq_overrides=overrides)
+    ffs = solve_deck(template; eq_overrides=overrides)
     equil = ffs.equil
     ed = ED.decompose_plasma_energy(ffs; eigenmodes=[1, 2])
     psi = ed.psi
@@ -98,15 +100,23 @@ using TOML
 
     @testset "ψ integrals start at the ODE start" begin
         # A qlow start falls between knots, and the sweep saves its first state one ODE step after it.
-        qffs = forward_solve(template; eq_overrides=overrides, ffs_overrides=Dict{Symbol,Any}(:qlow => 2.5))
+        qffs = solve_deck(template; eq_overrides=overrides, ffs_overrides=Dict{Symbol,Any}(:qlow => 2.5))
         qed = ED.decompose_plasma_energy(qffs; eigenmodes=[1, 2])
         @test qed.psi[1] == qffs.psilow < qffs.solution.psi_store[1]
         @test all(abs.(qed.relative_error_standard) .< 5e-4)  # measured 2e-5
     end
 
+    @testset "Riccati solution" begin
+        # The Riccati integrator stores the same Euler-Lagrange columns, so the decomposition does not depend on the integrator.
+        rffs = solve_deck(template; integrator="Riccati", eq_overrides=overrides)
+        red = ED.decompose_plasma_energy(rffs; eigenmodes=[1, 2])
+        @test all(abs.(red.relative_error_standard) .< 5e-4)  # measured 5e-5
+        @test red.dW_standard ≈ ed.dW_standard rtol = 1e-5  # measured 1.4e-6
+    end
+
     @testset "F′ ≠ 0: the DIII-D-like reconstruction" begin
         # The Solovev fixture has F′ = 0, so the poloidal current and the qF′ part of j^ζ are exercised only here.
-        dffs = forward_solve(joinpath(@__DIR__, "..", "examples", "DIIID-like_ideal_example"))
+        dffs = solve_deck(joinpath(@__DIR__, "..", "examples", "DIIID-like_ideal_example"))
         ded = ED.decompose_plasma_energy(dffs)
         standard, lagrangian = standard_and_lagrangian(dffs, ded)
         # Judged against the largest density (measured 7e-11), since single knots where the mode is weak agree less closely.

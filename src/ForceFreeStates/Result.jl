@@ -237,14 +237,16 @@ end
 """
     solution_state_at(ffs, psi; rtol=ffs.control.algorithm.eulerlagrange_tolerance) -> Array{ComplexF64,3}
 
-State `(u₁, u₂)` of a forward run's stored Euler-Lagrange solution at `psi`, in the basis of
+State `(u₁, u₂)` of a Forward or Riccati run's stored Euler-Lagrange solution at `psi`, in the basis of
 `ffs.solution.u_store`. A saved step is returned as stored; otherwise the system is integrated to
 `psi` from the nearest saved step that no singular surface separates from it. The stored basis is a
 constant right-multiple of the integrated one and the system is linear in `u`, so this is the state
-the forward sweep would have saved at `psi`, without interpolating between saved steps.
+the integrator would have saved at `psi`, without interpolating between saved steps.
 """
 function solution_state_at(ffs::ForceFreeStatesResult, psi::Float64; rtol::Float64=ffs.control.algorithm.eulerlagrange_tolerance)
     sol = ffs.solution
+    sol !== nothing && sol.basis === :el_axis ||
+        throw(ArgumentError("solution_state_at needs an ODE integrator's ξ solution; a matched solution stores no conjugate momentum"))
     psis = @view sol.psi_store[1:sol.step]
     i = searchsortedlast(psis, psi)
     (i >= 1 && psis[i] == psi) && return sol.u_store[:, :, :, i]
