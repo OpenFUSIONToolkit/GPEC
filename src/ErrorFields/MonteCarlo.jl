@@ -337,8 +337,10 @@ function _resolve_terms(table::SensitivityTable, ts::ToleranceSet, coil_sets::Ve
     names = table.coil_names
     index = Dict(n => i for (i, n) in enumerate(names))
     set_of = Dict(cs.name => cs for cs in coil_sets)
-    for n in names
-        haskey(set_of, n) || throw(ArgumentError("no coil set geometry named \"$n\" among the given coil sets"))
+    # A fixed source has no geometry: it adds its as-designed overlap to every sample and takes no tolerance.
+    for (i, n) in enumerate(names)
+        haskey(set_of, n) || (all(iszero, view(table.shift_sensitivity_per_m, :, i)) && all(iszero, view(table.tilt_sensitivity_per_deg, :, i))) ||
+            throw(ArgumentError("no coil set geometry named \"$n\" among the given coil sets"))
     end
     active(n) = isempty(ctrl.coil_subset) || n in ctrl.coil_subset
     uncorrectable = Set(ts.uncorrectable_coils)
@@ -356,6 +358,7 @@ function _resolve_terms(table::SensitivityTable, ts::ToleranceSet, coil_sets::Ve
     for t in ts.coils
         i = index[t.name]
         active(t.name) || continue
+        haskey(set_of, t.name) || throw(ArgumentError("a tolerance names \"$(t.name)\", a fixed source that cannot be displaced"))
         cs = set_of[t.name]
         shift_tol[i] = scale_of(t.name) * t.shift_tol_m
         tilt_tol[i] = scale_of(t.name) * tilt_tolerance_deg(t, cs)

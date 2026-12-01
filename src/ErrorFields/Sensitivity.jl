@@ -79,8 +79,30 @@ function compute_coil_sensitivities(
         [cs.name for cs in coil_sets], copy(rc.m_modes), copy(rc.n_modes), b_t0,
         nominal, shift, tilt,
         [maximum(abs, cs.currents) for cs in coil_sets], [cs.nw for cs in coil_sets],
-        [ForcingTerms.nominal_major_radius(cs) for cs in coil_sets]
+        [ForcingTerms.nominal_major_radius(cs) for cs in coil_sets], trues(nset)
     )
+end
+
+"""
+    with_fixed_sources(sens::CoilSensitivities, sources) -> CoilSensitivities
+
+`sens` with one fixed column appended per `name => b̃` pair of `sources`: a source that cannot be displaced (a magnetic
+material, a ThinCurr or file source), whose root-area-weighted field `b̃` on `sens`'s mode ordering enters the error
+field as designed, with zero sensitivities.
+"""
+function with_fixed_sources(sens::CoilSensitivities, sources)
+    isempty(sources) && return sens
+    names = String[String(first(s)) for s in sources]
+    clash = intersect(names, sens.coil_names)
+    isempty(clash) || throw(ArgumentError("fixed sources share names with coil sets: $(join(clash, ", "))"))
+    allunique(names) || throw(ArgumentError("fixed source names must be unique, got $(join(names, ", "))"))
+    N, nfix = length(sens.m_modes), length(sources)
+    b = reduce(hcat, [ComplexF64.(last(s)) for s in sources])
+    size(b, 1) == N || throw(DimensionMismatch("a fixed source's spectrum has $(size(b, 1)) entries; the sensitivities carry $N"))
+    nan = fill(NaN, nfix)
+    return CoilSensitivities([sens.coil_names; names], sens.m_modes, sens.n_modes, sens.b_t0, hcat(sens.field_as_designed, b),
+        cat(sens.shift_sensitivity_per_m, zeros(ComplexF64, N, 3, nfix); dims=3), cat(sens.tilt_sensitivity_per_deg, zeros(ComplexF64, N, 3, nfix); dims=3),
+        [sens.peak_current; nan], [sens.winding_multiplier; nan], [sens.major_radius_m; nan], [sens.movable; falses(nfix)])
 end
 
 # Rotation axes of the single-axis tilts of `apply_transforms`: tiltx turns about +x, tilty about −y, tiltz about +z.

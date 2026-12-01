@@ -50,6 +50,9 @@ was evaluated with; `peak_current` and `winding_multiplier` let a user renormali
   - `winding_multiplier`: turns per conductor element of each set `[ncoil_set]`
   - `major_radius_m`: arc-length-weighted major radius of each set, metres `[ncoil_set]` — the lever
     arm that turns a tilt angle into the rim displacement engineering tolerances are written in
+  - `movable`: whether each column is a coil set that can be displaced `[ncoil_set]`; a fixed source (a magnetic
+    material, a ThinCurr or file source) contributes its as-designed field only, with zero sensitivities, no
+    tolerance and `NaN` current, winding and radius
 """
 struct CoilSensitivities
     coil_names::Vector{String}
@@ -62,6 +65,7 @@ struct CoilSensitivities
     peak_current::Vector{Float64}
     winding_multiplier::Vector{Float64}
     major_radius_m::Vector{Float64}
+    movable::Vector{Bool}
 end
 
 """

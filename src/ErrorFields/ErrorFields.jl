@@ -76,7 +76,7 @@ include("Assessment.jl")
 include("Output.jl")
 
 export ErrorFieldsControl, CoilSensitivities, SensitivityTable
-export compute_coil_sensitivities, sensitivity_table, without_coils, excluded_coil_names, cancelling_offset, LinearityCheck, linearity_check
+export compute_coil_sensitivities, with_fixed_sources, sensitivity_table, without_coils, excluded_coil_names, cancelling_offset, LinearityCheck, linearity_check
 export ResonantDriveContext, CoilOverlap, coil_overlaps, combine_overlaps, resonant_fraction_percent
 export applied_spectrum, forcing_grids, regrid, MIN_NZETA_PER_PERIOD
 export ToleranceSet, CoilTolerance, CoherentGroupTolerance, OtherFieldBudget

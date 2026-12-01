@@ -360,6 +360,7 @@ include("error_fields_fixture.jl")
             @test from_file.shift_sensitivity_per_m == sens.shift_sensitivity_per_m
             @test from_file.tilt_sensitivity_per_deg == sens.tilt_sensitivity_per_deg
             @test from_file.b_t0 == sens.b_t0
+            @test from_file.movable == sens.movable == trues(3)
             table_file = EF.sensitivity_table(h5path)
             @test table_file.delta_as_designed == table.delta_as_designed
             @test table_file.shift_sensitivity_per_m == table.shift_sensitivity_per_m && table_file.tilt_sensitivity_per_deg == table.tilt_sensitivity_per_deg
@@ -372,6 +373,28 @@ include("error_fields_fixture.jl")
             @test script.sensitivities.field_as_designed == sens.field_as_designed
             @test script.dominant.right_singular_vectors == res.error_fields.dominant.right_singular_vectors
             @test all(isnothing, (script.tolerances, script.monte_carlo, script.risk, script.scan, script.couplings))
+            # A fixed source enters as designed: its column adds its overlap to every sample and takes no tolerance.
+            wall = 0.3im .* pe.source_b_rootarea[:, 1]
+            mc_ctrl = EF.MonteCarloControl(; nsample=512, nbatch=2, seed=5, nbins=16)
+            fixed = error_fields(pe.response, pe.coil_sets, cfg; fixed_sources=["wall" => wall], tolerances=snapshot, monte_carlo=mc_ctrl,
+                ctrl=EF.ErrorFieldsControl(; exclude_coils=["hoop_efc"]))
+            fs = fixed.sensitivities
+            @test fs.coil_names == [sens.coil_names; "wall"] && fs.movable == [true, true, true, false]
+            @test fs.field_as_designed[:, 1:3] == sens.field_as_designed && fs.field_as_designed[:, 4] == wall
+            @test all(iszero, fs.shift_sensitivity_per_m[:, :, 4]) && all(iszero, fs.tilt_sensitivity_per_deg[:, :, 4]) && isnan(fs.major_radius_m[4])
+            δ_wall = dot(dom.right_singular_vectors[:, 1], wall) / sens.b_t0
+            @test fixed.monte_carlo.abs_delta_total_as_designed ≈ abs(sum(ef_table.delta_as_designed) + δ_wall) rtol = 1e-12
+            @test fixed.monte_carlo.abs_delta_worst_case ≈ res.error_fields.monte_carlo.abs_delta_worst_case + abs(δ_wall) rtol = 1e-12
+            @test_throws "fixed sources, which cannot be displaced" EF.validate_tolerances(snapshot, ["hoop_tilted"]; fixed=["hoop_axi"])
+            @test_throws "share names with coil sets" EF.with_fixed_sources(sens, ["hoop_axi" => wall])
+            # From a perturbed equilibrium: its coil sets are displaced and every other source is fixed.
+            spectrum = ForcingField([FT.ForcingMode(; n=m.n, m=m.m, amplitude=0.3 * m.amplitude) for m in pe.forcing_modes]; name="wall")
+            pe_wall = perturbed_equilibrium(pe.response, ForcingField(cfg) + spectrum; verbose=false)
+            from_pe = error_fields(pe_wall)
+            @test from_pe.sensitivities.coil_names == [sens.coil_names; "wall"] && from_pe.sensitivities.movable == [true, true, true, false]
+            @test from_pe.sensitivities.field_as_designed ≈ hcat(sens.field_as_designed, pe_wall.source_b_rootarea[:, 4]) rtol = 1e-10
+            @test_throws "no coil sets to displace" error_fields(perturbed_equilibrium(pe.response, spectrum; verbose=false))
+
             sets = FT.load_coil_sets(cfg, 1; equil=ffs.equil)
             rebuilt = GPEC.equilibrium_from_h5(h5path)
             @test rebuilt.psilim == ffs.psilim

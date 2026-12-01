@@ -306,14 +306,17 @@ function _enum(v, allowed, what::String)
 end
 
 """
-    validate_tolerances(ts::ToleranceSet, coil_names) -> ts
+    validate_tolerances(ts::ToleranceSet, coil_names; fixed=String[]) -> ts
 
 Check every coil, group member, and uncorrectable-coil name of `ts` against the coil set names
 of a run (for instance `CoilSensitivities.coil_names`), throwing an `ArgumentError` that lists
-the unknown names. Coil sets of the run that carry no tolerance are allowed: they contribute
-only their nominal overlap.
+the unknown names; a name among the run's `fixed` sources, which cannot be displaced, is an error too. Coil sets of
+the run that carry no tolerance are allowed: they contribute only their nominal overlap.
 """
-function validate_tolerances(ts::ToleranceSet, coil_names::AbstractVector{<:AbstractString})
+function validate_tolerances(ts::ToleranceSet, coil_names::AbstractVector{<:AbstractString}; fixed=String[])
+    named = [[c.name for c in ts.coils]; [m for g in ts.groups for m in g.members]; ts.uncorrectable_coils]
+    on_fixed = sort(unique(intersect(named, String.(fixed))))
+    isempty(on_fixed) || throw(ArgumentError("tolerances name fixed sources, which cannot be displaced: $(join(on_fixed, ", "))"))
     known = Set(String.(coil_names))
     unknown = String[]
     for c in ts.coils

@@ -30,16 +30,20 @@ struct ErrorFieldsResult
 end
 
 """
-    error_fields(resp, coil_sets, coil_config; ctrl=ErrorFieldsControl(), tolerances=nothing,
+    error_fields(resp, coil_sets, coil_config; fixed_sources=[], ctrl=ErrorFieldsControl(), tolerances=nothing,
                  monte_carlo=MonteCarloControl(), scenario=nothing, risk=RiskControl(), ntv=NTVControl(),
                  kinetic=KineticForcesControl(), regularization_width=0.0, verbose=false) -> ErrorFieldsResult
+    error_fields(pe::PerturbedEquilibriumState; kwargs...) -> ErrorFieldsResult
 
 Assess the error field of `coil_sets` on the plasma response `resp`: the coil sensitivities always; the tolerance
 Monte Carlo when `tolerances` (a [`ToleranceSet`](@ref)) is given; the locking risk when a `scenario` (a
 [`ScenarioParameters`](@ref)) is given too; and the couplings of the correction arrays named in `ntv.efc_coils`, whose
 NTV torque uses the `kinetic` settings and the perturbed-equilibrium `regularization_width`. `coil_config` sets the
 boundary grid the coil spectra are evaluated on. The coil sets in `ctrl.exclude_coils` and `ntv.efc_coils` are left
-out of the error field. Call `save_to_hdf5(target, ef)` to save the result.
+out of the error field. Each `name => b̃` pair of `fixed_sources` is a source that cannot be displaced, whose
+root-area-weighted field on the coupling's mode ordering enters the error field as designed (see
+[`with_fixed_sources`](@ref)). The `pe` method assesses a perturbed equilibrium's coil sets, with every other forcing
+source of it fixed. Call `save_to_hdf5(target, ef)` to save the result.
 
 ```julia
 resp = plasma_response(ffs)
@@ -58,16 +62,19 @@ function error_fields(
     ntv::NTVControl=NTVControl(),
     kinetic::KineticForces.KineticForcesControl=KineticForces.KineticForcesControl(),
     regularization_width::Real=0.0,
+    fixed_sources=Pair{String,Vector{ComplexF64}}[],
     verbose::Bool=false
 )
     ffs = resp.ffs
     equil = ffs.equil
     rc = ResonantCoupling(resp)
     sens = compute_coil_sensitivities(coil_sets, rc, equil, coil_config, ctrl; psi=ffs.psilim, b_t0=equil.params.bt0, verbose)
+    sens = with_fixed_sources(sens, fixed_sources)
+    isempty(fixed_sources) || @info "Fixed error-field sources: $(join(first.(fixed_sources), ", "))"
     excluded = unique(String[ctrl.exclude_coils; ntv.efc_coils])
 
     if tolerances !== nothing
-        tolerances = validate_tolerances(tolerances, sens.coil_names)
+        tolerances = validate_tolerances(tolerances, sens.coil_names[sens.movable]; fixed=sens.coil_names[.!sens.movable])
         check_excluded_tolerances(tolerances, excluded)
         @info "Tolerances: $(length(tolerances.coils)) coil sets, $(length(tolerances.groups)) coherent groups"
     end
@@ -117,4 +124,16 @@ function error_fields(
 
     settings = (; ctrl, monte_carlo, risk, ntv, kinetic, scenario, regularization_width=Float64(regularization_width))
     return ErrorFieldsResult(sens, dom, tolerances, mc, lock, scan, couplings, resp, settings)
+end
+
+function error_fields(pe::PerturbedEquilibrium.PerturbedEquilibriumState; kwargs...)
+    leaves = pe.forcing === nothing ? ForcingTerms.ForcingLeaf[] : ForcingTerms._field_terms(pe.forcing)
+    coil_leaves = [t for t in leaves if t isa ForcingTerms.ForcingCoils]
+    isempty(coil_leaves) && throw(ArgumentError("error_fields: the perturbed equilibrium has no coil sets to displace"))
+    all(t -> t.scale == 1, coil_leaves) ||
+        throw(ArgumentError("error_fields: coil sets are linearized at their own currents; put a coil source's weight into its currents"))
+    grids = unique((t.config.mtheta_coil, t.config.nzeta_coil) for t in coil_leaves)
+    length(grids) == 1 || throw(ArgumentError("error_fields: the coil sources sample different boundary grids $(grids)"))
+    fixed = [pe.source_names[k] => pe.source_b_rootarea[:, k] for k in eachindex(pe.source_names) if pe.source_replay[k].kind != "coils"]
+    return error_fields(pe.response, pe.coil_sets, first(coil_leaves).config; fixed_sources=fixed, kwargs...)
 end
