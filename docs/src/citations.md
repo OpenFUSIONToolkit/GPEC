@@ -96,7 +96,7 @@ The ELITE formulation. Source of the perpendicular-inertia growth-rate model tha
 > *Physics of Fluids* **17**, 908 (1974).
 > DOI: [10.1063/1.1694831](https://doi.org/10.1063/1.1694831)
 
-σ-stability: the modified energy principle δW + σ²K, whose negative index counts the modes growing faster than σ. Basis of the count `growth_rate` brackets its root with.
+σ-stability: the modified energy principle δW + σ²K, positive exactly when no mode grows faster than σ, with the oscillation theorem proved for a diffuse linear pinch with one harmonic. `growth_rate` brackets its root with the multi-harmonic extension of that count.
 
 ---
 
