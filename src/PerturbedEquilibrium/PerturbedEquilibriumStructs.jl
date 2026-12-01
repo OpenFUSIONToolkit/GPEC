@@ -67,6 +67,7 @@ with `Φ = A·b̄`.
   - `reluctance` - ϱ̃ = R†·ϱ·R (ϱ = L⁻¹·(Λ†−L)·L⁻¹, congruence)
   - `rootarea_to_area_weight` - S = Σ/√A at psilim (b̃→b̄ recovery operator)
   - `surface_area` - scalar A = ∫J|∇ψ|dθ at psilim (flux recovery Φ = A·b̄)
+  - `field_operators` - control-surface field operators per `mtheta`, filled by [`perturbed_field_operators`](@ref)
 
 Coupling matrices [n_rational × numpert_total] — one row per resonant (surface, n) pair, mapping the
 applied root-area-weighted field b̃_x to the resonant response at that surface. Matches Fortran
@@ -125,6 +126,9 @@ on a `ResonantCoupling`):
     reluctance::Matrix{ComplexF64} = zeros(ComplexF64, 0, 0)
     rootarea_to_area_weight::Matrix{ComplexF64} = zeros(ComplexF64, 0, 0)
     surface_area::Float64 = 0.0
+
+    # Control-surface field operators per mtheta, built on first use (perturbed_field_operators)
+    field_operators::Dict{Int,Vector{Vacuum.VacuumFieldOperator}} = Dict{Int,Vector{Vacuum.VacuumFieldOperator}}()
 
     # Coupling matrices [n_rational × numpert_total], b̃ input basis and flux input basis
     C_resonant_area_weighted_field::Matrix{ComplexF64} = zeros(ComplexF64, 0, 0)
