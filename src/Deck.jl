@@ -481,6 +481,13 @@ function parse_deck(inputs::AbstractDict, path::AbstractString)
         hasproperty(algorithm, :error_field_response) && algorithm.error_field_response ||
             error("[Match] needs Δ_EF: use the \"Galerkin\" or \"Riccati\" integrator with error_field_response = true")
     end
+    # The plasma response needs the free-boundary δW, which a Galerkin solve publishes only with its error-field columns.
+    if haskey(inputs, "PerturbedEquilibrium") && has_ffs
+        (; keywords, algorithm) = force_balance
+        get(keywords, :vac_flag, true) || error("[PerturbedEquilibrium] needs the free-boundary δW: set [ForceFreeStates] vac_flag = true")
+        algorithm isa Galerkin && !algorithm.error_field_response &&
+            error("[PerturbedEquilibrium] with the \"Galerkin\" integrator needs [Galerkin] error_field_response = true")
+    end
     tearing = tearing_from_deck(inputs)
     perturbed_equilibrium = perturbed_equilibrium_from_deck(inputs)
     forcing = forcing_terms_control(inputs, path)

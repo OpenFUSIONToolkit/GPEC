@@ -37,7 +37,7 @@ Solve the STRIDE boundary-value problem for the inter-surface Δ' matrices
   - `intr`: Read for its mode space and singular surfaces.
   - `propagators`, `chunks`, `axis_state`: From `riccati_eulerlagrange_integration`.
   - `wv`: Singfac-scaled vacuum response for the edge condition `wp + wv = 0`. With `nothing` only the ξ(edge) = 0
-    problem is solved, and no Δ_EF.
+    problem is solved: the fixed-boundary Δ' and Δ_EF, and no free-boundary Δ'.
   - `wp`: The run's plasma response, used only as a check: a warning is issued when the edge momentum of the Δ_EF
     solve differs from it by more than `DELTA_PRIME_RESPONSE_MISMATCH`.
   - `psio`: Poloidal flux normalization.
@@ -76,17 +76,15 @@ function compute_delta_prime_matrix(
     M, col_edge = _assemble_bvp(uShootR, uShootL, uAxis, ipert_all, msing, N, wv, psio)
 
     none = Matrix{ComplexF64}(undef, 0, 0)
-    if wv === nothing
-        # Assembled with the conducting-wall edge, so this is the ξ(edge) = 0 problem.
-        raw_fixedboundary, edge_response, _ = _solve_bvp_raw(M, msing, N, ipert_all, col_edge, extended_precision)
-        return DeltaPrimeData(none, raw_fixedboundary, none, edge_response), nothing
-    end
-    raw_freeboundary, _, _ = _solve_bvp_raw(M, msing, N, ipert_all, col_edge, extended_precision)
-    Mc = _fixed_edge_bvp(M, msing, N, col_edge)
-    raw_fixedboundary, edge_response, delta_prime_solutions = _solve_bvp_raw(Mc, msing, N, ipert_all, col_edge, extended_precision)
+    # Without the vacuum `M` is assembled with the conducting-wall edge, so it is already the ξ(edge) = 0 problem.
+    raw_freeboundary = wv === nothing ? none : first(_solve_bvp_raw(M, msing, N, ipert_all, col_edge, extended_precision))
+    # The fixed-edge Δ′ and Δ_EF share one factorization of the fixed-edge matrix.
+    Mc = wv === nothing ? M : _fixed_edge_bvp(M, msing, N, col_edge)
+    solve_fixed = _bvp_solver(Mc, extended_precision)
+    raw_fixedboundary, edge_response, delta_prime_solutions = _solve_bvp_raw(solve_fixed, size(Mc, 1), msing, N, ipert_all, col_edge)
     error_field_response || return DeltaPrimeData(raw_freeboundary, raw_fixedboundary, none, edge_response), nothing
 
-    delta_ef, delta_ef_solutions = _solve_bvp_delta_ef(Mc, msing, N, ipert_all)
+    delta_ef, delta_ef_solutions = _solve_bvp_delta_ef(solve_fixed, size(Mc, 1), msing, N, ipert_all)
     if wp !== nothing
         # Unit edge displacement, so the edge unknowns U₂(edge) are the plasma response times ψ₀².
         wp_bvp = delta_ef_solutions[col_edge, :] ./ psio^2
@@ -249,14 +247,13 @@ function _fixed_edge_bvp(M::Matrix{ComplexF64}, msing::Int, N::Int, col_edge)
     return Mc
 end
 
-# Δ_EF (2·msing × N) from the fixed-edge BVP matrix `Mc`: the small-solution coefficient at each surface side for a
-# unit edge displacement in each poloidal mode. Also returns the N solution vectors.
-function _solve_bvp_delta_ef(Mc::Matrix{ComplexF64}, msing::Int, N::Int, ipert_all::Vector{Int})
-    nMat = size(Mc, 1)
+# Δ_EF (2·msing × N) from `solve`, a factorization of the nMat × nMat fixed-edge BVP matrix: the small-solution
+# coefficient at each surface side for a unit edge displacement in each poloidal mode. Also returns the N solution vectors.
+function _solve_bvp_delta_ef(solve, nMat::Int, msing::Int, N::Int, ipert_all::Vector{Int})
     u1_rows = (nMat-2msing-2N+1):(nMat-2msing-N)
     B = zeros(ComplexF64, nMat, N)
     B[u1_rows, :] .= I(N)                   # unit edge displacement, one column per edge poloidal mode
-    X = lu(Mc) \ B
+    X = ComplexF64.(solve(B))
     delta_ef = zeros(ComplexF64, 2msing, N)
     for j in 1:msing
         row_left = _col_left(j, N)[ipert_all[j]+N]
@@ -267,34 +264,38 @@ function _solve_bvp_delta_ef(Mc::Matrix{ComplexF64}, msing::Int, N::Int, ipert_a
     return delta_ef, X
 end
 
-# Solve the BVP for the raw side-major D' (2·msing × 2·msing), in Complex{Double64} when `extended_precision`. Also
-# returns the edge unknowns of each solve (N × 2·msing) and the 2·msing solution vectors.
-function _solve_bvp_raw(M::Matrix{ComplexF64}, msing::Int, N::Int, ipert_all::Vector{Int}, col_edge, extended_precision::Bool)
-    nMat = size(M, 1)
-    s2 = 2 * msing
+# A solve `B -> M⁻¹B` for the BVP matrix `M`, factored in Complex{Double64} when `extended_precision`; a singular `M`
+# falls back to the pseudo-inverse.
+function _bvp_solver(M::Matrix{ComplexF64}, extended_precision::Bool)
     Tc = extended_precision ? Complex{Double64} : ComplexF64
     M_solve = Tc.(M)
     M_lu = lu(M_solve; check=false)
-    use_lu = issuccess(M_lu)
-    M_pinv = use_lu ? nothing : pinv(M_solve)
-    if !use_lu
-        @warn "Δ' BVP: LU factorization singular (rank $(rank(M))/$nMat), using pseudo-inverse fallback"
-    end
+    issuccess(M_lu) && return B -> M_lu \ Tc.(B)
+    @warn "Δ' BVP: LU factorization singular (rank $(rank(M))/$(size(M, 1))), using pseudo-inverse fallback"
+    M_pinv = pinv(M_solve)
+    return B -> M_pinv * Tc.(B)
+end
 
-    # One solve per surface side, driving that side's big-solution coefficient.
-    dp_raw = zeros(Tc, s2, s2)
-    solutions = zeros(ComplexF64, nMat, s2)
-    b = zeros(Tc, nMat)
+# Solve the BVP for the raw side-major D' (2·msing × 2·msing), in Complex{Double64} when `extended_precision`. Also
+# returns the edge unknowns of each solve (N × 2·msing) and the 2·msing solution vectors.
+_solve_bvp_raw(M::Matrix{ComplexF64}, msing::Int, N::Int, ipert_all::Vector{Int}, col_edge, extended_precision::Bool) =
+    _solve_bvp_raw(_bvp_solver(M, extended_precision), size(M, 1), msing, N, ipert_all, col_edge)
+
+# The same from `solve`, a factorization of the nMat × nMat BVP matrix: one solve per surface side, driving that side's
+# big-solution coefficient.
+function _solve_bvp_raw(solve, nMat::Int, msing::Int, N::Int, ipert_all::Vector{Int}, col_edge)
+    s2 = 2 * msing
+    B = zeros(ComplexF64, nMat, s2)
     for dRow in 1:s2
-        fill!(b, 0)
-        b[nMat-s2+dRow] = 1
-        x = use_lu ? (M_lu \ b) : (M_pinv * b)
-        solutions[:, dRow] .= x
-        for ksing in 1:msing
-            ipert_k = ipert_all[ksing]
-            dp_raw[dRow, 2ksing-1] = x[_col_left(ksing, N)[ipert_k+N]]
-            dp_raw[dRow, 2ksing] = x[_col_right(ksing, N)[ipert_k+N]]
-        end
+        B[nMat-s2+dRow, dRow] = 1
     end
+    X = solve(B)
+    dp_raw = similar(X, s2, s2)
+    for dRow in 1:s2, ksing in 1:msing
+        ipert_k = ipert_all[ksing]
+        dp_raw[dRow, 2ksing-1] = X[_col_left(ksing, N)[ipert_k+N], dRow]
+        dp_raw[dRow, 2ksing] = X[_col_right(ksing, N)[ipert_k+N], dRow]
+    end
+    solutions = ComplexF64.(X)
     return ComplexF64.(dp_raw), solutions[col_edge, :], solutions
 end

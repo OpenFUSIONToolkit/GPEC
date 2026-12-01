@@ -213,8 +213,9 @@ well-conditioned flux-space inductances L, Λ:
   - `plasma_energy`  - Σₙ Re( ⟨Φ_tot,n, Λₙₙ⁻¹·Φ_tot,n⟩ ) / 4 over the diagonal n blocks of Λ (energy to
     perturb the plasma; Fortran's "total energy")
   - `toroidal_torque` - Σₙ −2n·Im( ⟨Φ_tot,n, Λₙₙ⁻¹·Φ_tot,n⟩ / 4 ) [Park 2011 PoP 18 110702, eq. 1] —
-    the boundary-response torque, zero for ideal (Hermitian) runs. Equals the volume-integrated
-    Euler-Lagrange kinetic torque only for converged self-consistent solutions; distinct from the KineticForces NTV torque.
+    the boundary-response torque, zero for ideal (Hermitian) runs. For a kinetic run it equals the volume-integrated
+    Euler-Lagrange kinetic torque of a converged self-consistent solution; for a matched run it is the torque absorbed in
+    the resistive inner layers. Distinct from the KineticForces NTV torque.
 
 Torque response (kinetic forward solves with `compute_torque_response`):
 

@@ -458,10 +458,11 @@ function plot_ffs_summary(src::Source; save_path=nothing)
 end
 
 register!(plot_ffs_summary, (ForceFreeStatesResult, AbstractString), (), "the stability panels the run supplies";
-    any_of=((:fixed_boundary_criterion,), (:free_boundary,), (:solution_profiles,), (:delta_prime,)))
+    any_of=((:fixed_boundary_criterion,), (:free_boundary,), (:delta_prime,)))
 register!(plot_critical_determinant, (ForceFreeStatesResult, AbstractString), (:fixed_boundary_criterion,), "critical determinant against ψ_N")
 register!(plot_eigenvalues, (ForceFreeStatesResult, AbstractString), (:free_boundary,), "free-boundary energy eigenvalues")
-register!(plot_mode_displacement, (ForceFreeStatesResult, AbstractString), (:solution_profiles,), "|ξ^ψ_m| of the least stable mode")
+# The least stable mode comes from the free-boundary eigenvectors; without them a stored profile is no eigenmode.
+register!(plot_mode_displacement, (ForceFreeStatesResult, AbstractString), (:solution_profiles, :free_boundary), "|ξ^ψ_m| of the least stable mode")
 register!(plot_energy_eigenvectors, (ForceFreeStatesResult, AbstractString), (:free_boundary,), "free-boundary energy eigenvectors per m")
 register!(plot_edge_stability_scan, (ForceFreeStatesResult, AbstractString), (:edge_scan,), "edge energies against the truncation q")
 register!(plot_delta_prime, (ForceFreeStatesResult, AbstractString), (:delta_prime,), "Δ′ matrix between rational surfaces")

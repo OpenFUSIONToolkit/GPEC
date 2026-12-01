@@ -405,7 +405,8 @@ function build_coupling_operators!(resp::PlasmaResponse; verbose::Bool=false)
                 resp.C_island_width_sq[row, :] = rows.island_width_sq
             end
             if have_ef
-                # Asymptotic jump −2πi·χ₁·n·q′·(C_R − C_L): the right and left small-solution rows on the edge displacement of each forcing mode.
+                # Asymptotic jump −2πi·χ₁·n·q′·(C_R − C_L): the right and left small-solution rows on the edge displacement of each forcing mode
+                # (C from Δ_EF, or from the matched coefficients of Wang et al. 2020, Eqs. 11c–d).
                 rows = coupling_rows((-2π * im * chi1 * nn * sing_surf.q1) .* (transpose(edge_mn) * (small[2s, :] .- small[2s-1, :])))
                 resp.C_delta_mn_asymptotic[row, :] = rows.delta_mn
                 resp.C_resonant_current_asymptotic[row, :] = rows.resonant_current
@@ -492,9 +493,12 @@ function apply_coupling!(state::PerturbedEquilibriumState; verbose::Bool=false)
     end
 
     if verbose
-        max_island = isempty(state.island_half_width) ? 0.0 : maximum(state.island_half_width)
-        max_dp = isempty(state.delta_mn) ? 0.0 : maximum(abs.(real.(state.delta_mn)))
-        @info "Singular coupling complete. Max island half-width = $(@sprintf("%.3e", max_island)), max |Δ_mn| = $(@sprintf("%.3e", max_dp))"
+        # A matched result carries only the asymptotic set.
+        asym = isempty(state.island_half_width)
+        hw, dmn = asym ? (state.island_half_width_asymptotic, state.delta_mn_asymptotic) : (state.island_half_width, state.delta_mn)
+        max_island = isempty(hw) ? 0.0 : maximum(hw)
+        max_dp = isempty(dmn) ? 0.0 : maximum(abs.(dmn))
+        @info "Singular coupling complete$(asym ? " (asymptotic)" : ""). Max island half-width = $(@sprintf("%.3e", max_island)), max |Δ_mn| = $(@sprintf("%.3e", max_dp))"
     end
 end
 

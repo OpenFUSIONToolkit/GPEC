@@ -789,6 +789,25 @@ include("display_check.jl")
                 deck_dir = _stage_deck(dir; extra_sections=walled)
                 @test_throws "without a wall" GPEC.parse_deck(TOML.parsefile(joinpath(deck_dir, "gpec.toml")), deck_dir)
             end
+
+            # Without the vacuum there is no free-boundary δW for the response, so the deck stops at parse time.
+            mktempdir() do dir
+                deck_dir = _stage_deck(dir; ffs_overrides=Dict{String,Any}("vac_flag" => false),
+                    extra_sections=Dict{String,Any}("PerturbedEquilibrium" => Dict{String,Any}("compute_singular_coupling" => true)))
+                @test_throws "[PerturbedEquilibrium] needs the free-boundary δW" GPEC.parse_deck(TOML.parsefile(joinpath(deck_dir, "gpec.toml")), deck_dir)
+            end
+        end
+
+        @testset "Riccati without the vacuum matches but has no response" begin
+            # The fixed-boundary Δ′ and Δ_EF need no vacuum and agree with the vacuum solve's; the free-boundary Δ′ is absent.
+            novac = solve(equil, Riccati(); nn=1, merge(ffs_kwargs, Dict{Symbol,Any}(:vac_flag => false))...)
+            withvac = solve(equil, Riccati(); nn=1, merge(ffs_kwargs, Dict{Symbol,Any}(:vac_flag => true))...)
+            @test novac.free_boundary === nothing && isempty(novac.delta_prime.raw_freeboundary)
+            @test novac.delta_prime.raw_fixedboundary ≈ withvac.delta_prime.raw_fixedboundary rtol = 1e-8
+            @test novac.delta_prime.ef ≈ withvac.delta_prime.ef rtol = 1e-8
+            matched = solve(MatchProblem(novac; eta=1e-7, rho=1e-7, rotation=1.0), GGJModel())
+            @test matched.closure === :matched && matched.free_boundary === nothing
+            @test_throws "free-boundary δW" plasma_response(matched)
         end
 
         @testset "kinetic_format" begin

@@ -49,9 +49,9 @@ function MatchProblem(
     ffs.closure === :matched && error("MatchProblem: the result is already matched; pose the match on the outer solve")
     dp = ffs.delta_prime
     dp === nothing &&
-        error("MatchProblem: the $(ffs.integrator) result has no Δ′; solve with Galerkin() or Riccati() (Riccati needs vac_flag=true)")
+        error("MatchProblem: the $(ffs.integrator) result has no Δ′; solve with Galerkin() or Riccati()")
     (isempty(dp.ef) || isempty(dp.raw_fixedboundary)) &&
-        error("MatchProblem: needs Δ_EF and the fixed-boundary Δ′; solve with error_field_response=true (Riccati also needs vac_flag=true)")
+        error("MatchProblem: needs Δ_EF and the fixed-boundary Δ′; solve with error_field_response=true")
 
     msing = length(ffs.surfaces)
     if ffs.galerkin !== nothing
@@ -175,6 +175,7 @@ function _compute_match(prob::MatchProblem, model::InnerLayer.ToroidalLayerModel
         inner_b = Matrix{ComplexF64}[]
     end
 
+    # Matched small-solution coefficients Δ_EF + Δ′ᵀ·c_out [Wang et al. 2020, Eqs. 11c–d].
     small_coefficients = Matrix{ComplexF64}(dp.ef .+ transpose(dp.raw_fixedboundary) * cout)
 
     # Matched outer ξ per EF column: EF column + Σ cout·plasma columns.

@@ -383,7 +383,7 @@ const PE_H5_ANNOTATIONS = [
     "Energies/surface_energy" => (; long_name="perturbed surface energy", units="J"),
     "Energies/plasma_energy" => (; long_name="perturbed plasma energy", units="J"),
     "Energies/toroidal_torque" => (;
-        long_name="boundary-response toroidal torque −2n·Im⟨Φ_tot,Λ⁻¹Φ_tot⟩/4: equals the volume-integrated Euler-Lagrange kinetic torque for converged self-consistent solutions; distinct construction from the KineticForces NTV torque",
+        long_name="boundary-response toroidal torque −2n·Im⟨Φ_tot,Λ⁻¹Φ_tot⟩/4: the volume-integrated Euler-Lagrange kinetic torque of a converged kinetic solve, or the torque absorbed in the inner layers of a matched one; distinct from the KineticForces NTV torque",
         units="N*m"
     ),
     "TorqueResponse/psi" => (; long_name="normalized poloidal flux ψ_N of each stored node of the solve; the torque response matrices are cumulative inside it", scale="psi"),

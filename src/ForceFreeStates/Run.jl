@@ -99,20 +99,21 @@ function run_force_free_states(
                     @info "All free-boundary modes stable for n = $nstring"
                 end
             end
+        end
 
-            # Inter-surface Δ' (STRIDE BVP): needs Riccati() propagators and wv from free_run.
-            if ctrl.kinetic === nothing && intr.msing > 0 && riccati !== nothing
-                if intr.verbose
-                    @info "Computing Δ' matrix (STRIDE BVP with vacuum coupling)"
-                end
-                warn_unresolved_surfaces(riccati.bases, intr.sing[1:intr.msing], ctrl.algorithm.eulerlagrange_tolerance)
-                delta_prime, coefficients = compute_delta_prime_matrix(intr, riccati.propagators, riccati.chunks, riccati.columns.axis_state;
-                    wv=free_energies.wv, wp=free_energies.wp, psio=equil.psio, extended_precision=ctrl.algorithm.extended_precision_bvp,
-                    error_field_response=ctrl.algorithm.error_field_response)
-                if coefficients !== nothing
-                    basis = outer_solution_basis(coefficients, riccati.propagators, riccati.chunks, riccati.columns, riccati.bases,
-                        intr.sing, equil, mats, ModeIndices(intr), crossing_fill_fractions(ctrl))
-                end
+        # Inter-surface Δ' (STRIDE BVP) from the Riccati propagators: the fixed-boundary Δ' and Δ_EF always, the
+        # free-boundary Δ' with the vacuum response of free_run.
+        if ctrl.kinetic === nothing && intr.msing > 0 && riccati !== nothing
+            if intr.verbose
+                @info "Computing Δ' matrix (STRIDE BVP$(ctrl.vac_flag ? " with vacuum coupling" : ", fixed boundary only"))"
+            end
+            warn_unresolved_surfaces(riccati.bases, intr.sing[1:intr.msing], ctrl.algorithm.eulerlagrange_tolerance)
+            delta_prime, coefficients = compute_delta_prime_matrix(intr, riccati.propagators, riccati.chunks, riccati.columns.axis_state;
+                wv=free_energies === nothing ? nothing : free_energies.wv, wp=free_energies === nothing ? nothing : free_energies.wp,
+                psio=equil.psio, extended_precision=ctrl.algorithm.extended_precision_bvp, error_field_response=ctrl.algorithm.error_field_response)
+            if coefficients !== nothing
+                basis = outer_solution_basis(coefficients, riccati.propagators, riccati.chunks, riccati.columns, riccati.bases,
+                    intr.sing, equil, mats, ModeIndices(intr), crossing_fill_fractions(ctrl))
             end
         end
     end

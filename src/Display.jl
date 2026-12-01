@@ -317,9 +317,17 @@ function _forcing_label(s::PerturbedEquilibriumState)
     return sprint(show, s.forcing)
 end
 
+# The finite-width resonant metrics, or the asymptotic ones when only those exist (a matched result), with a label suffix.
+function _shown_resonances(s::PerturbedEquilibriumState)
+    isempty(s.island_half_width) || return (; field=s.resonant_area_weighted_field, hw=s.island_half_width, chirikov=s.chirikov_parameter, tag="")
+    return (; field=s.resonant_area_weighted_field_asymptotic, hw=s.island_half_width_asymptotic, chirikov=s.chirikov_parameter_asymptotic,
+        tag=" (asymptotic)")
+end
+
 function Base.show(io::IO, s::PerturbedEquilibriumState)
     print(io, "PerturbedEquilibriumState(", _forcing_label(s), ", ", _plural(length(s.response.rational_psi), "resonant surface"))
-    isempty(s.chirikov_parameter) || print(io, ", max Chirikov = ", _fmt(maximum(s.chirikov_parameter)))
+    chirikov = _shown_resonances(s).chirikov
+    isempty(chirikov) || print(io, ", max Chirikov = ", _fmt(maximum(chirikov)))
     return print(io, ")")
 end
 
@@ -332,14 +340,15 @@ function Base.show(io::IO, ::MIME"text/plain", s::PerturbedEquilibriumState)
         _row(io, "Energy", "vacuum $(_fmt(s.vacuum_energy)) J, surface $(_fmt(s.surface_energy)) J, plasma $(_fmt(s.plasma_energy)) J")
         _row(io, "Torque", "$(_fmt(s.toroidal_torque)) N·m (boundary response; not the KineticForces NTV torque)")
     end
-    if isempty(s.island_half_width)
+    res = _shown_resonances(s)
+    if isempty(res.hw)
         _row(io, "Resonances", _missing_coupling_note(r))
     else
-        _row(io, "Resonances", _list(_resonances(r)))
-        _row(io, "|b̄_res| [T]", _list(_fmt.(abs.(s.resonant_area_weighted_field))))
+        _row(io, "Resonances", _list(_resonances(r)) * res.tag)
+        _row(io, "|b̄_res| [T]", _list(_fmt.(abs.(res.field))))
         isempty(s.penetrated_area_weighted_field) || _row(io, "|b̄_pen| [T]", _list(_fmt.(abs.(s.penetrated_area_weighted_field))))
-        _row(io, "Island w/2 [ψ_N]", _list(_fmt.(s.island_half_width)))
-        _row(io, "Chirikov", "max $(_fmt(maximum(s.chirikov_parameter)))")
+        _row(io, "Island w/2 [ψ_N]", _list(_fmt.(res.hw)))
+        _row(io, "Chirikov", "max $(_fmt(maximum(res.chirikov)))")
     end
     isempty(s.dominant_forcing_overlap) || _row(io, "Dominant", "overlap with mode 1 = $(_fmt(abs(first(s.dominant_forcing_overlap)))) T")
     _row(io, "Profiles", s.xi_modes === nothing ? "not computed" : "ξ, b on $(length(s.psi_grid)) ψ nodes")

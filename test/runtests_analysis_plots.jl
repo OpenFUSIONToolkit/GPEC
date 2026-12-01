@@ -23,9 +23,9 @@ using TOML
         return GPEC.main([dir]), joinpath(dir, "gpec.h5")
     end
 
-    # The data extractors each dual-source plot reads, by the capability that guards them.
+    # The data extractors each dual-source plot reads, by the capabilities that guard them.
     extractors = (
-        (A.ForceFreeStates._mode_displacement_data, :solution_profiles), (A.ForceFreeStates._criterion_data, :fixed_boundary_criterion),
+        (A.ForceFreeStates._mode_displacement_data, (:solution_profiles, :free_boundary)), (A.ForceFreeStates._criterion_data, :fixed_boundary_criterion),
         (A.ForceFreeStates._energy_eigenvector_data, :free_boundary), (A.ForceFreeStates._delta_prime_data, :delta_prime),
         (A.ForceFreeStates._cond_fbar_data, :kinetic_scan), (A.ForceFreeStates._energy_data, :free_boundary),
         (A.ForceFreeStates._edge_scan_data, :edge_scan), (A.ForceFreeStates._ballooning_data, :ballooning_scan),
@@ -43,8 +43,8 @@ using TOML
         # The file holds every capability a plot can read from a path (coil geometry is in memory only).
         path_needs = union((e.needs for e in A.PLOTS if A._accepts(e, h5))...)
         @test intersect(caps, path_needs) ⊆ A.capabilities(h5)
-        for (f, cap) in extractors
-            cap in caps && hasmethod(f, Tuple{typeof(x)}) && @test _same(f(x), f(h5))
+        for (f, need) in extractors
+            all(in(caps), need isa Symbol ? (need,) : need) && hasmethod(f, Tuple{typeof(x)}) && @test _same(f(x), f(h5))
         end
         for e in A.PLOTS
             A._accepts(e, x) || continue
