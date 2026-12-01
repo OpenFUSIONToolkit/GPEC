@@ -107,7 +107,7 @@ Full branch-naming table, hotfix workflow, versioning scheme, and merge-conflict
 
 This repo ships a small team of specialized Claude Code subagents in `.claude/agents/`. They are **stateless reviewers** — each runs in its own context on a specific deliverable and reports back; **the main session is the integrator**, not a delegator. Invoke an agent by name for the matching job (e.g. *"review this with the fortran-physics-reviewer"*); don't reflexively consult all of them. They register only in a session started in this repository; from a session started elsewhere, paste the agent file's body into a general-purpose agent's prompt rather than writing your own checklist.
 
-Roster, the recommended review pipeline (physics fidelity → readability → performance → regression), and per-consultation budget rules are in **[`.claude/agents/README.md`](.claude/agents/README.md)**.
+Roster, the recommended review pipeline (architecture → physics fidelity → readability → performance → regression), and per-consultation budget rules are in **[`.claude/agents/README.md`](.claude/agents/README.md)**.
 
 ## Important Notes
 
@@ -124,7 +124,23 @@ Roster, the recommended review pipeline (physics fidelity → readability → pe
 - **No PR/issue references in source** - Do not cite specific GitHub PR or issue numbers (e.g. `#171`, `#202`) in source or test comments/docstrings. During dynamic development these references quickly go stale and pollute the code. Just concisely state the objective or what the code does; the git history and PR threads track the provenance.
 - **Document struct fields in the docstring, not inline** - When adding a field to a struct, put its description in the struct's `## Fields` docstring rather than (or in addition to) a trailing inline comment, and document any non-obvious contract (e.g. which keys a `Dict`/ingest carries per variant). Do not annotate outer constructors with positional-argument counts ("passes 11 positional args") — those rot when a field is added; describe the intent instead.
 
+### Architecture conventions
+Many authors extend this code quickly, most with AI assistants. A feature that works but sits in the wrong place makes the code harder for everyone after it, so a pull request is reviewed on its structure first (`architecture-reviewer` in `.claude/agents/`). Before writing a new capability, check the design against these rules and against [`docs/src/api.md`](docs/src/api.md) and [`docs/development/architecture.md`](docs/development/architecture.md):
+- **One meaning per name.** Never pass a new quantity through an existing field, keyword or code path that means something else (for example a new physical term through a kinetic knob). If two features need the same mechanism, abstract it and name it for both.
+- **Each module does what its name says.** A new workflow, such as a root search or scan over repeated solves, goes in its own module or a shared one, not inside the stage it calls. Ask what layout the next two or three related features would want.
+- **Follow the solve pattern.** A stage is `solve(Problem, Algorithm)` or a function on the previous stage's result: physics on the problem, numerics on the algorithm, one deck section per problem or algorithm with keys matching the keywords one to one, and no private calls from `main`.
+- **Do not close off what is next.** A new capability should not be tied to one integrator or exclude the known extensions without a stated reason.
+- **One concern per pull request.** Separable machinery goes in its own PR.
+- **Restructure before merging, not after.** "Land now, restructure later" is not accepted; if the right layout is unclear, open a draft and ask the lead developers.
+
+### Documentation
+No capability may be hidden or insider knowledge.
+- **New features are documented on the website**, not only in docstrings: the module page in `docs/src/` gets what the feature computes and its limits, the deck section and keys with a snippet from a shipped example, the scripting call, and its `gpec.h5` outputs, following [`docs/DOC_STANDARD.md`](docs/DOC_STANDARD.md). A new stage also gets a row in the `docs/src/api.md` stage table and a mention in `docs/src/workflow.md`. An `@autodocs` block alone does not count.
+- **Every other change confirms whether documentation needs updating.** Grep `docs/`, the examples and the docstrings for the names, keys, defaults and behavior you changed, and fix what is now wrong. Renamed or removed names must leave no stale mention.
+- The `**Documentation:**` line of the PR release note records the result: the pages updated, or `none needed` with what was checked. CI requires it, and a `FEATURE` PR cannot say `none`.
+
 ### Minimal-change discipline
+- **These rules govern fixes, not new capabilities.** They never justify building a new feature on a path made for something else; see Architecture conventions.
 - **Reuse native ops and existing utilities before writing new ones.** FastInterpolations splines integrate and differentiate natively (`integrate`, `cumulative_integrate`, `deriv1`); the Equilibrium module already has flux-surface integration/average patterns. Do not reimplement spline integration, quadrature, or differentiation — grep for the existing idiom first.
 - **Size the change to the problem.** A small numerical correction (e.g. a ~1% fix) should be a handful of lines, not new general-purpose machinery. Resist faithfully porting Fortran scaffolding (custom integrators, power-law spline bases) when a native call plus a one-line correction gives the same numbers — verify equivalence instead of assuming the elaborate version is needed.
 - **Replacing a solver with its closed form is a reduction, not new machinery.** The rule above targets ported scaffolding, not exact methods. Where the data structure already determines the answer — a spline cell is a cubic, so a level set of it is a root formula and the stationary points are roots of a quadratic — writing that solution and deleting the iterative solver removes machinery even when the line count rises. Justify it with the residual, not the line count.
