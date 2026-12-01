@@ -409,15 +409,18 @@ end
 
 The `[ForcingTerms]` section of a parsed deck as a control struct, defaults when absent, with its
 relative file paths resolved against the deck directory `path`. The `[[ForcingTerms.coil_set]]`
-array of tables is passed through as `coil_sets_raw`.
+`[[ForcingTerms.magnetic_material]]` and `[[ForcingTerms.thincurr]]` arrays of tables are passed through as `coil_sets_raw`,
+`magnetic_materials_raw` and `thincurr_raw`.
 """
 function forcing_terms_control(inputs::AbstractDict, path::AbstractString)
-    "ForcingTerms" in keys(inputs) || return ForcingTerms.ForcingTermsControl(; forcing_data_file=joinpath(path, "forcing.dat"))
+    "ForcingTerms" in keys(inputs) || return ForcingTerms.ForcingTermsControl()
     forcing_raw = _deck_paths(inputs["ForcingTerms"], path, ("forcing_data_file", "dat_dir"))
-    haskey(forcing_raw, "forcing_data_file") || (forcing_raw["forcing_data_file"] = joinpath(path, "forcing.dat"))
     coil_sets_raw = Dict{String,Any}[_deck_paths(d, path, ("dat_file", "h5_file")) for d in get(forcing_raw, "coil_set", Dict{String,Any}[])]
-    kwargs = section_keywords(_without(forcing_raw, "coil_set"), "ForcingTerms", _struct_fields(ForcingTerms.ForcingTermsControl, (:coil_sets_raw,)))
-    return ForcingTerms.ForcingTermsControl(; kwargs..., coil_sets_raw=coil_sets_raw)
+    magnetic_materials_raw = Dict{String,Any}[_deck_paths(d, path, ("h5_file",)) for d in get(forcing_raw, "magnetic_material", Dict{String,Any}[])]
+    thincurr_raw = Dict{String,Any}[_deck_paths(d, path, ("h5_file",)) for d in get(forcing_raw, "thincurr", Dict{String,Any}[])]
+    kwargs = section_keywords(_without(_without(_without(forcing_raw, "coil_set"), "magnetic_material"), "thincurr"), "ForcingTerms",
+        _struct_fields(ForcingTerms.ForcingTermsControl, (:coil_sets_raw, :magnetic_materials_raw, :thincurr_raw)))
+    return ForcingTerms.ForcingTermsControl(; kwargs..., coil_sets_raw, magnetic_materials_raw, thincurr_raw)
 end
 
 """
@@ -495,8 +498,8 @@ function parse_deck(inputs::AbstractDict, path::AbstractString)
     forcing = forcing_terms_control(inputs, path)
     if haskey(inputs, "ErrorFields")
         perturbed_equilibrium === nothing && error("[ErrorFields] needs a [PerturbedEquilibrium] section")
-        forcing.forcing_data_format == "coil" ||
-            error("[ErrorFields] linearizes coil geometry, so [ForcingTerms] must use forcing_data_format = \"coil\" (got \"$(forcing.forcing_data_format)\")")
+        isempty(forcing.coil_sets_raw) &&
+            error("[ErrorFields] linearizes coil geometry, so [ForcingTerms] must hold coil sets; its other sources enter the error field as designed")
     end
     tearing_model = haskey(inputs, "Tearing") ? get(inputs["Tearing"], "inner_model", nothing) : nothing
     match_model = match === nothing ? nothing : _inner_model_token(match.model)
@@ -622,8 +625,24 @@ end
 
 # [ForcingTerms] of a forcing control, its coil sets as [[ForcingTerms.coil_set]].
 function _forcing_table(ctrl::ForcingTerms.ForcingTermsControl)
-    table = _deck_table(ctrl, (:coil_sets_raw,))
+    table = _deck_table(ctrl, (:coil_sets_raw, :magnetic_materials_raw, :thincurr_raw))
     isempty(ctrl.coil_sets_raw) || (table["coil_set"] = Any[_deck_out(d) for d in ctrl.coil_sets_raw])
+    isempty(ctrl.magnetic_materials_raw) || (table["magnetic_material"] = Any[_deck_out(d) for d in ctrl.magnetic_materials_raw])
+    isempty(ctrl.thincurr_raw) || (table["thincurr"] = Any[_deck_out(d) for d in ctrl.thincurr_raw])
+    return table
+end
+
+# [ForcingTerms] of a single forcing source: a file by path, coils by their settings and the non-default keys of each set.
+_forcing_table(f::ForcingTerms.ForcingFile) = Dict{String,Any}("forcing_data_file" => f.path, "forcing_data_format" => f.format)
+
+function _forcing_table(f::ForcingTerms.ForcingCoils)
+    cfg, default = f.config, ForcingTerms.CoilSetConfig()
+    table = Dict{String,Any}("machine" => cfg.machine, "mtheta_coil" => cfg.mtheta_coil, "nzeta_coil" => cfg.nzeta_coil)
+    cfg.dat_dir == ForcingTerms.BUNDLED_COIL_DIR || (table["dat_dir"] = cfg.dat_dir)
+    table["coil_set"] = Any[
+        Dict{String,Any}(String(k) => _deck_out(getfield(sc, k)) for k in fieldnames(ForcingTerms.CoilSetConfig) if !isequal(getfield(sc, k), getfield(default, k)))
+        for sc in cfg.coil_sets
+    ]
     return table
 end
 
@@ -662,15 +681,24 @@ function deck_sections(ffs::ForceFreeStatesResult)
     return sections
 end
 
-# A single unweighted source is its own [ForcingTerms]; any other field replays from the modes its save records.
+# Coil sets at unit weight are stated by their blocks, so a replay rebuilds them from their stored geometry; a single
+# unweighted forcing file by its path; every other source replays from what its save records.
 function deck_sections(pe::PerturbedEquilibrium.PerturbedEquilibriumState)
     resp, forcing = pe.response, pe.forcing
     table = Dict{String,Any}("compute_singular_coupling" => resp.compute_singular_coupling,
         "compute_torque_response" => resp.compute_torque_response, "regularization_width" => pe.regularization_width)
     sections = Dict{String,Any}("PerturbedEquilibrium" => table)
     forcing === nothing && return sections
-    sections["ForcingTerms"] =
-        forcing isa ForcingTerms.RMPSource && forcing.scale == 1 ? _forcing_table(forcing.ctrl) :
-        Dict{String,Any}("forcing_data_format" => "hdf5", "forcing_data_file" => _RECORDED_FORCING)
+    terms = ForcingTerms._field_terms(forcing)
+    unit_coils = [t for t in terms if t isa ForcingTerms.ForcingCoils && t.scale == 1]
+    coils = length(unit_coils) == 1 ? only(unit_coils) : nothing
+    rest = [t for t in terms if t !== coils]
+    table = coils === nothing ? Dict{String,Any}() : _forcing_table(coils)
+    if length(rest) == 1 && only(rest) isa ForcingTerms.ForcingFile && only(rest).scale == 1
+        merge!(table, _forcing_table(only(rest)))
+    elseif !isempty(rest)
+        merge!(table, Dict{String,Any}("forcing_data_format" => "hdf5", "forcing_data_file" => _RECORDED_FORCING))
+    end
+    sections["ForcingTerms"] = table
     return sections
 end

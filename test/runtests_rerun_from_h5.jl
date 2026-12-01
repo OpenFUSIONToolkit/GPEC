@@ -75,7 +75,10 @@ end
         source_h5 = joinpath(snapshot_dir, "gpec.h5")
         @test isfile(source_h5)
         h5open(source_h5, "r") do h5
-            @test HDF5.attrs(h5["Input/RawInputs/ForcingTerms"])["normalization"] == "normal_field_T"
+            recorded = h5["Input/RawInputs/ForcingTerms"]
+            @test read(recorded["source_name"]) == ["forcing.dat"]
+            @test HDF5.attrs(recorded["forcing.dat"])["normalization"] == "normal_field_T"
+            @test HDF5.attrs(recorded["forcing.dat"])["kind"] == "file"
         end
         rm(forcing_dat)
 
@@ -188,31 +191,21 @@ end
             end
         end
 
-        @testset "--coil-source coils errors when source has no coil snapshot" begin
-            # This source run used ASCII forcing, so there is no
-            # Input/RawInputs/Coils group to replay from.
-            mktempdir() do replay_dir
-                @test_throws ErrorException GeneralizedPerturbedEquilibrium.main([
-                    source_h5, "--output-dir", replay_dir, "--coil-source", "coils"
-                ])
-            end
-        end
     end
 end
 
 # ---------------------------------------------------------------------------
-# Coil-geometry snapshot: a coil run stores its geometry in gpec.h5 so it can be
-# replayed without the original .dat. The decisive test deletes the .dat between
-# the source run and the replay: the default (recompute-from-TOML) path then
-# fails, while `--coil-source coils` succeeds from the stored geometry.
-@testset "Rerun from gpec.h5: coil geometry snapshot" begin
+# Coil geometry and named sources: a run forced by a grouped coil set and a forcing file replays with
+# the coil field rebuilt from the geometry stored in gpec.h5 and the file's source from its recorded
+# modes. Both input files are deleted before the replay, so nothing it reads comes from them.
+@testset "Rerun from gpec.h5: coil geometry and named sources" begin
     template_dir = joinpath(@__DIR__, "test_data", "regression_tj_ideal_example")
     src_dat = joinpath(@__DIR__, "..", "src", "ForcingTerms", "coil_geometries", "d3d_il.dat")
 
-    read_resfield(path) =
+    read_sources(path) =
         h5open(path, "r") do h5
-            key = "PerturbedEquilibrium/SingularCoupling/resonant_area_weighted_field"
-            haskey(h5, key) ? read(h5, key) : ComplexF64[]
+            fs = h5["PerturbedEquilibrium/ForcingSources"]
+            read(fs["source_name"]), read(fs["forcing_b_root_area"]), read(h5, "PerturbedEquilibrium/SingularCoupling/resonant_area_weighted_field")
         end
 
     mktempdir() do snapshot_dir
@@ -220,61 +213,48 @@ end
             src = joinpath(template_dir, name)
             isfile(src) && cp(src, joinpath(snapshot_dir, name))
         end
-
-        # Point the coil set at a throwaway .dat we can delete before replay.
         coil_dat = joinpath(snapshot_dir, "my_coils.dat")
         cp(src_dat, coil_dat)
+        forcing_dat = joinpath(snapshot_dir, "forcing.dat")
+        cp(joinpath(@__DIR__, "..", "examples", "TJ_ideal_example", "forcing.dat"), forcing_dat)
 
         toml_path = joinpath(snapshot_dir, "gpec.toml")
         inputs = TOML.parsefile(toml_path)
-        inputs["PerturbedEquilibrium"] = Dict{String,Any}(
-            "compute_singular_coupling" => true)
+        inputs["PerturbedEquilibrium"] = Dict{String,Any}("compute_singular_coupling" => true)
         inputs["ForcingTerms"] = Dict{String,Any}(
-            "forcing_data_format" => "coil", "mtheta_coil" => 64, "nzeta_coil" => 32,
-            "coil_set" => [Dict{String,Any}(
-                "dat_file" => coil_dat,
-                "currents" => fill(1.0e3, 6)
-            )]
+            "mtheta_coil" => 64, "nzeta_coil" => 32, "forcing_data_file" => "forcing.dat", "forcing_data_format" => "ascii",
+            "coil_set" => [Dict{String,Any}("dat_file" => coil_dat, "group" => "lower_coils", "currents" => fill(1.0e3, 6))]
         )
-        open(toml_path, "w") do io
-            TOML.print(io, inputs)
-        end
+        open(io -> TOML.print(io, inputs), toml_path, "w")
 
-        @info "Generating source gpec.h5 for coil rerun test"
+        @info "Generating source gpec.h5 for coil + file rerun test"
         GeneralizedPerturbedEquilibrium.main([snapshot_dir])
         source_h5 = joinpath(snapshot_dir, "gpec.h5")
-        @test isfile(source_h5)
-
-        # The coil geometry actually used must be captured in the snapshot.
+        names, b̃, resonant = read_sources(source_h5)
+        @test names == ["lower_coils", "forcing.dat"]
         h5open(source_h5, "r") do h5
-            @test haskey(h5, "Input/RawInputs/Coils")
             @test haskey(h5, "Input/RawInputs/Coils/my_coils")
+            recorded = h5["Input/RawInputs/ForcingTerms"]
+            @test read(recorded["source_name"]) == names
+            @test [HDF5.attrs(recorded[n])["kind"] for n in names] == ["coils", "file"]
         end
-        src_field = read_resfield(source_h5)
-        @test !isempty(src_field)
-        @test maximum(abs.(src_field)) > 0
+        @test maximum(abs, resonant) > 0
 
-        # Delete the .dat: the snapshot must now be the only source of geometry.
         rm(coil_dat)
-
-        @testset "default replay needs the .dat and fails once it is gone" begin
-            mktempdir() do replay_dir
-                @test_throws Exception GeneralizedPerturbedEquilibrium.main([
-                    source_h5, "--output-dir", replay_dir
-                ])
-            end
+        rm(forcing_dat)
+        mktempdir() do replay_dir
+            GeneralizedPerturbedEquilibrium.main([source_h5, "--output-dir", replay_dir])
+            replay_h5 = joinpath(replay_dir, "gpec_rerun.h5")
+            @test isfile(replay_h5)
+            replay_names, replay_b̃, replay_resonant = read_sources(replay_h5)
+            @test replay_names == names
+            @test replay_b̃ ≈ b̃ rtol = 1e-6
+            @test replay_resonant ≈ resonant rtol = 1e-6
+            # Only the file's source goes to the side file; the coil set keeps its deck block.
+            @test [s.name for s in GeneralizedPerturbedEquilibrium.ForcingTerms.load_forcing_sources(joinpath(replay_dir, "gpec_rerun_forcing.h5"), "hdf5")] ==
+                  ["forcing.dat"]
         end
 
-        @testset "--coil-source coils replays from the stored geometry" begin
-            mktempdir() do replay_dir
-                GeneralizedPerturbedEquilibrium.main([
-                    source_h5, "--output-dir", replay_dir, "--coil-source", "coils"
-                ])
-                replay_h5 = joinpath(replay_dir, "gpec_rerun.h5")
-                @test isfile(replay_h5)
-                @test read_resfield(replay_h5) ≈ src_field rtol = 1e-6
-            end
-        end
     end
 end
 
