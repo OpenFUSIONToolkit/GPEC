@@ -473,6 +473,53 @@ end
 end
 
 # ---------------------------------------------------------------------------
+@testset "CoilFourier: coil_field_harmonic" begin
+    # For both helicities (Solov'ev +1, DIII-D-like −1): the harmonic at the forcing grid's nodes, projected like the
+    # coil Φ_x, is that Φ_x; it is curl-free (∂_R(R X_φ) = −in X_R, ∂_Z X_φ = −in X_Z/R); and it stays resolved 5 cm
+    # from a coil, where the forcing's own nzeta would alias
+    sol_dir = joinpath(@__DIR__, "..", "examples", "Solovev_ideal_example")
+    sol_inputs = TOML.parsefile(joinpath(sol_dir, "gpec.toml"))
+    sol = Equilibrium.PlasmaEquilibrium(GeneralizedPerturbedEquilibrium.equilibrium_config(sol_inputs, sol_dir), GeneralizedPerturbedEquilibrium.analytic_config(sol_inputs))
+    d3d_dir = joinpath(@__DIR__, "..", "examples", "DIIID-like_ideal_example")
+    d3d = Equilibrium.PlasmaEquilibrium(GeneralizedPerturbedEquilibrium.equilibrium_config(TOML.parsefile(joinpath(d3d_dir, "gpec.toml")), d3d_dir))
+    helicity(equil) = equil.params.bt_sign * equil.params.ip_sign
+    @test helicity(sol) == 1 && helicity(d3d) == -1
+    panes = ForcingTerms.make_window_pane(; ncoil=6, rz_corners=[[1.4, -0.3], [1.4, 0.3]], gap_fraction=0.1, phi0=0.3)
+    cases = ((sol, panes, 1, -8:8, ([0.9, 1.6], [0.1, 0.5]), (1.35, -0.2)),
+        (d3d, ForcingTerms.read_coil_dat(D3D_IL), 3, 1:15, ([1.9, 1.7], [0.3, -0.4]), nothing))
+    for (equil, c, n, ms, (Rp, Zp), near) in cases
+        cs = [ForcingTerms.CoilSet(c.name, c.ncoil, c.s, c.nw, c.nsec, c.x, c.y, c.z, 1e3 .* cos.(n .* 2π .* (0:(c.ncoil-1)) ./ c.ncoil))]
+        harmonic(R, Z; nzeta_coil=0) = ForcingTerms.coil_field_harmonic(cs, equil, ForcingTerms.CoilConfig(; nzeta_coil), n, R, Z)
+
+        fg = ForcingTerms.CoilForcingGrid(equil, ForcingTerms.CoilConfig(; mtheta_coil=96, nzeta_coil=256), n)
+        Φ = [m.amplitude for m in ForcingTerms.coil_forcing_modes(cs, fg, n, first(ms), last(ms))]
+        g = fg.grid
+        X = harmonic(g.R, g.Z)
+        F = 2π .* g.R .* (X.B_R .* g.dZ_dtheta .- X.B_Z .* g.dR_dtheta)
+        θ, ν = 2π .* (0:(g.mtheta-1)) ./ g.mtheta, -helicity(equil) .* g.phi_offset
+        @test [sum(F .* cis.(-(m .* θ .+ n .* ν))) / g.mtheta for m in ms] ≈ Φ rtol = 1e-6
+
+        h = 1e-5
+        X0, Rplus, Rminus, Zplus, Zminus = (harmonic(Rp .+ dR, Zp .+ dZ; nzeta_coil=1024) for (dR, dZ) in ((0, 0), (h, 0), (-h, 0), (0, h), (0, -h)))
+        @test ((Rp .+ h) .* Rplus.B_φ .- (Rp .- h) .* Rminus.B_φ) ./ 2h ≈ -im * n .* X0.B_R rtol = 1e-6
+        @test (Zplus.B_φ .- Zminus.B_φ) ./ 2h ≈ -im * n .* X0.B_Z ./ Rp rtol = 1e-6
+
+        if near !== nothing
+            a, b = harmonic([near[1]], [near[2]]), harmonic([near[1]], [near[2]]; nzeta_coil=4096)
+            @test vcat(a...) ≈ vcat(b...) rtol = 1e-6
+        end
+    end
+
+    # A 0.6 m leg with no inner nodes (np_pol = 2) stays resolved 2 cm from its midpoint, and is NaN 3 mm from it
+    leg = ForcingTerms.make_window_pane(; ncoil=6, rz_corners=[[1.4, -0.3], [1.4, 0.3]], gap_fraction=0.1, np_pol=2)
+    cs = [ForcingTerms.CoilSet(leg.name, leg.ncoil, leg.s, leg.nw, leg.nsec, leg.x, leg.y, leg.z, 1e3 .* cos.(2π .* (0:5) ./ 6))]
+    leg_harmonic(R; nzeta_coil=0) = ForcingTerms.coil_field_harmonic(cs, sol, ForcingTerms.CoilConfig(; nzeta_coil), 1, [R], [0.0])
+    @test vcat(leg_harmonic(1.38)...) ≈ vcat(leg_harmonic(1.38; nzeta_coil=16384)...) rtol = 1e-6
+    @test all(isnan, vcat(leg_harmonic(1.397)...))
+    @test_throws DimensionMismatch ForcingTerms.coil_field_harmonic([panes], sol, ForcingTerms.CoilConfig(), 1, [1.0], Float64[])
+end
+
+# ---------------------------------------------------------------------------
 @testset "Analytic coils: make_pf_hoop" begin
     a = 1.0
     I_val = 1.0

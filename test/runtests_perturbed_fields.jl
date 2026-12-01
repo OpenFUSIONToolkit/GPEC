@@ -4,6 +4,7 @@ using HDF5
 using LinearAlgebra
 using GeneralizedPerturbedEquilibrium
 const PE = GeneralizedPerturbedEquilibrium.PerturbedEquilibrium
+const FT = GeneralizedPerturbedEquilibrium.ForcingTerms
 
 # Single-mode forcing of the Fortran references: n = 1, m = 2, 1e-4 T
 write_forcing(dir) = write(joinpath(dir, "forcing.dat"), "# normalization: normal_field_T\n# Format: n  m  amplitude_real  amplitude_imag\n1  2  1e-4  0.0\n")
@@ -66,7 +67,7 @@ include("h5_metadata_check.jl")
 
         H = PE.harmonics(δB.plasma, grid)
         @testset "Parts, regions and grid" begin
-            @test size(H.B_R) == (24 * 32, 1) && H.n_modes == [1]
+            @test size(H.B_R) == (24 * 32, 1) && H.n_modes == [1] && δB.coil === nothing
             @test count(==(1), H.region) > 0 && count(==(0), H.region) > 0
             @test all(iszero, H.B_R[H.region .== 0, :])
             # The default box pads the plasma: every edge point is vacuum
@@ -78,6 +79,10 @@ include("h5_metadata_check.jl")
             f = V.vacuum_field(op, Φ, grid.R, grid.Z)
             @test f.B_R[:, 1] ≈ H.B_R[:, 1] && f.B_φ[:, 1] ≈ H.B_ϕ[:, 1] && f.region == H.region
             @test f.B_Z[:, 1] ≈ f.B_Z[:, 2] .- f.B_Z[:, 3] rtol = 1e-12
+            # Outside the plasma total is plasma (no coils here); inside it is zero
+            Ht = PE.harmonics(δB, grid)
+            out = Ht.region .== 1
+            @test Ht.B_R[out, :] == H.B_R[out, :] && all(iszero, Ht.B_R[.!out, 1])
             @test PE.harmonics(δB.plasma, pts).region == [1, 1, 0]
         end
 
@@ -144,7 +149,79 @@ include("h5_metadata_check.jl")
             Hg = PE.harmonics(δB.equilibrium, grid)
             out = findall(==(1), Hg.region)
             @test real.(Hg.B_ϕ[out, 1]) .* grid.R[out] ≈ fill(-p.ip_sign * eq.profiles.F_spline(ffs.psilim) / 2π, length(out))
-            @test PE.harmonics(δB.equilibrium + δB.plasma, pts).n_modes == [0, 1]
+            @test PE.harmonics(δB.equilibrium + δB.total, pts).n_modes == [0, 1]
+        end
+
+        # Coil forcing on the same response: two n = 1 window-pane arrays outside the plasma
+        panes(name, Z, I) = Dict{String,Any}("name" => name, "source" => "window_pane", "n_coils" => 6, "rz_corners" => [[1.5, Z[1]], [1.5, Z[2]]],
+            "gap_fraction" => 0.15, "currents" => I)
+        coils = [panes("upper", (0.05, 0.45), [1000.0, 500, -500, -1000, -500, 500]), panes("lower", (-0.45, -0.05), [1000.0, 0, -1000, -1000, 0, 1000])]
+        ft = Dict{String,Any}("forcing_data_format" => "coil", "mtheta_coil" => 128, "nzeta_coil" => 32)
+        rmp = RMPField(coils; mtheta_coil=128, nzeta_coil=32)
+        pe_c = perturbed_equilibrium(pe.response, rmp; verbose=false)
+        δC = PE.perturbed_field(pe_c)
+        cfg = FT.CoilConfig(rmp.ctrl)
+        coil_at(R, Z) = FT.coil_field_harmonic(pe_c.coil_sets, ffs.equil, cfg, 1, R, Z)
+        Hc, Hp, Ht = (PE.harmonics(f, vcat(grid.R, pts.R), vcat(grid.Z, pts.Z)) for f in (δC.coil, δC.plasma, δC.total))
+
+        @testset "Coil and total parts" begin
+            out = Hc.region .== 1
+            for k in (:B_R, :B_Z, :B_ϕ)
+                @test getfield(Ht, k)[out, 1] ≈ getfield(Hp, k)[out, 1] .+ getfield(Hc, k)[out, 1] rtol = 1e-12
+                @test all(iszero, getfield(Ht, k)[.!out, 1])
+            end
+            # the coil part is given inside the plasma too, and is the coil field everywhere
+            X = coil_at(pts.R, pts.Z)
+            np = length(pts.R)
+            @test Hc.B_R[(end-np+1):end, 1] ≈ X.B_R && Hc.B_ϕ[(end-np+1):end, 1] ≈ X.B_φ
+            @test PE.control_surface_flux(pe_c, :surface_external)[:, 1] ≈ [m.amplitude for m in pe_c.forcing_modes] rtol = 1e-12
+        end
+
+        # T8: the coil Φ_x continued into the plasma (interior potential) is the coil field there: locks the harmonic's
+        # phase, toroidal angle and B_φ sign against Φ_x through an independent path. The deck's m range (-4:3) misses
+        # most of the coil b_n, so a wide-m operator takes the coil Φ_x directly.
+        @testset "Interior continuation of the coil flux equals the coil field" begin
+            ms, M = -32:32, 512
+            wide = FT.CoilConfig(; mtheta_coil=M, nzeta_coil=256)
+            modes = FT.ForcingMode[]
+            FT.compute_coil_forcing_modes!(modes, pe_c.coil_sets, ffs.equil, wide, 1, first(ms), last(ms);
+                psi=ffs.psilim)
+            opI = V.VacuumFieldOperator(V.VacuumInput(ffs.equil, ffs.psilim, M, 1, ms, [1]); n=1, compute_Iv=true)
+            c, R0, Z0 = opI.plasma, ffs.equil.ro, ffs.equil.zo
+            R_in = vec([R0 + s * (x - R0) for x in c.x[1:16:end], s in (0.3, 0.6)])
+            Z_in = vec([Z0 + s * (z - Z0) for z in c.z[1:16:end], s in (0.3, 0.6)])
+            f = V.vacuum_field(opI, [m.amplitude for m in modes], R_in, Z_in; interior=true)
+            @test all(==(0), f.region)
+            X = coil_at(R_in, Z_in)
+            for (a, b) in ((f.B_R[:, 1], X.B_R), (f.B_Z[:, 1], X.B_Z), (f.B_φ[:, 1], X.B_φ))
+                @test norm(a .- b) / norm(b) < 3e-3
+            end
+        end
+
+        @testset "Coil part errors, leaves and defaults" begin
+            pe_s = perturbed_equilibrium(pe.response, RMPField(pe_c.forcing_modes); verbose=false)
+            @test PE.perturbed_field(pe_s).coil === nothing
+            # A sum materializes leaf by leaf, as its forcing did
+            pe_h = perturbed_equilibrium(pe.response, 0.5 * rmp + 0.5 * rmp; verbose=false)
+            @test PE.harmonics(PE.perturbed_field(pe_h).coil, grid).B_R ≈ Hc.B_R[1:length(grid.R), :] rtol = 1e-12
+            # The physical parts by default in the deck
+            section = Dict{String,Any}("PerturbedFields" => Dict{String,Any}())
+            @test GPE.perturbed_fields_from_deck(section, dir).parts == [:plasma]
+            coil_deck = merge(section, Dict{String,Any}("ForcingTerms" => merge(ft, Dict{String,Any}("coil_set" => coils))))
+            @test GPE.perturbed_fields_from_deck(coil_deck, dir).parts == [:plasma, :coil, :total]
+        end
+
+        @testset "Coil parts in HDF5" begin
+            path = joinpath(dir, "coil_fields.h5")
+            PE.save_to_hdf5(path, δC; grid, points=pts)
+            h5open(path, "r") do h5
+                g = h5["PerturbedFields"]
+                @test isempty(_collect_metadata_violations(g))
+                @test keys(g) ⊇ ["plasma", "coil", "total", "Points", "Operator"] && !haskey(g, "equilibrium")
+                ng = length(grid.R)
+                @test vec(read(g["total/B_phi"])) == Ht.B_ϕ[1:ng, 1] && read(g["Points/coil/B_R"])[:, 1] == Hc.B_R[(ng+1):end, 1]
+                @test read(g["helicity"]) == δC.total.helicity
+            end
         end
 
         @testset "HDF5 output" begin
