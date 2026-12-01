@@ -772,6 +772,19 @@ include("display_check.jl")
                 @test [h.nzero for h in reference.growth_rate.history] == [h.nzero for h in api.history]
             end
 
+            # The same root find with the Riccati integrator, from the deck and from the API.
+            mktempdir() do dir
+                kink_equil = GPEC.Equilibrium.PlasmaEquilibrium(GPEC.equilibrium_config(kink_deck, template), GPEC.analytic_config(kink_deck))
+                api = growth_rate(ForceBalanceProblem(kink_equil; nn=1, wall=wall, ffs_kwargs...), riccati, config)
+                sections = merge(growth_section, Dict{String,Any}("TJAnalytic" => kink_deck["TJAnalytic"]))
+                reference = GPEC.main([_stage_deck(dir; ffs_overrides=Dict{String,Any}("integrator" => "Riccati"), extra_sections=sections)])
+
+                @test api.gamma > 0 && api.converged
+                @test reference.growth_rate.gamma ≈ api.gamma rtol = 1e-12
+                @test [h.gamma_sq for h in reference.growth_rate.history] ≈ [h.gamma_sq for h in api.history] rtol = 1e-10
+                @test [h.nzero for h in reference.growth_rate.history] == [h.nzero for h in api.history]
+            end
+
             parse_staged(dir; kwargs...) = (deck_dir = _stage_deck(dir; kwargs...); GPEC.parse_deck(TOML.parsefile(joinpath(deck_dir, "gpec.toml")), deck_dir))
             # On the two-pass auto grid the deck must hand growth_rate the problem its marginal solve came from, so both paths re-form from pass 1.
             auto_overrides = Dict{String,Any}("grid_type" => "auto", "mpsi" => 0, "psi_accuracy" => 3e-2)
@@ -799,7 +812,7 @@ include("display_check.jl")
                 @test_throws "[GrowthRate] needs the free-boundary energy" parse_staged(dir; ffs_overrides=Dict{String,Any}("vac_flag" => false), extra_sections=growth_section)
             end
             mktempdir() do dir
-                @test_throws "[GrowthRate] needs integrator" parse_staged(dir; ffs_overrides=Dict{String,Any}("integrator" => "Riccati"), extra_sections=growth_section)
+                @test_throws "[GrowthRate] needs integrator" parse_staged(dir; ffs_overrides=Dict{String,Any}("integrator" => "Galerkin"), extra_sections=growth_section)
             end
             mktempdir() do dir
                 matched = merge(growth_section, Dict{String,Any}("Match" => Dict{String,Any}("eta" => 1e-7, "rho" => 1e-7, "rotation" => 1.0)))

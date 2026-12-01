@@ -263,6 +263,7 @@ surface on the way. Dispatches on `ctrl.algorithm` to
 function eulerlagrange_integration(ctrl::ForceFreeStatesControl, equil::Equilibrium.PlasmaEquilibrium, mats::MatrixSplines, intr::ForceFreeStatesInternal)
 
     if ctrl.algorithm isa Riccati
+        kinetic_source(ctrl.kinetic) isa PerpendicularInertia && return riccati_inertial_integration(ctrl, equil, mats, intr)
         ctrl.kinetic !== nothing && error("Riccati() does not support kinetic runs; use Forward().")
         return riccati_eulerlagrange_integration(ctrl, equil, mats, intr)
     elseif ctrl.algorithm isa Forward

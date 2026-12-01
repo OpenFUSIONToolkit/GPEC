@@ -316,7 +316,7 @@ end
         FFS = GeneralizedPerturbedEquilibrium.ForceFreeStates
         mpert = 4
         intr = FFS.ForceFreeStatesInternal(; numpert_total=mpert)
-        ctrl = FFS.ForceFreeStatesControl()
+        ctrl = FFS.ForceFreeStatesControl(; algorithm=Forward())
         odet = FFS.OdeState(mpert, 10, 10, 10)
         # Graded columns, as a run of reductions leaves them
         base = randn(ComplexF64, mpert, mpert, 2)

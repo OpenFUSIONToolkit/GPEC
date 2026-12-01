@@ -50,6 +50,41 @@ function riccati_eulerlagrange_integration(
     return odet, (; propagators, chunks, columns, bases)
 end
 
+"""
+    riccati_inertial_integration(ctrl, equil, mats, intr) -> (odet, riccati)
+
+The chunk-propagator integration for a perpendicular-inertia source: for γ² > 0 the equations are regular at
+the rational surfaces, so the domain is one span split into chunks, with no crossings and no Δ′ inputs.
+"""
+function riccati_inertial_integration(
+    ctrl::ForceFreeStatesControl, equil::Equilibrium.PlasmaEquilibrium,
+    mats::MatrixSplines, intr::ForceFreeStatesInternal
+)
+    odet = _initialize_parallel_odet(ctrl, equil, mats, intr)
+    bounds = chunk_el_integration_bounds(odet, ctrl, intr)
+    span = [IntegrationChunk(; psi_start=bounds[1].psi_start, psi_end=bounds[end].psi_end, needs_crossing=false)]
+    chunks = balance_integration_chunks(span, ctrl, intr)
+    bases = Dict{Int,Any}()
+    rtol = ctrl.algorithm.eulerlagrange_tolerance
+    propagators = chunk_propagators(chunks, bases, rtol, equil, mats, ModeIndices(intr); kinetic=true)
+    odet.total_steps += sum(p -> length(p.psi) - 1, propagators)
+    columns = _assemble_propagators_serially!(odet, propagators, chunks, ctrl, equil, intr)
+    scan_edge_dW!(odet, ctrl, equil, mats, intr) && error("riccati_inertial_integration: truncate_at_dW_peak is not supported")
+    if intr.count_conjugate_points
+        # The stores hold (S, I) at every stored solver step, the first one step in from the axis start
+        odet.count_conj = true
+        maslov_seed!(odet)
+        for istep in 1:odet.step
+            maslov_advance!(odet, @view odet.u_store[:, :, :, istep])
+        end
+        odet.nzero_conj = abs(odet.nconj)
+        odet.nconj_up > 0 && odet.nconj_down > 0 && (odet.nconj_flags += 1)
+    end
+    odet.nzero = evaluate_stability_criterion!(odet, equil.profiles)
+    restore_solution_columns!(odet, propagators, chunks, columns)
+    return odet, (; propagators, chunks, columns, bases)
+end
+
 # OdeState at the axis start, with empty stores.
 function _initialize_parallel_odet(ctrl::ForceFreeStatesControl,
     equil::Equilibrium.PlasmaEquilibrium,
@@ -64,14 +99,14 @@ end
 
 # Every chunk's propagator, integrated across threads from inputs none of them can modify.
 function chunk_propagators(chunks::Vector{IntegrationChunk}, bases::AbstractDict, rtol::Float64,
-    equil::Equilibrium.PlasmaEquilibrium, mats::MatrixSplines, modes::ModeIndices)
+    equil::Equilibrium.PlasmaEquilibrium, mats::MatrixSplines, modes::ModeIndices; kinetic::Bool=false)
     propagators = Vector{ChunkPropagator}(undef, length(chunks))
     nblas = BLAS.get_num_threads()
     BLAS.set_num_threads(1)
     try
         # Chunks differ in cost, so each task takes the next one when it is free.
         Threads.@threads :greedy for i in eachindex(chunks)
-            propagators[i] = chunk_propagator(chunks[i], propagator_start(chunks, i, bases, modes.numpert_total), rtol, equil, mats, modes)
+            propagators[i] = chunk_propagator(chunks[i], propagator_start(chunks, i, bases, modes.numpert_total), rtol, equil, mats, modes; kinetic)
         end
     finally
         BLAS.set_num_threads(nblas)

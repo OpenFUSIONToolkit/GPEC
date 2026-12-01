@@ -239,6 +239,36 @@ include("h5_metadata_check.jl")
         @test r9.diagnostics.nzero_conj + count(<(0), real.(r9.free_boundary.et)) > 0
     end
 
+    @testset "Riccati agrees with Forward" begin
+        riccati = Riccati(; eulerlagrange_tolerance=1e-8)
+        inertia = FFS.PerpendicularInertia(; rho=1e-7)
+        hp_deck = merge(deck, Dict{String,Any}("TJAnalytic" => merge(deck["TJAnalytic"], Dict{String,Any}("qa" => 2.9, "p0" => 0.8))))
+        hp_equil = GPEC.Equilibrium.PlasmaEquilibrium(GPEC.equilibrium_config(hp_deck, template), GPEC.analytic_config(hp_deck))
+        hp_prob = ForceBalanceProblem(hp_equil; nn=1, wall, ffs_kwargs...)
+        # The fastest root, found past the fixed-boundary pole, with the marginal count taken from a Forward solve
+        gr_forward = FFS.growth_rate(hp_prob, forward; inertia, gamma_sq_init=1e8)
+        gr_riccati = FFS.growth_rate(hp_prob, riccati; inertia, gamma_sq_init=1e8)
+        @test gr_riccati.converged && gr_riccati.marginal.diagnostics.nzero_conj >= 0
+        @test gr_riccati.gamma_sq ≈ gr_forward.gamma_sq rtol = 1e-5
+        @test gr_riccati.result.algorithm isa Riccati
+        # The same count and least free-boundary energy on both sides of the pole
+        for gamma_sq in (9e7, 1e9)
+            fixed = map((forward, riccati)) do alg
+                r = FFS._solve_force_balance(ForceBalanceProblem(hp_equil; nn=1, wall, ffs_kwargs..., kinetic=inertia, kinetic_factor=gamma_sq), alg; count_conjugate_points=true)
+                (; nzero=r.diagnostics.nzero_conj, nneg=count(<(0), real.(r.free_boundary.et)), lambda=minimum(real, r.free_boundary.et), flags=r.diagnostics.nconj_flags)
+            end
+            @test fixed[1].nzero == fixed[2].nzero && fixed[1].nneg == fixed[2].nneg && fixed[2].flags == 0
+            @test fixed[2].lambda ≈ fixed[1].lambda rtol = 1e-5
+        end
+        # Sharing the γ²-independent setup across the search leaves each solve unchanged
+        fresh = FFS._solve_force_balance(
+            ForceBalanceProblem(hp_equil; nn=1, wall, ffs_kwargs..., kinetic=inertia, kinetic_factor=gr_forward.gamma_sq),
+            forward;
+            count_conjugate_points=true
+        )
+        @test minimum(real, fresh.free_boundary.et) == only(h.lambda for h in gr_forward.history if h.gamma_sq == gr_forward.gamma_sq)
+    end
+
     @testset "root iteration with a dominant end value" begin
         # An end value 21 orders above the other puts the interpolated point on the opposite end in floating point
         f(x) = x < 1.5e11 ? -1e21 : log(x / 3e11)

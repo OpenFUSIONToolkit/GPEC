@@ -95,9 +95,9 @@ ffs = solve(eq, Riccati(); nn=1, vac_flag=true)   # equivalent one-line form
 CommonSolve.solve(prob::ForceBalanceProblem, alg::AbstractIntegrator; verbose::Bool=false) = _solve_force_balance(prob, alg; verbose)
 
 # `solve` with the internal switch for the exact conjugate-point count, which growth_rate turns on for its solves.
-function _solve_force_balance(prob::ForceBalanceProblem, alg::AbstractIntegrator; verbose::Bool=false, count_conjugate_points::Bool=false)
+function _solve_force_balance(prob::ForceBalanceProblem, alg::AbstractIntegrator; verbose::Bool=false, count_conjugate_points::Bool=false, setup_cache=nothing)
     total_start = time()
-    ctrl, intr, equil, metric, mats, layer_overlap = _prepare_solve(prob, alg; verbose, count_conjugate_points)
+    ctrl, intr, equil, metric, mats, layer_overlap = _prepare_solve(prob, alg; verbose, count_conjugate_points, setup_cache)
     result = run_force_free_states(ctrl, equil, mats, intr, metric; cut_solution=alg isa Galerkin && alg.cut_solution)
     result = _with(result; problem=prob, algorithm=alg, layer_overlap=layer_overlap)
 
@@ -118,15 +118,18 @@ km = kinetic_matrices(ForceBalanceProblem(eq; nn=1, kinetic=KineticForcesControl
 scan = [solve(ForceBalanceProblem(eq; nn=1, kinetic=km, kinetic_factor=f), Forward()) for f in (0.5, 1.0, 2.0)]
 ```
 """
-function kinetic_matrices(prob::ForceBalanceProblem, alg::Forward=Forward(); verbose::Bool=false)
+function kinetic_matrices(prob::ForceBalanceProblem, alg::Union{Forward,Riccati}=Forward(); verbose::Bool=false, setup_cache=nothing)
     get(prob.ctrl_kwargs, :kinetic, nothing) === nothing &&
         error("kinetic_matrices: the problem has no kinetic source; pass kinetic=KineticForcesControl(...) or TestKineticMatrices(; scale)")
-    return last(_prepare_solve(prob, alg; verbose))
+    return last(_prepare_solve(prob, alg; verbose, setup_cache))
 end
 
 # Everything solve does before the integration: the control, the mode space, the (re-formed) equilibrium, the metric,
 # the matrices, the layer-overlap scan and the kinetic matrices.
-function _prepare_solve(prob::ForceBalanceProblem, alg::AbstractIntegrator; verbose::Bool=false, count_conjugate_points::Bool=false)
+# `setup_cache` holds the re-formed equilibrium, metric and ideal matrices, which do not depend on the kinetic factor.
+_cached(f, cache, key) = cache === nothing ? f() : get!(f, cache, key)
+
+function _prepare_solve(prob::ForceBalanceProblem, alg::AbstractIntegrator; verbose::Bool=false, count_conjugate_points::Bool=false, setup_cache=nothing)
     equil = prob.equil
     ctrl_kwargs = copy(prob.ctrl_kwargs)
     ctrl = ForceFreeStatesControl(; algorithm=alg, ctrl_kwargs...)
@@ -142,7 +145,7 @@ function _prepare_solve(prob::ForceBalanceProblem, alg::AbstractIntegrator; verb
         error("the KineticForces kinetic source needs kinetic profiles on the equilibrium: set kinetic_file or call attach_kinetic_profiles!")
     ctrl.kinetic isa Union{Nothing,KineticMatrices,TestKineticMatrices,PerpendicularInertia} || Equilibrium.has_ntv_fields(equil.kinetic) ||
         error("the KineticForces kinetic source needs n_e, T_i, T_e and omega_E in the kinetic profiles; the kinetic file lacks at least one")
-    ctrl.kinetic !== nothing && !(alg isa Forward) &&
+    ctrl.kinetic !== nothing && !(alg isa Forward) && !(alg isa Riccati && kinetic_source(ctrl.kinetic) isa PerpendicularInertia) &&
         error("$(nameof(typeof(alg)))() does not support kinetic runs; use Forward().")
 
     # GPEC differentiates the spline of F, so single-precision FPOL rounding becomes noise in Δ′.
@@ -158,9 +161,9 @@ function _prepare_solve(prob::ForceBalanceProblem, alg::AbstractIntegrator; verb
 
     resolve_mode_space!(intr, ctrl)
 
-    equil = maybe_reform_equilibrium(equil, intr, ctrl)
+    equil = _cached(() -> maybe_reform_equilibrium(equil, intr, ctrl), setup_cache, :equil)
 
-    metric, mats, layer_overlap, km = prepare_force_free_states!(intr, ctrl, equil)
+    metric, mats, layer_overlap, km = prepare_force_free_states!(intr, ctrl, equil; setup_cache)
     return ctrl, intr, equil, metric, mats, layer_overlap, km
 end
 
@@ -227,7 +230,8 @@ Euler-Lagrange (and, when requested, kinetic) matrices. `km` is the run's [`Kine
 function prepare_force_free_states!(
     intr::ForceFreeStatesInternal,
     ctrl::ForceFreeStatesControl,
-    equil::Equilibrium.PlasmaEquilibrium
+    equil::Equilibrium.PlasmaEquilibrium;
+    setup_cache=nothing
 )
     # Resistive-layer overlap: where adjacent rational surfaces' layers run into each other bounds the domain, when asked.
     cap = ctrl.psilim_from_layer_overlap
@@ -278,13 +282,13 @@ function prepare_force_free_states!(
               "   nlow = $(@sprintf("%4i", intr.nlow)), nhigh = $(@sprintf("%4i", intr.nhigh)), npert = $(@sprintf("%4i", intr.npert))"
     end
 
-    metric = make_metric(equil, intr.mpert)
+    metric = _cached(() -> make_metric(equil, intr.mpert), setup_cache, :metric)
 
     if intr.verbose
         @info "Computing F, G, and K matrices"
     end
 
-    mats = build_matrix_splines(equil, intr, metric)
+    mats = _cached(() -> build_matrix_splines(equil, intr, metric), setup_cache, :mats)
 
     km = nothing
     if ctrl.kinetic isa KineticMatrices

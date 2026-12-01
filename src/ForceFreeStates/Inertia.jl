@@ -254,9 +254,9 @@ function _sign_change_root(lambda_at, lo::Float64, hi::Float64, flo::Float64, fh
 end
 
 """
-    growth_rate(prob::ForceBalanceProblem, alg::Forward; inertia, gamma_sq_init=1e9, gamma_sq_min=1e4, gamma_sq_max=1e16,
+    growth_rate(prob::ForceBalanceProblem, alg::Union{Forward,Riccati}; inertia, gamma_sq_init=1e9, gamma_sq_min=1e4, gamma_sq_max=1e16,
                 rtol=1e-3, ftol=1e-6, maxiter=30, marginal=nothing, config=nothing, verbose=false) -> IdealGrowthRateResult
-    growth_rate(prob::ForceBalanceProblem, alg::Forward, config::GrowthRateConfig; marginal=nothing, verbose=false)
+    growth_rate(prob::ForceBalanceProblem, alg::Union{Forward,Riccati}, config::GrowthRateConfig; marginal=nothing, verbose=false)
 
 Growth rate of the fastest ideal mode of `prob` with the perpendicular inertia `inertia` (a
 [`PerpendicularInertia`](@ref)), ELITE's eigenvalue problem solved by shooting. The inertia enters as
@@ -281,9 +281,16 @@ The model keeps the perpendicular inertia only, as ELITE does [Wilson 2002, Eq. 
 already been minimized over the parallel displacement, so γ is the exact eigenvalue of ideal MHD with adiabatic
 index Γ = 0, and an upper bound on the Γ = 5/3 rate; the two agree only at marginal stability.
 
-The number of modes faster than γ is the Morse index of δW + γ²K with a free end point, the number of conjugate
-points plus the number of negative free-boundary energy eigenvalues, which holds because K is positive definite on
-(ξ_s, Ξ) [Goedbloed & Sakanaka 1974]. Each `history` entry carries both terms.
+The number of modes faster than γ is taken as the Morse index of δW + γ²K with a free end point, the number of
+conjugate points plus the number of negative free-boundary energy eigenvalues, with K positive definite on (ξ_s, Ξ).
+This extends the σ-stability principle of [Goedbloed & Sakanaka 1974], who proved the oscillation theorem behind it
+for a diffuse linear pinch with one harmonic; for coupled harmonics it is checked numerically, not cited. Each
+`history` entry carries both terms.
+
+`Riccati()` integrates the inertial solves as chunk propagators with no surface crossings and is the more accurate
+choice near marginal stability; its ideal solve has no conjugate-point count, so the marginal solve is done with
+`Forward()` at the same tolerance. The re-formed equilibrium, metric and ideal matrices do not depend on γ² and are
+built once for the inertial solves.
 
 The conjugate points are counted exactly, as the eigenphases of the Cayley transform of the solution frame
 that wrap through π along ψ (its Maslov index), not by the smallest-eigenvalue detector `diagnostics.nzero`;
@@ -299,14 +306,16 @@ only the sign of λ_min matters, and `singfac_min = 0` gives a single chunk (the
 regular with inertia). A result whose solve at the root crossed such a surface is warned about and marked not
 converged.
 """
-function growth_rate(prob::ForceBalanceProblem, alg::Forward; inertia::PerpendicularInertia,
+function growth_rate(prob::ForceBalanceProblem, alg::Union{Forward,Riccati}; inertia::PerpendicularInertia,
     gamma_sq_init::Real=1e9, gamma_sq_min::Real=1e4, gamma_sq_max::Real=1e16, rtol::Real=1e-3, ftol::Real=1e-6, maxiter::Int=30,
     marginal::Union{Nothing,ForceFreeStatesResult}=nothing, config::Union{Nothing,GrowthRateConfig}=nothing, verbose::Bool=false)
     get(prob.ctrl_kwargs, :kinetic, nothing) === nothing ||
         error("growth_rate needs an ideal marginal problem: remove its kinetic source, the inertia is the only kinetic term")
     history = @NamedTuple{gamma_sq::Float64, lambda::Float64, nzero::Int, nneg::Int}[]
     lambda_min(r) = minimum(real, r.free_boundary.et)
-    counted_solve(p) = _solve_force_balance(p, alg; verbose, count_conjugate_points=true)
+    setup_cache = Dict{Symbol,Any}()   # the γ²-independent setup, shared by the inertial solves
+    counted_solve(p) = _solve_force_balance(p, alg; verbose, count_conjugate_points=true, setup_cache)
+    marginal_alg = alg isa Forward ? alg : Forward(; eulerlagrange_tolerance=alg.eulerlagrange_tolerance)   # the ideal count needs Forward
     counted(r) = r.diagnostics !== nothing && r.diagnostics.nzero_conj >= 0
     flagged = Ref(false)
     function check_flags(r, gamma_sq)
@@ -322,7 +331,7 @@ function growth_rate(prob::ForceBalanceProblem, alg::Forward; inertia::Perpendic
     bracket_end = Dict{Bool,Float64}()   # faster(h) > 0 → the γ² of that side's retained solve
     function finish(gamma_sq, converged; bracket=(gamma_sq, gamma_sq), below_floor=false)
         r = get(solves, gamma_sq, nothing)
-        if r !== nothing && singfac_min > 0 && r.kinetic.kmsing > 0
+        if r !== nothing && alg isa Forward && singfac_min > 0 && r.kinetic.kmsing > 0
             @warn "growth_rate: the solve at the root placed $(r.kinetic.kmsing) kinetic singular-surface crossing(s); " *
                   "rerun with singfac_min = 0. The result is marked not converged"
             converged = false
@@ -335,7 +344,8 @@ function growth_rate(prob::ForceBalanceProblem, alg::Forward; inertia::Perpendic
         verbose && @info "growth_rate: the supplied marginal solve has no conjugate-point count; solving it again with the count"
         marginal = nothing
     end
-    marginal = marginal === nothing ? counted_solve(prob) : marginal
+    marginal = marginal === nothing ? _solve_force_balance(prob, marginal_alg; verbose, count_conjugate_points=true) : marginal
+    counted(marginal) || error("growth_rate: the marginal solve has no conjugate-point count")
     marginal.free_boundary === nothing && error("growth_rate needs the free-boundary energies: set vac_flag=true")
     check_flags(marginal, 0.0)
     push!(history, entry(marginal, 0.0))
@@ -345,7 +355,7 @@ function growth_rate(prob::ForceBalanceProblem, alg::Forward; inertia::Perpendic
     kwargs = copy(prob.ctrl_kwargs)
     kwargs[:kinetic] = inertia
     kwargs[:kinetic_factor] = Float64(gamma_sq_init)
-    kwargs[:kinetic] = kinetic_matrices(ForceBalanceProblem(prob.equil, prob.wall, kwargs), alg; verbose)   # the bands once, reused at every γ²
+    kwargs[:kinetic] = kinetic_matrices(ForceBalanceProblem(prob.equil, prob.wall, kwargs), alg; verbose, setup_cache)   # the bands once, reused at every γ²
     seen = Dict{Float64,Int}()   # γ² → history index; each γ² is one solve
     function evaluate(gamma_sq)
         gamma_sq = Float64(gamma_sq)
@@ -410,7 +420,7 @@ function growth_rate(prob::ForceBalanceProblem, alg::Forward; inertia::Perpendic
     return finish(gamma_sq, converged; bracket=(lo, hi))
 end
 
-function growth_rate(prob::ForceBalanceProblem, alg::Forward, config::GrowthRateConfig; marginal::Union{Nothing,ForceFreeStatesResult}=nothing, verbose::Bool=false)
+function growth_rate(prob::ForceBalanceProblem, alg::Union{Forward,Riccati}, config::GrowthRateConfig; marginal::Union{Nothing,ForceFreeStatesResult}=nothing, verbose::Bool=false)
     return growth_rate(prob, alg; inertia=inertia_source(config, prob.equil), config.gamma_sq_init, config.gamma_sq_min, config.gamma_sq_max,
         config.rtol, config.ftol, config.maxiter, marginal, config, verbose)
 end
