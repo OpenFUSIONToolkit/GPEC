@@ -7,7 +7,7 @@ using HDF5
 import ..Equilibrium: PlasmaEquilibrium
 import ..LocalStability: LocalStabilityResult
 import ..ForceFreeStates: ForceFreeStatesResult
-import ..PerturbedEquilibrium: PerturbedEquilibriumState, PlasmaResponse
+import ..PerturbedEquilibrium: PerturbedEquilibriumState, PlasmaResponse, PerturbedField
 import ..ForcingTerms as FT
 import ..ErrorFields as EF
 
@@ -57,6 +57,7 @@ const REASONS = Dict{Symbol,String}(
     :response_n => "needs the stored normal field and displacement: run PerturbedEquilibrium on a Forward free-boundary result",
     :penetrated_field => "needs a penetrated field: ideal runs have none; it comes from a matched (resistive) run",
     :response_b => "needs the reconstructed perturbed field b: run PerturbedEquilibrium on a Forward free-boundary result",
+    :perturbed_fields => "needs off-surface perturbed fields: add a [PerturbedFields] section",
     :coil_sets => "needs coil forcing: give ForcingTerms coil sets (forcing_data_format = \"coil\")",
     :forcing_modes => "needs forcing modes: give ForcingTerms a forcing",
     :ef_sensitivities => "needs the coil sensitivities: add an [ErrorFields] section",
@@ -120,6 +121,12 @@ function capabilities(s::PerturbedEquilibriumState)
     return caps
 end
 
+function capabilities(f::PerturbedField)
+    caps = Set([:perturbed_fields])
+    f.coil === nothing || push!(caps, :coil_sets)
+    return caps
+end
+
 function capabilities(r::EF.ErrorFieldsResult)
     caps = Set([:ef_sensitivities])
     isempty(r.response.dominant_singular_values) || push!(caps, :dominant_mode)
@@ -143,6 +150,7 @@ const _H5_CAPABILITIES = (
     :singular_coupling => "PerturbedEquilibrium/SingularCoupling/resonant_area_weighted_field",
     :response_xi => "PerturbedEquilibrium/Response/xi_psi",
     :response_b => "PerturbedEquilibrium/Response/b_psi_area_weighted",
+    :perturbed_fields => "PerturbedFields",
     :ef_sensitivities => EF._H5_GROUP,
     :dominant_mode => "PerturbedEquilibrium/SingularCoupling/DominantMode",
     :ef_monte_carlo => EF._MC_GROUP,

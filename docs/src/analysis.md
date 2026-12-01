@@ -10,6 +10,7 @@
 - `PerturbedEquilibrium`: the plasma response, the resonant fields, island widths and Chirikov parameter against ψ_N or q
 - `PerturbedEquilibriumModes`: helpers that convert the modal output to (ψ, θ) and (ψ, θ, φ) grids for real-space plots
 - `ErrorFields`: coil sensitivities, tolerance distributions, locking risk and correction limits (see [Error Fields](error_fields.md))
+- `PerturbedFields`: poloidal R–Z maps of the off-surface perturbed and equilibrium fields
 
 `examples/DIIID-like_ideal_example/analyze_example.jl`, `examples/Solovev_ideal_example/analyze_example.jl` and `examples/DIIID-like_error_field_example/analyze_example.jl` are worked examples of each; the s–α maps of local stability use `salpha_reference`, `compute_ballooning_stability!` and `scan_delta_prime_map`.
 `write_imas` on the [Utilities](utilities.md) page exports results to an IMAS data dictionary.
@@ -74,6 +75,12 @@ Modules = [GeneralizedPerturbedEquilibrium.Analysis.PerturbedEquilibrium]
 
 ```@autodocs
 Modules = [GeneralizedPerturbedEquilibrium.Analysis.PerturbedEquilibriumModes]
+```
+
+## PerturbedFields
+
+```@autodocs
+Modules = [GeneralizedPerturbedEquilibrium.Analysis.PerturbedFields]
 ```
 
 ## ErrorFields

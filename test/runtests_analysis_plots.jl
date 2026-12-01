@@ -30,7 +30,7 @@ using TOML
         (A.ForceFreeStates._cond_fbar_data, :kinetic_scan), (A.ForceFreeStates._energy_data, :free_boundary),
         (A.ForceFreeStates._edge_scan_data, :edge_scan), (A.ForceFreeStates._ballooning_data, :ballooning_scan),
         (A.Equilibrium._global_data, :equilibrium), (A.Equilibrium._profile_data, :equilibrium), (A.Equilibrium._geometry_data, :equilibrium),
-        (A.PerturbedEquilibrium._coupling_data, :singular_coupling))
+        (A.PerturbedEquilibrium._coupling_data, :singular_coupling), (A.PerturbedFields._perturbed_fields_data, :perturbed_fields))
     _same(a::NamedTuple, b::NamedTuple) = keys(a) == keys(b) && all(_same(a[k], b[k]) for k in keys(a))
     _same(a::AbstractArray{<:Number}, b::AbstractArray{<:Number}) = size(a) == size(b) && isapprox(a, b; rtol=1e-10, nans=true)
     _same(a::Number, b::Number) = isapprox(a, b; rtol=1e-12)
@@ -79,11 +79,17 @@ using TOML
                     "ForcingTerms" => Dict{String,Any}("forcing_data_format" => "coil", "mtheta_coil" => 240, "nzeta_coil" => 32,
                         "coil_set" => [Dict{String,Any}("name" => "hoop", "source" => "pf_hoop", "radius" => 12.0, "height" => 1.2,
                             "currents" => [2.0e3], "tiltx" => [3.0])]),
-                    "PerturbedEquilibrium" => Dict{String,Any}("compute_singular_coupling" => true))
+                    "PerturbedEquilibrium" => Dict{String,Any}("compute_singular_coupling" => true),
+                    "PerturbedFields" => Dict{String,Any}())
             )
-            for x in (ret.equil, ret.ffs, ret.resp, ret.pe)
+            for x in (ret.equil, ret.ffs, ret.resp, ret.pe, ret.perturbed_field)
                 _check_sources(x, h5)
             end
+            @test plot_perturbed_fields(ret.perturbed_field; component=:B_abs) isa Figure
+            @test plot_perturbed_fields(h5; component=:B_phi, phi=0.5, n=1) isa Figure
+            @test_throws ArgumentError plot_perturbed_fields(h5; component=:B_n)
+            @test_throws ArgumentError plot_perturbed_fields(h5; grid=GPEC.PerturbedEquilibrium.field_grid(ret.perturbed_field))
+            @test_throws ArgumentError plot_perturbed_fields(ret.perturbed_field; parts=[:equilibrium])
             ret.local_stability === nothing || _check_sources(ret.local_stability, h5)
             for component in (:xi_psi, :b_psi, :Jb_theta, :Jb_zeta)
                 @test _same(A.PerturbedEquilibrium._response_data(ret.pe, component), A.PerturbedEquilibrium._response_data(h5, component))
@@ -154,6 +160,7 @@ using TOML
             @test A.ForceFreeStates.plot_delta_prime(ret.ffs; part=:abs) isa Figure
             @test A.ForceFreeStates.plot_delta_coil(h5; part=:imag) isa Figure
             @test_throws ArgumentError A.ForceFreeStates.plot_delta_prime(ret.ffs; part=:phase)
+            @test_throws A.REASONS[:perturbed_fields] plot_perturbed_fields(h5)
         end
     end
 
@@ -169,6 +176,39 @@ using TOML
             save_to_hdf5(h5, ffs)
             _check_sources(ffs, h5)
             @test A.ForceFreeStates.plot_cond_fbar(ffs) isa Figure
+        end
+    end
+
+    @testset "perturbed fields equilibrium B₀ and wire-clipping paths" begin
+        mktempdir() do dir
+            ret, h5 = _run_fixture(
+                dir,
+                "regression_solovev_ideal_example";
+                edit=d -> delete!(d, "Wall"),
+                sections=Dict{String,Any}(
+                    "ForcingTerms" => Dict{String,Any}("forcing_data_format" => "coil", "mtheta_coil" => 128, "nzeta_coil" => 32,
+                        "coil_set" => [Dict{String,Any}("name" => "hoop", "source" => "pf_hoop", "radius" => 1.38, "height" => 0.1,
+                            "currents" => [1.0e3], "tiltx" => [5.0])]),
+                    "PerturbedEquilibrium" => Dict{String,Any}(),
+                    "PerturbedFields" => Dict{String,Any}("nR" => 16, "nZ" => 16, "parts" => ["plasma", "coil", "total", "equilibrium"]))
+            )
+            g16 = GPEC.PerturbedEquilibrium.field_grid(ret.perturbed_field; nR=16, nZ=16)
+            @test _same(
+                A.PerturbedFields._perturbed_fields_data(ret.perturbed_field; grid=g16, parts=[:equilibrium]),
+                A.PerturbedFields._perturbed_fields_data(h5; parts=[:equilibrium])
+            )
+            for comp in (:B_Z, :B_phi, :B_abs)
+                @test plot_perturbed_fields(ret.perturbed_field; parts=[:equilibrium], component=comp) isa Figure
+                @test plot_perturbed_fields(h5; parts=[:equilibrium], component=comp) isa Figure
+            end
+            @test plot_perturbed_fields(h5; component=:B_R) isa Figure
+            ext = Base.get_extension(GPEC, :GPECMakieExt)
+            smooth = reshape(collect(1.0:100.0), 10, 10)
+            spiked = copy(smooth)
+            spiked[1, 1] = 1e4
+            @test ext._shared_field_limit([smooth]) == (100.0, false)
+            lim, clipped = ext._shared_field_limit([spiked])
+            @test clipped && lim < 1e4
         end
     end
 end
