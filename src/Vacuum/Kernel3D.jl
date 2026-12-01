@@ -225,6 +225,22 @@ function get_singular_quadrature(PATCH_RAD::Int, RAD_DIM::Int, INTERP_ORDER::Int
 end
 
 """
+    singular_quadrature_params(mtheta, nzeta, nfp) -> (PATCH_RAD, RAD_DIM, INTERP_ORDER)
+
+Singular-quadrature settings for an `mtheta` × `nzeta` per-field-period grid. Settings are empirically determined based on
+achieving high-order convergence. Warns if the patch is clamped to fit the full torus.
+"""
+function singular_quadrature_params(mtheta::Int, nzeta::Int, nfp::Int)
+    full_rad = mtheta ÷ 3 # always fits the poloidal grid, so only nzeta can force a clamp
+    patch_rad = min(full_rad, (nzeta * nfp - 1) ÷ 2)
+    if patch_rad < full_rad
+        @warn "Singular patch does not fit the toroidal grid: clamping PATCH_RAD from $full_rad to $patch_rad, so check that outputs are converged. " *
+              "Raise nzeta to at least $(cld(2 * full_rad + 1, nfp)) per field period (now $nzeta) to keep the full patch."
+    end
+    return patch_rad, max(12, round(Int, mtheta / 2)), 11
+end
+
+"""
     laplace_kernel(ox, oy, oz, sx, sy, sz, nx, ny, nz) -> (single, double)
 
 Fused Laplace kernels: `single = 1/r`, `double = (Δx·n)/r³`. Shares `√(r²)`; returns `(0, 0)` at coincidence (`r² < 1e-30`).
@@ -327,6 +343,8 @@ A source in field period `d` is accumulated onto the period-0 column with weight
 the block-circulant reduction is written in and the full-torus source blocks are never stored.
 `phases = [1.0]` is the single-period (real) case.
 
+The `2 * PATCH_RAD + 1` point patch must fit both grid directions; [`singular_quadrature_params`](@ref) gives settings that do.
+
 `grad_blocks` is `∇_{x_src} φ · n_src`; `green_blocks` is `φ`, filled only when `source` is the
 plasma (Chance 1997 eqs. 26–27). `sym_basis` evaluates one point per reflection pair and emits the
 real reduced operator; omit it for the untransformed matrix.
@@ -359,14 +377,9 @@ function compute_3D_kernel_matrices!(
     observers = sym_basis === nothing ? (1:num_points_per_fp) : sym_basis.pair_reps
     sym_basis === nothing || @assert isodd(INTERP_ORDER) "stellarator symmetry needs an odd INTERP_ORDER; an even stencil is not π-rotation equivariant"
 
-    # Clamp the patch on coarse grids, with a warning.
-    # Bound once into a new name: reassigning PATCH_RAD inside the branch would box it in the threaded closure below.
-    patch_rad = min(PATCH_RAD, (min(source.mtheta, source.nzeta) - 1) ÷ 2)
-    if patch_rad < PATCH_RAD
-        @warn "PATCH_RAD=$(PATCH_RAD) is greater than half the number of points in the toroidal or poloidal direction, which is not supported. Setting PATCH_RAD to $(patch_rad), be sure to check if outputs are converged. This can be avoided by setting mtheta and nzeta to be greater than $(2 * PATCH_RAD + 1)."
-    end
+    @assert 2 * PATCH_RAD + 1 <= min(source.mtheta, source.nzeta) "singular patch (PATCH_RAD=$PATCH_RAD) is wider than the $(source.mtheta) × $(source.nzeta) grid"
 
-    quad_data = get_singular_quadrature(patch_rad, RAD_DIM, INTERP_ORDER)
+    quad_data = get_singular_quadrature(PATCH_RAD, RAD_DIM, INTERP_ORDER)
     (; PATCH_DIM, UP_DIM, ANG_DIM, Ppou, Gpou, P2G) = quad_data
 
     # Source r, ∂r/∂θ, ∂r/∂ζ on the 2× upsampled grid, where node 2i-1 is collocation node i
@@ -376,10 +389,10 @@ function compute_3D_kernel_matrices!(
     # Upsampling restricted to the patch about the first node, with the field periods folded onto period 0 in ζ (see `scatter_polar_to_row!`)
     Trow = eltype(phases)
     nzeta_fp = source.nzeta ÷ length(phases)
-    Uθ_patch = Uθ[periodic_wrap.((1:UP_DIM) .- 2 * patch_rad, 2 * source.mtheta), :]
+    Uθ_patch = Uθ[periodic_wrap.((1:UP_DIM) .- 2 * PATCH_RAD, 2 * source.mtheta), :]
     Uζ_patch = zeros(Trow, nzeta_fp, UP_DIM)
     for i in 1:UP_DIM, d in eachindex(phases), j in 1:nzeta_fp
-        Uζ_patch[j, i] += phases[d] * Uζ[periodic_wrap(i - 2 * patch_rad, 2 * source.nzeta), j+(d-1)*nzeta_fp]
+        Uζ_patch[j, i] += phases[d] * Uζ[periodic_wrap(i - 2 * PATCH_RAD, 2 * source.nzeta), j+(d-1)*nzeta_fp]
     end
     wrap_phase = phases[min(2, end)]
 
@@ -441,8 +454,8 @@ function compute_3D_kernel_matrices!(
         # Remove the trapezoidal far field where the polar correction applies: Gpou = -χ, net weight is (1 - χ)
         @inbounds for j in 1:PATCH_DIM, i in 1:PATCH_DIM
             # Map back to global indices
-            idx_pol = periodic_wrap(i_obs - patch_rad + i - 1, source.mtheta)
-            idx_tor = periodic_wrap(j_obs - patch_rad + j - 1, source.nzeta)
+            idx_pol = periodic_wrap(i_obs - PATCH_RAD + i - 1, source.mtheta)
+            idx_tor = periodic_wrap(j_obs - PATCH_RAD + j - 1, source.nzeta)
             idx_src = idx_pol + source.mtheta * (idx_tor - 1)
             d, idx_col = period_col[idx_src]
 

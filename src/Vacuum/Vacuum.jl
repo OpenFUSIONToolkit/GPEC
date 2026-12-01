@@ -241,11 +241,7 @@ class operator real and splitting a self-conjugate class into two half-size bloc
     # exp(-i(mθ − nζ)) on one field period
     exp_mn_basis = compute_fourier_coefficients(mtheta, m_modes, nzeta * nfp, n_modes; nfp=nfp)
 
-    # Patch half-width mtheta/3 and max(12, mtheta/2) radial / twice as many angular polar nodes, 11-point Lagrange. The patch
-    # and quadrature grow with the grid; a fixed patch floors the error (Malhotra JCP 397 (2019) 108791 sec 3.2.2).
-    PATCH_RAD = mtheta ÷ 3
-    RAD_DIM = max(12, round(Int, mtheta / 2))
-    INTERP_ORDER = 11
+    PATCH_RAD, RAD_DIM, INTERP_ORDER = singular_quadrature_params(mtheta, nzeta, nfp)
 
     # Shared within-period reflection when both surfaces allow it; `nothing` leaves the operator untransformed
     σ_map = stell_sym_map(plasma_surf, wall, nfp)
