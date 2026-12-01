@@ -198,14 +198,16 @@ are each a [`MagneticField`](@ref GeneralizedPerturbedEquilibrium.PerturbedEquil
 | Part | Field | Fortran GPEC |
 |---|---|---|
 | `plasma` | vacuum field of the response minus the forcing (outside the plasma) | `pbrzphi` |
+| `coil` | free-space Biot–Savart field of the forcing's coils, everywhere (coil forcing only) | `cbrzphi` |
+| `total` | `plasma + coil` (outside the plasma) | `brzphi` outside the plasma |
 | `equilibrium` | the equilibrium field B₀ from ψ(R, Z) and F(ψ) | `eqbrzphi` |
 
 ```julia
 resp = plasma_response(ffs)
 for rmp in (RMPField("upper.dat"), RMPField("lower.dat"))
     δB = perturbed_field(perturbed_equilibrium(resp, rmp))
-    B = δB(R_probe, φ_probe, Z_probe)                     # real plasma field at machine angles φ, summed over n
-    Btot = (δB.equilibrium + δB.plasma)(field_grid(δB; φ=[0.0, π / 2]))   # B₀ + δB on an R × φ × Z grid
+    B = δB(R_probe, φ_probe, Z_probe)                     # real total field at machine angles φ, summed over n
+    Btot = (δB.equilibrium + δB.total)(field_grid(δB; φ=[0.0, π / 2]))   # B₀ + δB on an R × φ × Z grid
 end
 ```
 
@@ -216,10 +218,13 @@ angle (`helicity = bt_sign·ip_sign`; the machine angle when it is −1) and `B_
 `Re[X·e^{in·helicity·φ}]`, and `B_φ = −helicity·B_ϕ`. Fields add, and fields are in tesla.
 
 Each field is a sum of sources, each kept where it is physical: the vacuum solution of the control-surface flux
-(see [Off-Surface Vacuum Field (2D)](@ref) for the method and its accuracy) and the equilibrium. The control-surface vacuum solve
+(see [Off-Surface Vacuum Field (2D)](@ref) for the method and its accuracy), the coil field and the equilibrium. The control-surface vacuum solve
 ([`perturbed_field_operators`](@ref GeneralizedPerturbedEquilibrium.PerturbedEquilibrium.perturbed_field_operators), one
 no-wall solve per toroidal mode; a deck's wall enters only the stability energies) does not depend on the forcing: it is
 built on first use and kept on the response, so every source after the first costs mat-vecs only.
+
+The coil part takes each coil leaf's toroidal harmonic, resolved to ~1e-7 farther than R/256 from a wire; closer, inside
+the conductor, where the filament field is unphysical, it is NaN.
 
 The equilibrium field needs ψ(R, Z) (a g-file, IMAS or direct analytic equilibrium); outside the control surface it
 takes F at psilim. Its toroidal field at the machine angle is `bt_sign·|F|/R`, and the poloidal field circulates with
@@ -238,7 +243,7 @@ of its parts on a grid and point set to the run's `[Run] output_file` (`main` re
 
 ```toml
 [PerturbedFields]
-parts = ["plasma"]                          # default; "equilibrium" for B₀
+parts = ["plasma"]                          # default, plus "coil", "total" with coil forcing; "equilibrium" for B₀
 nR = 128                                    # grid points in R and Z (default 128)
 nZ = 128
 # R_range = [1.0, 2.5]                      # grid box [min, max] in m; default: control-surface box padded by 30% of the minor radius
