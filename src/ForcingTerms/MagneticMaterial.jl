@@ -194,11 +194,11 @@ end
 
 Exact field of `material` with each element uniformly magnetized, `magnetization` `[3, nelement]` (Cartesian, A/m),
 at observation points given in cylindrical coordinates (m, rad, m), as cylindrical components in tesla; a point
-inside an element is an error. Uniform M is a surface charge σ = M·n̂ on each face, and a flat triangle with constant charge has a
-closed-form field: ∫ (r − r′)/|r − r′|³ dA′ = n̂ Ω + Σ_edges m̂ₑ ln[(R₁ + R₂ + ℓ)/(R₁ + R₂ − ℓ)], with Ω the signed
-solid angle the triangle subtends (Van Oosterom & Strackee, IEEE Trans. Biomed. Eng. 30, 125 (1983)) and m̂ₑ its
-outward in-plane edge normals. Then B = μ₀/4π · Σ_faces σ (n̂ Ω + Σ_edges m̂ₑ Lₑ). Threaded over observation points;
-the outputs are overwritten.
+inside an element is an error. Uniform M is a surface charge σ = M·n̂ on each face (Guptasarma & Singh, Geophysics 64, 70
+(1999)), and a flat triangle with constant charge has a closed-form field: ∫ (r − r′)/|r − r′|³ dA′ = n̂ Ω + Σ_edges m̂ₑ
+ln[(R₁ + R₂ + ℓ)/(R₁ + R₂ − ℓ)], with Ω the signed solid angle the triangle subtends and m̂ₑ its outward in-plane edge
+normals (Wilton et al., IEEE Trans. Antennas Propag. 32, 276 (1984)). Then B = μ₀/4π · Σ_faces σ (n̂ Ω + Σ_edges m̂ₑ Lₑ).
+Threaded over observation points; the outputs are overwritten.
 """
 function compute_magnetic_material_field!(
     B_R::AbstractVector{Float64},
