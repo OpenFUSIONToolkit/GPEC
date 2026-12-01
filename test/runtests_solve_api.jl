@@ -674,6 +674,40 @@ include("display_check.jl")
             end
         end
 
+        @testset "ThinCurr forcing" begin
+            mktempdir() do dir
+                # A tilted current strip outboard of the plasma, in the ThinCurr plot-file layout.
+                nseg, w = 180, 0.05
+                n_p = [sin(0.1), 0.0, cos(0.1)]
+                u = [cos(0.1), 0.0, -sin(0.1)]
+                v = [0.0, 1.0, 0.0]
+                ring(r) = reduce(hcat, [r .* (cos(t) .* u .+ sin(t) .* v) for t in 2π .* (0:nseg-1) ./ nseg])
+                V = hcat(ring(12.0 - w / 2), ring(12.0 + w / 2))
+                T = reduce(hcat, [[k - 1, nseg + k - 1, nseg + mod(k, nseg)] for k in 1:nseg])
+                K = reduce(hcat, [1e5 .* (V[:, mod1(k + 1, nseg)] .- V[:, k]) ./ hypot((V[:, mod1(k + 1, nseg)] .- V[:, k])...) for k in 1:nseg])
+                h5open(joinpath(dir, "vv.h5"), "w") do f
+                    f["thincurr/smesh/R"] = Float32.(V)
+                    f["thincurr/smesh/LC"] = Int32.(T)
+                    f["thincurr/smesh/0000/total"] = Float32.(K)
+                    HDF5.attrs(f["thincurr/smesh/0000/total"])["CENTERING"] = "Cell"
+                    HDF5.attrs(f["thincurr/smesh/0000/total"])["TYPE"] = "Vector"
+                end
+                block = Dict{String,Any}("name" => "vv", "h5_file" => "vv.h5", "tags" => ["total"], "ip_sign" => -1)
+                _stage_deck(dir;
+                    extra_sections=Dict{String,Any}(
+                        "ForcingTerms" => Dict{String,Any}("mtheta_coil" => 64, "nzeta_coil" => 32, "thincurr" => [block]),
+                        "PerturbedEquilibrium" => Dict{String,Any}("compute_singular_coupling" => true)))
+                reference = GPEC.main([dir])
+                resp = plasma_response(reference.ffs; compute_singular_coupling=true, verbose=false)
+                currents = GPEC.ForcingTerms.read_thincurr(joinpath(dir, "vv.h5"); tags=["total"], ip_sign=-1, name="vv")
+                pe = perturbed_equilibrium(resp, ForcingField(currents; mtheta_coil=64, nzeta_coil=32); verbose=false)
+
+                @test reference.pe.source_names == pe.source_names == ["vv"]
+                @test maximum(abs, pe.forcing_b) > 0
+                @test pe.forcing_b ≈ reference.pe.forcing_b rtol = 1e-10
+            end
+        end
+
         @testset "analytic equilibrium on the two-pass auto grid" begin
             # A coarse psi_accuracy keeps the 1024-interval pass-1 grid cheap; the deck runs no local-stability scan.
             eq_overrides = Dict{String,Any}("grid_type" => "auto", "mpsi" => 0, "psi_accuracy" => 3e-2)

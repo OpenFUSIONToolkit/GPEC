@@ -11,7 +11,7 @@ using .PerturbedEquilibrium: PerturbedEquilibriumState
 using .KineticForces: MethodResult, KineticForcesState
 using .ErrorFields: MonteCarloResult, RiskResult, EFCCoupling
 using .Tearing: GrowthRateResult
-using .ForcingTerms: ForcingFile, ForcingCoils, ForcingSpectrum, ForcingMagneticMaterial, ForcingLeaf, ForcingFieldSum
+using .ForcingTerms: ForcingFile, ForcingCoils, ForcingSpectrum, ForcingMagneticMaterial, ForcingThinCurr, ForcingLeaf, ForcingFieldSum
 
 _fmt(x::Real) = @sprintf("%.4g", x)
 _fmt(::Nothing) = "—"
@@ -299,6 +299,7 @@ function _field_label(f::ForcingCoils)
     return string(isempty(c.machine) ? "" : c.machine * " ", "coils ", _list(sets))
 end
 _field_label(f::ForcingMagneticMaterial) = string("magnetic material ", _list([m.name for m in f.materials]))
+_field_label(f::ForcingThinCurr) = string("ThinCurr currents ", _list([c.name for c in f.sources]))
 _field_label(f::ForcingSpectrum) =
     string(f.name == "spectrum" ? "spectrum" : "spectrum \"$(f.name)\"", " of ", _plural(length(f.modes), "mode"), ", n = ", _irange([m.n for m in f.modes]))
 

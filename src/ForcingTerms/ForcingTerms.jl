@@ -6,6 +6,7 @@ using HDF5
 using LinearAlgebra
 using Printf: @sprintf
 using StaticArrays: SVector
+using Statistics: median
 
 import ..Equilibrium
 import ..Utilities.FourierTransforms
@@ -34,6 +35,7 @@ Coils and magnetic materials (both sampled on the `mtheta_coil × nzeta_coil` bo
   - `nzeta_coil::Int` - Toroidal grid resolution; 0 = auto, 32(|n| + 1)
   - `coil_sets_raw::Vector{Dict{String,Any}}` - Parsed `[[ForcingTerms.coil_set]]` TOML blocks
   - `magnetic_materials_raw::Vector{Dict{String,Any}}` - Parsed `[[ForcingTerms.magnetic_material]]` TOML blocks; see [`MagneticMaterialConfig`](@ref)
+  - `thincurr_raw::Vector{Dict{String,Any}}` - Parsed `[[ForcingTerms.thincurr]]` TOML blocks; see [`ThinCurrConfig`](@ref)
 """
 @kwdef struct ForcingTermsControl
     forcing_data_file::String = ""
@@ -45,6 +47,7 @@ Coils and magnetic materials (both sampled on the `mtheta_coil × nzeta_coil` bo
     nzeta_coil::Int = 0
     coil_sets_raw::Vector{Dict{String,Any}} = Dict{String,Any}[]
     magnetic_materials_raw::Vector{Dict{String,Any}} = Dict{String,Any}[]
+    thincurr_raw::Vector{Dict{String,Any}} = Dict{String,Any}[]
 end
 
 """
@@ -209,6 +212,7 @@ include("CoilGeometry.jl")
 include("BiotSavart.jl")
 include("TriangleKernel.jl")
 include("MagneticMaterial.jl")
+include("ThinCurr.jl")
 include("CoilFourier.jl")
 
 """
@@ -394,13 +398,35 @@ struct ForcingMagneticMaterial <: ForcingField
     scale::ComplexF64
 end
 
+"""
+    ForcingThinCurr
+
+A thin-conductor [`ForcingField`](@ref) leaf: surface currents from ThinCurr solutions, whose exact field is sampled on
+the control surface, plus a complex weight. Built by `ForcingField(currents)`; scalar multiplication rescales the weight.
+
+## Fields
+
+  - `sources::Vector{ThinCurrCurrents}` - The surface currents; each is reversed when its `ip_sign` differs from the equilibrium's.
+  - `groups::Vector{String}` - Forcing-source label of each; sources sharing one are reported as one source, and `""` is the source's own name.
+  - `mtheta::Int` - Poloidal points of the boundary grid.
+  - `nzeta::Int` - Toroidal points of the boundary grid; 0 = auto, 32(|n| + 1).
+  - `scale::ComplexF64` - The source's weight in a linear combination, as for [`ForcingFile`](@ref).
+"""
+struct ForcingThinCurr <: ForcingField
+    sources::Vector{ThinCurrCurrents}
+    groups::Vector{String}
+    mtheta::Int
+    nzeta::Int
+    scale::ComplexF64
+end
+
 # A single-source ForcingField: one forcing description plus its weight.
-const ForcingLeaf = Union{ForcingFile,ForcingCoils,ForcingSpectrum,ForcingMagneticMaterial}
+const ForcingLeaf = Union{ForcingFile,ForcingCoils,ForcingSpectrum,ForcingMagneticMaterial,ForcingThinCurr}
 
 """
     ForcingFieldSum
 
-A lazy linear combination of [`ForcingFile`](@ref), [`ForcingCoils`](@ref), [`ForcingSpectrum`](@ref) and [`ForcingMagneticMaterial`](@ref) leaves, built by `+`/`-`
+A lazy linear combination of [`ForcingFile`](@ref), [`ForcingCoils`](@ref), [`ForcingSpectrum`](@ref), [`ForcingMagneticMaterial`](@ref) and [`ForcingThinCurr`](@ref) leaves, built by `+`/`-`
 on [`ForcingField`](@ref)s. Holds the flattened term list; scalar multiplication distributes onto
 the leaves. Materialization evaluates each term against the equilibrium and sums the mode
 amplitudes — valid because the perturbed-equilibrium response is linear in the forcing.
@@ -488,10 +514,14 @@ function ForcingField(ctrl::ForcingTermsControl; scale::Number=1.0)
         let cfgs = _parse_magnetic_material_config.(ctrl.magnetic_materials_raw)
             push!(sources, ForcingField(load_magnetic_material.(cfgs); groups=[c.group for c in cfgs], ctrl.mtheta_coil, ctrl.nzeta_coil))
         end
+    isempty(ctrl.thincurr_raw) ||
+        let cfgs = _parse_thincurr_config.(ctrl.thincurr_raw)
+            push!(sources, ForcingField(load_thincurr.(cfgs); groups=[c.group for c in cfgs], ctrl.mtheta_coil, ctrl.nzeta_coil))
+        end
     isempty(sources) && throw(
         ArgumentError(
-            "ForcingField: [ForcingTerms] holds no forcing source; give [[ForcingTerms.coil_set]] " *
-            "or [[ForcingTerms.magnetic_material]] blocks, or a forcing_data_file"
+            "ForcingField: [ForcingTerms] holds no forcing source; give [[ForcingTerms.coil_set]], " *
+            "[[ForcingTerms.magnetic_material]] or [[ForcingTerms.thincurr]] blocks, or a forcing_data_file"
         )
     )
     return scale * sum(sources)
@@ -514,6 +544,14 @@ function ForcingField(materials::Vector{MagneticMaterial}; groups=nothing, mthet
 end
 ForcingField(material::MagneticMaterial; kwargs...) = ForcingField([material]; kwargs...)
 
+function ForcingField(currents::Vector{ThinCurrCurrents}; groups=nothing, mtheta_coil::Int=480, nzeta_coil::Int=0, scale::Number=1.0)
+    isempty(currents) && throw(ArgumentError("ForcingField: a ThinCurr source needs at least one set of surface currents"))
+    groups = groups === nothing ? fill("", length(currents)) : String.(collect(groups))
+    length(groups) == length(currents) || throw(ArgumentError("ForcingField: $(length(groups)) groups for $(length(currents)) ThinCurr sources"))
+    return ForcingThinCurr(currents, groups, mtheta_coil, nzeta_coil, ComplexF64(scale))
+end
+ForcingField(currents::ThinCurrCurrents; kwargs...) = ForcingField([currents]; kwargs...)
+
 function ForcingField(modes::Vector{ForcingMode}; name::AbstractString="spectrum", scale::Number=1.0)
     isempty(modes) && throw(ArgumentError("ForcingField: a spectrum needs at least one forcing mode"))
     all(m -> isfinite(m.amplitude), modes) || throw(ArgumentError("ForcingField: a spectrum amplitude is not finite"))
@@ -533,6 +571,7 @@ Base.:*(c::Number, f::ForcingFile) = ForcingFile(f.path, f.format, ComplexF64(c)
 Base.:*(c::Number, f::ForcingCoils) = ForcingCoils(f.config, ComplexF64(c) * f.scale)
 Base.:*(c::Number, f::ForcingSpectrum) = ForcingSpectrum(f.name, f.modes, ComplexF64(c) * f.scale)
 Base.:*(c::Number, f::ForcingMagneticMaterial) = ForcingMagneticMaterial(f.materials, f.groups, f.mtheta, f.nzeta, ComplexF64(c) * f.scale)
+Base.:*(c::Number, f::ForcingThinCurr) = ForcingThinCurr(f.sources, f.groups, f.mtheta, f.nzeta, ComplexF64(c) * f.scale)
 Base.:*(c::Number, f::ForcingFieldSum) = ForcingFieldSum([c * t for t in f.terms])
 Base.:*(f::ForcingField, c::Number) = c * f
 

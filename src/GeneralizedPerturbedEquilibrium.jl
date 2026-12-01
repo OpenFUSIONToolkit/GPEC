@@ -137,7 +137,7 @@ end
 function _replayed_forcing(ctrl::ForcingTerms.ForcingTermsControl)
     coils = ForcingTerms.ForcingCoils(ForcingTerms.CoilConfig(ctrl), 1)
     rest = ForcingTerms.ForcingTermsControl(; (f => getfield(ctrl, f) for f in fieldnames(ForcingTerms.ForcingTermsControl) if f != :coil_sets_raw)...)
-    isempty(rest.forcing_data_file) && isempty(rest.magnetic_materials_raw) && return coils
+    isempty(rest.forcing_data_file) && isempty(rest.magnetic_materials_raw) && isempty(rest.thincurr_raw) && return coils
     return coils + ForcingField(rest)
 end
 

@@ -115,7 +115,7 @@ spectra = [coil_forcing_modes(cs, forcing_grid, n, m_low, m_high) for cs in coil
 ## Magnetic materials
 
 Each `[[ForcingTerms.magnetic_material]]` block adds a set of ferritic elements, closed triangulated polyhedra read from an HDF5 geometry file (`magnetic_material/<name>/vertices`, `triangles`, `element_offsets`; see `read_magnetic_material_h5`).
-Every element is saturated along the equilibrium field at its centroid, ``M = f\,\mu_0 M_s\,\hat B_0/\mu_0``, and its field is the exact field of a uniformly magnetized polyhedron: a surface charge ``M\cdot\hat n`` on each face, each triangle integrated in closed form (Van Oosterom & Strackee, IEEE Trans. Biomed. Eng. 30, 125 (1983)).
+Every element is saturated along the equilibrium field at its centroid, ``M = f\,\mu_0 M_s\,\hat B_0/\mu_0``, and its field is the exact field of a uniformly magnetized polyhedron: a surface charge ``M\cdot\hat n`` on each face (Guptasarma & Singh, Geophysics 64, 70 (1999)), each triangle integrated in closed form (Wilton et al., IEEE Trans. Antennas Propag. 32, 276 (1984)).
 That field is sampled on the same `mtheta_coil × nzeta_coil` boundary grid as the coils.
 The equilibrium must carry its flux map outside the plasma (a g-file or IMAS), every vertex must lie inside that map's grid and outside the separatrix, and no control-surface point may lie inside an element.
 
@@ -127,11 +127,30 @@ saturation_field = 1.7         # μ₀M_s, in tesla
 fill_fraction = 1.0            # magnetic fraction of each element's volume
 ```
 
+## ThinCurr surface currents
+
+Each `[[ForcingTerms.thincurr]]` block adds the currents of a thin conductor, such as a vacuum vessel, solved by ThinCurr and saved as a plot file (`save_current` and `build_XDMF`, or `plot_td` for a transient run).
+GPEC reads the mesh and the cell-centred surface current density (in A/m, uniform in each triangle) of the named `tags`, summed, and evaluates their exact field on the same `mtheta_coil × nzeta_coil` boundary grid as the coils: ``B = \frac{\mu_0}{4\pi}\sum_c K_c \times \int_c (r - r')/|r - r'|^3\,dA'``, each triangle in closed form.
+`ip_sign` states the sign of the plasma current in the frame the currents were solved in (`-1` for ITER's TGCS); currents driving an equilibrium of the other sign are reversed, as every current in the machine would be.
+A transient file holds one group per saved step; `time` selects the nearest saved step, in the ThinCurr run's own clock, and is omitted for a static solution.
+No control-surface point may lie on a triangle.
+
+```toml
+[[ForcingTerms.thincurr]]
+name = "vv"                       # source identifier
+h5_file = "vv_t30s/oft_xdmf.0001.h5"   # ThinCurr plot file
+tags = ["J"]                      # cell-centred current fields, summed
+time = 0.4                        # saved step to read [s, run clock]; omit for a static solution
+ip_sign = -1                      # plasma-current sign of the frame the currents are in
+```
+
+From the API, `ForcingField(read_thincurr(path; tags, time, ip_sign))` builds the same source.
+
 ## Forcing sources
 
-Each coil set, forcing file, spectrum and magnetic material set is one forcing source, and the run records each source's contribution beside the total.
-Give several `[[ForcingTerms.coil_set]]` or `[[ForcingTerms.magnetic_material]]` blocks the same `group = "<label>"` to report them as one source named by the label, for example the seven region sets of the test blanket modules as `group = "tbm"`; a block without `group` is its own source, named after the set.
-From the API, `ForcingField(materials; groups=[...])` takes one label per material set.
+Each coil set, forcing file source, spectrum, magnetic material set and ThinCurr source is one forcing source, and the run records each source's contribution beside the total.
+Give several `[[ForcingTerms.coil_set]]`, `[[ForcingTerms.magnetic_material]]` or `[[ForcingTerms.thincurr]]` blocks the same `group = "<label>"` to report them as one source named by the label, for example the seven region sets of the test blanket modules as `group = "tbm"`; a block without `group` is its own source, named after the set.
+From the API, `ForcingField(materials; groups=[...])` and `ForcingField(currents; groups=[...])` take one label per set.
 
 ## Outputs
 

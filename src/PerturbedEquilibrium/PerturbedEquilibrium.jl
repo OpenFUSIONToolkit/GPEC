@@ -200,8 +200,8 @@ _replay_as(kind::String, sources) = _SourceReplay[(; kind, modes, normalization=
 
 The control-surface spectrum of each forcing source of `field`, in the unit-norm Φ_x convention the response consumes,
 on the control surface `ffs.psilim` for every toroidal mode of the solve, with each leaf's weight applied. A source is a
-coil set, a source of a forcing file (a single-source file is named after it), a spectrum literal (named by it) or a
-magnetic material set; sets sharing a `group` are one source named by it. A sum concatenates its leaves' sources. The
+coil set, a source of a forcing file (a single-source file is named after it), a spectrum literal (named by it), a
+magnetic material set or a ThinCurr source; sets sharing a `group` are one source named by it. A sum concatenates its leaves' sources. The
 second return value is the coil geometry used, which the writer snapshots for replay (`preloaded_coil_sets` replaces it
 on the gpec.h5 replay path); the third is what a replay of each source reads back, as `PerturbedEquilibriumState.source_replay`.
 """
@@ -261,6 +261,23 @@ function materialize_forcing_modes(ffs::ForceFreeStatesResult, field::ForcingTer
         end
     end
     sources = _grouped_sources(labels, per_set, field.scale)
+    return sources, ForcingTerms.CoilSet[], _replay_as("modes", sources)
+end
+
+function materialize_forcing_modes(ffs::ForceFreeStatesResult, field::ForcingTerms.ForcingThinCurr; verbose::Bool=false, kwargs...)
+    equil = ffs.equil
+    labels = [isempty(g) ? c.name : g for (c, g) in zip(field.sources, field.groups)]
+    # Currents solved with the plasma current the other way round are reversed with it.
+    signs = [c.ip_sign == equil.params.ip_sign ? 1.0 : -1.0 for c in field.sources]
+    cfg = ForcingTerms.CoilConfig(; mtheta_coil=field.mtheta, nzeta_coil=field.nzeta)
+    per_source = [ForcingMode[] for _ in field.sources]
+    for n in ffs.nlow:ffs.nhigh
+        verbose && @info "Computing ThinCurr forcing modes for n = $n"
+        for k in eachindex(field.sources)
+            append!(per_source[k], ForcingTerms.thincurr_forcing_modes(field.sources[k], signs[k], equil, cfg, n, ffs.mlow, ffs.mhigh; psi=ffs.psilim))
+        end
+    end
+    sources = _grouped_sources(labels, per_source, field.scale)
     return sources, ForcingTerms.CoilSet[], _replay_as("modes", sources)
 end
 

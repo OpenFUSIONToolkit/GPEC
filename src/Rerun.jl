@@ -335,6 +335,7 @@ function _replay_forcing!(inputs::Dict{String,Any}, recorded, stored_coils, outp
     from_geometry || delete!(ft, "coil_set")
     frozen = [r for r in recorded if !(from_geometry && r.kind == "coils")]
     delete!(ft, "magnetic_material")
+    delete!(ft, "thincurr")
     delete!(ft, "forcing_data_file")
     if !isempty(frozen)
         forcing_file = _rerun_side_file(output_name, _RERUN_SIDE_FILES.forcing)
