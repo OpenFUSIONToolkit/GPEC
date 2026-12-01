@@ -1,0 +1,184 @@
+using Test
+using TOML
+using HDF5
+using LinearAlgebra
+using GeneralizedPerturbedEquilibrium
+const PE = GeneralizedPerturbedEquilibrium.PerturbedEquilibrium
+
+# Single-mode forcing of the Fortran references: n = 1, m = 2, 1e-4 T
+write_forcing(dir) = write(joinpath(dir, "forcing.dat"), "# normalization: normal_field_T\n# Format: n  m  amplitude_real  amplitude_imag\n1  2  1e-4  0.0\n")
+
+# Solov'ev regression deck (mtheta_vacuum 64) without its wall, with a [PerturbedFields] section
+function perturbed_fields_run(dir, section)
+    template = joinpath(@__DIR__, "test_data", "regression_solovev_ideal_example")
+    foreach(name -> cp(joinpath(template, name), joinpath(dir, name)), readdir(template))
+    write_forcing(dir)
+    inputs = TOML.parsefile(joinpath(dir, "gpec.toml"))
+    delete!(inputs, "Wall")
+    inputs["ForcingTerms"] = Dict{String,Any}("forcing_data_file" => "forcing.dat", "forcing_data_format" => "ascii")
+    inputs["PerturbedEquilibrium"] = Dict{String,Any}("compute_singular_coupling" => false)
+    inputs["PerturbedFields"] = section
+    open(io -> TOML.print(io, inputs), joinpath(dir, "gpec.toml"), "w")
+    return GeneralizedPerturbedEquilibrium.main([dir])
+end
+
+include("h5_metadata_check.jl")
+
+@testset "Perturbed fields" begin
+    mktempdir() do dir
+        open(io -> println(io, "# R Z\n1.33 0.00\n1.45 0.00\n0.90 0.00"), joinpath(dir, "points.txt"), "w")
+        run = perturbed_fields_run(dir, Dict{String,Any}("nR" => 24, "nZ" => 32, "points_file" => "points.txt",
+            "parts" => ["plasma", "equilibrium"]))
+        pe, ffs, δB = run.pe, run.ffs, run.perturbed_field
+        V = GeneralizedPerturbedEquilibrium.Vacuum
+        GPE = GeneralizedPerturbedEquilibrium
+        ops = PE.perturbed_field_operators(pe.response)
+        op = ops[1]
+        grid = PE.field_grid(δB; nR=24, nZ=32)
+        pts = PE.field_points([1.33, 1.45, 0.90], [0.0, 0.0, 0.0])
+        vin = V.VacuumInput(ffs.equil, ffs.psilim, ffs.control.mtheta_vacuum, 1, ffs.mlow:ffs.mhigh, [1])
+
+        @testset "Argument checks" begin
+            for kw in ((; R_range=[2.0, 1.0], Z_range=[-1.0, 1.0]), (; R_range=[1.0, 2.0]), (; R_range=[-1.0, 2.0], Z_range=[-1.0, 1.0]), (; nR=1))
+                @test_throws ArgumentError PE.field_grid(δB; kw...)
+            end
+            @test_throws ArgumentError PE.perturbed_field_operators(pe.response; mtheta=0)
+            @test_throws ArgumentError PE.control_surface_flux(pe, :vbrzphi)
+            @test_throws DimensionMismatch δB([1.0, 2.0], [0.0], [0.0, 0.0])
+            @test_throws ArgumentError PE.save_to_hdf5(joinpath(dir, "x.h5"), δB; grid, parts=[:coil])
+            @test_throws ArgumentError PE.save_to_hdf5(joinpath(dir, "x.h5"), δB; grid, parts=[:vbrzphi])
+            @test_throws ArgumentError GPE.perturbed_fields_from_deck(Dict{String,Any}("PerturbedFields" => Dict{String,Any}("n_R" => 10)), dir)
+            @test_throws ArgumentError GPE.perturbed_fields_from_deck(Dict{String,Any}("PerturbedFields" => Dict{String,Any}("parts" => ["vbrzphi"])), dir)
+            other = PE.equilibrium_field(ffs; mtheta=ffs.control.mtheta_vacuum + 8)
+            @test_throws ArgumentError δB.plasma + other
+            other_surf = PE.MagneticField(δB.plasma.terms, V.PlasmaGeometry(copy(op.plasma.x) .+ 0.01, copy(op.plasma.z)),
+                δB.plasma.helicity, δB.plasma.n_modes, δB.plasma.mtheta, (;))
+            @test_throws ArgumentError δB.plasma + other_surf
+        end
+
+        @testset "Operators cached on the response" begin
+            @test PE.perturbed_field_operators(pe.response) === ops && haskey(pe.response.field_operators, ffs.control.mtheta_vacuum)
+            # One operator set serves any perturbed equilibrium: the response is linear in the forcing
+            pe2 = perturbed_equilibrium(pe.response, 2.0 * RMPField(joinpath(dir, "forcing.dat"); format="ascii"); verbose=false)
+            @test PE.harmonics(PE.perturbed_field(pe2).plasma, grid).B_R ≈ 2 .* PE.harmonics(δB.plasma, grid).B_R rtol = 1e-10
+            @test pe2.response.field_operators[ffs.control.mtheta_vacuum] === ops
+        end
+
+        H = PE.harmonics(δB.plasma, grid)
+        @testset "Parts, regions and grid" begin
+            @test size(H.B_R) == (24 * 32, 1) && H.n_modes == [1]
+            @test count(==(1), H.region) > 0 && count(==(0), H.region) > 0
+            @test all(iszero, H.B_R[H.region .== 0, :])
+            # The default box pads the plasma: every edge point is vacuum
+            region = reshape(H.region, 24, 32)
+            @test all(==(1), vcat(region[[1, end], :][:], region[:, [1, end]][:]))
+            # The plasma part is the vacuum field of the response minus the forcing; Fortran's surface flavors from the flux
+            Φ = stack(PE.control_surface_flux(pe, w)[:, 1] for w in (:plasma, :surface_total, :surface_external))
+            @test Φ[:, 1] ≈ Φ[:, 2] .- Φ[:, 3]
+            f = V.vacuum_field(op, Φ, grid.R, grid.Z)
+            @test f.B_R[:, 1] ≈ H.B_R[:, 1] && f.B_φ[:, 1] ≈ H.B_ϕ[:, 1] && f.region == H.region
+            @test f.B_Z[:, 1] ≈ f.B_Z[:, 2] .- f.B_Z[:, 3] rtol = 1e-12
+            @test PE.harmonics(δB.plasma, pts).region == [1, 1, 0]
+        end
+
+        # The callable is the real field at machine angles: Re[X·e^{inhφ}], B_φ = −h·B_ϕ, on points and grids alike
+        @testset "Machine-angle synthesis" begin
+            h = δB.plasma.helicity
+            @test h == ffs.equil.params.bt_sign * ffs.equil.params.ip_sign
+            φ = [0.0, 0.7, 2.1]
+            Hp = PE.harmonics(δB, pts)
+            B = δB(pts.R, φ, pts.Z)
+            @test B.B_R ≈ real.(Hp.B_R[:, 1] .* cis.(h .* φ)) && B.B_φ ≈ -h .* real.(Hp.B_ϕ[:, 1] .* cis.(h .* φ)) && B.region == Hp.region
+            G = δB(PE.field_grid(grid.axes...; φ))
+            @test size(G.B_Z) == (24, 3, 32) && size(G.region) == (24, 32)
+            P = δB(grid.R, fill(φ[2], length(grid.R)), grid.Z)
+            @test vec(G.B_Z[:, 2, :]) ≈ P.B_Z
+        end
+
+        # T10: the plasma part's B·n̂ just outside S_p plus the forcing's, projected on the run's harmonics in the machine angle
+        # (ζ = φ − ν), equals the interior reconstruction's b_n at psilim. Locks sign, phase and units (tesla) of the outputs.
+        @testset "Exterior limit matches the interior b_n" begin
+            c = op.plasma
+            h = hypot.(c.dx_dθ, c.dz_dθ)
+            nR, nZ = c.dz_dθ ./ h, -c.dx_dθ ./ h
+            f = V.vacuum_field(op, PE.control_surface_flux(pe, :surface_total)[:, 1], c.x .+ 1e-7 .* nR, c.z .+ 1e-7 .* nZ)
+            @test all(==(1), f.region)
+            Bn = f.B_R[:, 1] .* nR .+ f.B_Z[:, 1] .* nZ
+            ν = V.PlasmaGeometry(vin).ν
+            M = length(c.x)
+            θ = 2π .* (0:(M-1)) ./ M
+            proj = [sum(Bn .* cis.(-(m .* θ) .- ν)) / M for m in ffs.mlow:ffs.mhigh]
+            b_n = pe.b_n_modes[end, 1:ffs.mpert]
+            @test norm(proj .- b_n) / norm(b_n) < 1e-4
+        end
+
+        # B₀ from ψ(R, Z) (Fortran eqbrzphi): inside, the flux map's field (J·B^θ = χ₁, B_ζ = F) times −ip_sign; machine B_φ is
+        # bt_sign·|F|/R, and the poloidal field circulates with the current (B_Z < 0 on the outboard midplane for ip_sign > 0).
+        # The Solov'ev deck has bt = ip = +1 (helicity +1).
+        @testset "Equilibrium field" begin
+            eq, p = ffs.equil, ffs.equil.params
+            @test δB.equilibrium.n_modes == [0] && PE.equilibrium_field(ffs).n_modes == [0]
+            # points of the flux map at known (ψ, θ)
+            ψθ = vec([(ψ, θ) for ψ in (0.1, 0.5, 0.9), θ in (0.0, 0.25, 0.6)])
+            x = map(ψθ) do q
+                rf, η = sqrt(eq.rzphi_rsquared(q)), 2π * (q[2] + eq.rzphi_offset(q))
+                (eq.ro + rf * cos(η), eq.zo + rf * sin(η))
+            end
+            H0 = PE.harmonics(δB.equilibrium, first.(x), last.(x))
+            @test all(==(0), H0.region)
+            χ1 = 2π * eq.psio
+            ref = map(ψθ) do q
+                g = GPE.Equilibrium.rzphi_primitives(eq, q...)
+                (; rfac, r, jac) = GPE.Equilibrium.metric_from_primitives(eq.ro, q[2], g)
+                η = 2π * (q[2] + g.deta)
+                v21, v22 = g.r2_y / (2rfac), (1 + g.deta_y) * 2π * rfac
+                -p.ip_sign .* ((cos(η) * v21 - sin(η) * v22) * χ1 / jac, (sin(η) * v21 + cos(η) * v22) * χ1 / jac, eq.profiles.F_spline(q[1]) / (2π * r))
+            end
+            Bmax = maximum(k -> hypot(ref[k]...), eachindex(ref))
+            for (j, X) in enumerate((H0.B_R, H0.B_Z, H0.B_ϕ))
+                @test maximum(abs, real.(X[:, 1]) .- getindex.(ref, j)) / Bmax < 1e-3
+            end
+            B = δB.equilibrium([eq.ro + 0.2], [0.0], [eq.zo])
+            @test sign(B.B_φ[1]) == p.bt_sign && sign(B.B_Z[1]) == -p.ip_sign
+            # outside, F at psilim and the vacuum ψ(R, Z)
+            Hg = PE.harmonics(δB.equilibrium, grid)
+            out = findall(==(1), Hg.region)
+            @test real.(Hg.B_ϕ[out, 1]) .* grid.R[out] ≈ fill(-p.ip_sign * eq.profiles.F_spline(ffs.psilim) / 2π, length(out))
+            @test PE.harmonics(δB.equilibrium + δB.plasma, pts).n_modes == [0, 1]
+        end
+
+        @testset "HDF5 output" begin
+            h5open(joinpath(dir, "gpec.h5"), "r") do h5
+                g = h5["PerturbedFields"]
+                @test isempty(_collect_metadata_violations(g))
+                @test keys(g) ⊇ ["plasma", "equilibrium", "Points", "Operator"]
+                @test read(g["n"]) == [1] && read(g["R"]) == grid.axes[1] && vec(read(g["region"])) == H.region
+                @test vec(read(g["plasma/B_R"])) == H.B_R[:, 1]
+                @test read(g["equilibrium/B_phi"]) isa Matrix{Float64} && size(read(g["equilibrium/B_Z"])) == (24, 32)
+                # The plasma part rebuilt from the file alone reproduces the point-set fields
+                f = PE.read_perturbed_field(h5)
+                Hf = PE.harmonics(f, read(g["Points/R"]), read(g["Points/Z"]))
+                @test Hf.B_R ≈ read(g["Points/plasma/B_R"]) rtol = 1e-12
+                @test Hf.region == read(g["Points/region"]) == [1, 1, 0]
+            end
+            # Re-saving to the same file overwrites PerturbedFields/ cleanly
+            h5open(joinpath(dir, "gpec.h5"), "r+") do h5
+                PE.save_to_hdf5(h5, δB; grid, points=pts, parts=[:plasma, :equilibrium])
+                @test haskey(h5["PerturbedFields"], "plasma") && haskey(h5["PerturbedFields"], "equilibrium")
+            end
+        end
+
+        # The deck records [PerturbedFields], and replaying the run's gpec.h5 reproduces its fields
+        @testset "Deck record and replay" begin
+            inputs = TOML.parsefile(joinpath(dir, "gpec.toml"))
+            deck = GPE.parse_deck(inputs, dir)
+            recorded = GPE.deck_inputs(deck, GPE.equilibrium_config(inputs, dir), GPE.analytic_config(inputs))
+            @test GPE.parse_deck(TOML.parse(sprint(TOML.print, recorded)), dir).perturbed_fields == deck.perturbed_fields
+            replay = GPE.main([joinpath(dir, "gpec.h5"), "--output-dir", joinpath(dir, "replay")])
+            @test PE.harmonics(replay.perturbed_field.plasma, grid).B_R ≈ H.B_R
+            @test PE.harmonics(replay.perturbed_field.plasma, pts).B_R ≈ PE.harmonics(δB.plasma, pts).B_R
+            h5open(f -> (@test read(f["PerturbedFields/equilibrium/B_R"]) ≈ h5read(joinpath(dir, "gpec.h5"), "PerturbedFields/equilibrium/B_R")),
+                joinpath(dir, "replay", "gpec_rerun.h5"))
+        end
+    end
+end
