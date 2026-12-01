@@ -543,7 +543,6 @@ using GeneralizedPerturbedEquilibrium.Vacuum: ConformalWall, EllipticalWall, Dee
     end
 
     # 3D vacuum: nzeta > 1, full (m,n) coupling, PlasmaGeometry3D, WallGeometry3D
-    # Kernel requires mtheta, nzeta >= PATCH_DIM (23 for default PATCH_RAD=11)
     @testset "Vacuum.jl (3D)" begin
         _make_3d_inputs(; mtheta=32, mtheta_eq=17, m_modes=1:2, n_modes=0:1, nzeta=32) = VacuumInput(;
             mtheta_in=mtheta_eq,
@@ -944,8 +943,8 @@ using GeneralizedPerturbedEquilibrium.Vacuum: ConformalWall, EllipticalWall, Dee
         @testset "compute_vacuum_response 3D conformal wall on a non-axisymmetric boundary" begin
             # The "3D conformal wall" testset above uses _make_3d_inputs (nzeta_in = 1), so it exercises the
             # revolved branch. This is the only response-level coverage of the offset branch.
-            # a = 2.5 sits above the one-cell resolution floor (1.11 cells) while keeping mtheta, nzeta > 23 so
-            # the near-field patch keeps its full PATCH_RAD. On a 24 x 24 grid those two demands cannot be met
+            # a = 2.5 sits above the one-cell resolution floor (1.11 cells) while keeping nzeta large enough
+            # that the near-field patch is not clamped. On a 24 x 24 grid those two demands cannot be met
             # by a close wall: h_ζ ~ 2π R0 / nzeta is 0.45 m here.
             inputs = _make_3d_periodic_inputs(; mtheta=24, nzeta=24)
             settings = ConformalWall(; standoff_fraction=2.5, equal_arc_wall=false)
@@ -987,7 +986,7 @@ using GeneralizedPerturbedEquilibrium.Vacuum: ConformalWall, EllipticalWall, Dee
                 return vec(X), vec(Y), vec(Z)
             end
 
-            mtheta, nzeta_p, nfp = 24, 8, 3        # full torus nzeta = 24 ≥ PATCH_DIM (23)
+            mtheta, nzeta_p, nfp = 24, 8, 3        # full torus nzeta = 24 ≥ the 17-point patch
             m_modes = collect(-1:1)
             n_modes = [1, 2, 3, 4]                 # residues {1, 2, 0, 1} mod nfp exercise grouping
             Xp, Yp, Zp = _make_periodic_period(; mtheta=mtheta, nzeta_p=nzeta_p, nfp=nfp)
@@ -1132,14 +1131,15 @@ using GeneralizedPerturbedEquilibrium.Vacuum: ConformalWall, EllipticalWall, Dee
                 ω = ComplexF64[cis(-2π * (k * d) / nfp) for d in 0:(nfp-1)]
                 phases = GeneralizedPerturbedEquilibrium.Vacuum.is_self_conjugate(k, nfp) ? round.(real.(ω)) : ω
                 T = eltype(phases)
+                patch_rad = min(11, (plas.nzeta - 1) ÷ 2)   # the nfp = 1, 2 grids are narrower than 23 points
                 D_k = [zeros(T, nfp_pts, nfp_pts)]
                 S_k = [zeros(T, nfp_pts, nfp_pts)]
-                GeneralizedPerturbedEquilibrium.Vacuum.compute_3D_kernel_matrices!(D_k, S_k, plas, plas, 11, 20, 5, phases, nothing)
+                GeneralizedPerturbedEquilibrium.Vacuum.compute_3D_kernel_matrices!(D_k, S_k, plas, plas, patch_rad, 20, 5, phases, nothing)
 
                 sym_basis = GeneralizedPerturbedEquilibrium.Vacuum.StellSymBasis(mirror, mtheta, k, nfp)
                 Ds = [zeros(Float64, sz, sz) for sz in sym_basis.block_sizes]
                 Ss = [zeros(Float64, sz, sz) for sz in sym_basis.block_sizes]
-                GeneralizedPerturbedEquilibrium.Vacuum.compute_3D_kernel_matrices!(Ds, Ss, plas, plas, 11, 20, 5, phases, sym_basis)
+                GeneralizedPerturbedEquilibrium.Vacuum.compute_3D_kernel_matrices!(Ds, Ss, plas, plas, patch_rad, 20, 5, phases, sym_basis)
 
                 Us = _basis_U(sym_basis)
                 for (b, U) in enumerate(Us)
@@ -1201,6 +1201,15 @@ using GeneralizedPerturbedEquilibrium.Vacuum: ConformalWall, EllipticalWall, Dee
             @test patch_out[1, 1] == 16.0
         end
 
+        @testset "singular_quadrature_params clamps the patch to the toroidal grid" begin
+            VAC = GeneralizedPerturbedEquilibrium.Vacuum
+            @test (@test_logs VAC.singular_quadrature_params(48, 33, 1)) == (16, 24, 11)
+            @test (@test_logs (:warn, r"at least 33 per field period") VAC.singular_quadrature_params(48, 24, 1)) == (11, 24, 11)
+            # nzeta counts one field period: 7 × 5 = 35 full-torus points hold the 33-point patch, 6 × 5 = 30 do not
+            @test (@test_logs VAC.singular_quadrature_params(48, 7, 5)) == (16, 24, 11)
+            @test (@test_logs (:warn, r"at least 7 per field period") VAC.singular_quadrature_params(48, 6, 5)) == (14, 24, 11)
+        end
+
         @testset "Kernel3D manufactured exterior solution converges at high order" begin
             # χ from point charges inside a rotating ellipse is harmonic outside it, so K χ = G b with b = ∇χ · n on the
             # surface's own (area-weighted) normals, which the kernel uses; solving for χ measures the kernel's error.
@@ -1219,8 +1228,7 @@ using GeneralizedPerturbedEquilibrium.Vacuum: ConformalWall, EllipticalWall, Dee
                     m_modes=[0], n_modes=[0], mtheta=mt, nzeta=nz, nfp=1)
                 plasma = VAC.PlasmaGeometry3D(VAC.expand_field_periods(inp))
                 K, G = [zeros(mt * nz, mt * nz)], [zeros(mt * nz, mt * nz)]
-                # The patch, radial order and Lagrange order compute_vacuum_response uses
-                VAC.compute_3D_kernel_matrices!(K, G, plasma, plasma, mt ÷ 3, max(12, round(Int, mt / 2)), 11, [1.0])
+                VAC.compute_3D_kernel_matrices!(K, G, plasma, plasma, VAC.singular_quadrature_params(mt, nz, 1)..., [1.0])
                 x = [χ(plasma.r[k, :]) for k in axes(plasma.r, 1)]
                 b = [dot(∇χ(plasma.r[k, :]), plasma.normal[k, :]) for k in axes(plasma.r, 1)]
                 return norm(K[1] \ (G[1] * b) - x) / norm(x)
