@@ -408,16 +408,17 @@ end
 """
     perturbed_fields_from_deck(inputs, path) -> Union{Nothing,NamedTuple}
 
-`(; operators, grid, points, points_file, parts)` of `[PerturbedFields]`: the `perturbed_field` keywords (`mtheta`), the
-`field_grid` keywords (`nR`, `nZ`, `R_range`, `Z_range`), the `(R, Z)` columns of `points_file` (in m, relative to the
-deck directory; `nothing` when absent), that file, and the saved `parts` (default `[:plasma]`, and with coil forcing also
-`:coil` and `:total`; `:equilibrium` on request). `nothing` without that section.
+`(; operators, grid, points, points_file, parts, singular_surfaces)` of `[PerturbedFields]`: the `perturbed_field`
+keywords (`mtheta`), the `field_grid` keywords (`nR`, `nZ`, `R_range`, `Z_range`), the `(R, Z)` columns of `points_file`
+(in m, relative to the deck directory; `nothing` when absent), that file, the saved `parts` (default `[:plasma]`, and with
+coil forcing also `:coil` and `:total`; `:equilibrium` on request), and whether to add the resonant fields. `nothing`
+without that section.
 """
 function perturbed_fields_from_deck(inputs::AbstractDict, path::AbstractString,
     forcing::ForcingTerms.ForcingTermsControl=forcing_terms_control(inputs, path))
     haskey(inputs, "PerturbedFields") || return nothing
     fields = Dict{Symbol,Any}(:mtheta => Int, :nR => Int, :nZ => Int, :R_range => Any, :Z_range => Any, :points_file => String,
-        :parts => Vector{Symbol})
+        :parts => Vector{Symbol}, :singular_surfaces => Bool)
     kwargs = section_keywords(_deck_paths(inputs["PerturbedFields"], path, ("points_file",)), "PerturbedFields", fields)
     file = pop!(kwargs, :points_file, nothing)
     points = nothing
@@ -430,8 +431,11 @@ function perturbed_fields_from_deck(inputs::AbstractDict, path::AbstractString,
     parts = pop!(kwargs, :parts, coil ? [:plasma, :coil, :total] : [:plasma])
     known = (:plasma, :coil, :total, :equilibrium)
     all(in(known), parts) || throw(ArgumentError("[PerturbedFields] parts must be among $(join(known, ", "))"))
+    singular_surfaces = pop!(kwargs, :singular_surfaces, false)
+    singular_surfaces && !get(get(inputs, "PerturbedEquilibrium", Dict{String,Any}()), "compute_singular_coupling", true) &&
+        error("[PerturbedFields] singular_surfaces needs [PerturbedEquilibrium] compute_singular_coupling = true")
     return (; operators=filter(p -> p.first == :mtheta, kwargs), grid=filter(p -> p.first != :mtheta, kwargs), points,
-        points_file=file, parts)
+        points_file=file, parts, singular_surfaces)
 end
 
 """
@@ -658,9 +662,10 @@ function _forcing_table(ctrl::ForcingTerms.ForcingTermsControl)
     return table
 end
 
-# [PerturbedFields] of a parsed section: the keywords it states, its parts and points file.
+# [PerturbedFields] of a parsed section: the keywords it states, its parts, points file and singular_surfaces.
 function _perturbed_fields_table(pf::NamedTuple)
-    table = merge(_deck_table(pf.operators), _deck_table(pf.grid), Dict{String,Any}("parts" => _deck_out(pf.parts)))
+    table = merge(_deck_table(pf.operators), _deck_table(pf.grid),
+        Dict{String,Any}("parts" => _deck_out(pf.parts), "singular_surfaces" => pf.singular_surfaces))
     pf.points_file === nothing || (table["points_file"] = pf.points_file)
     return table
 end

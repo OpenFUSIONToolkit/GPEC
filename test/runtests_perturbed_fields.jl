@@ -55,6 +55,10 @@ include("h5_metadata_check.jl")
             other_surf = PE.MagneticField(δB.plasma.terms, V.PlasmaGeometry(copy(op.plasma.x) .+ 0.01, copy(op.plasma.z)),
                 δB.plasma.helicity, δB.plasma.n_modes, δB.plasma.mtheta, (;))
             @test_throws ArgumentError δB.plasma + other_surf
+            # singular_surfaces needs the singular coupling, off in this deck
+            @test_throws ErrorException GPE.perturbed_fields_from_deck(Dict{String,Any}(
+                "PerturbedEquilibrium" => Dict{String,Any}("compute_singular_coupling" => false),
+                "PerturbedFields" => Dict{String,Any}("singular_surfaces" => true)), dir)
         end
 
         @testset "Operators cached on the response" begin
@@ -256,6 +260,109 @@ include("h5_metadata_check.jl")
             @test PE.harmonics(replay.perturbed_field.plasma, pts).B_R ≈ PE.harmonics(δB.plasma, pts).B_R
             h5open(f -> (@test read(f["PerturbedFields/equilibrium/B_R"]) ≈ h5read(joinpath(dir, "gpec.h5"), "PerturbedFields/equilibrium/B_R")),
                 joinpath(dir, "replay", "gpec_rerun.h5"))
+        end
+    end
+end
+
+# Solov'ev example matched to the Fortran vsbrzphi reference (test_data/solovev_vsbrzphi_fortran.txt), singular coupling on
+@testset "Resonant fields" begin
+    mktempdir() do dir
+        src = joinpath(@__DIR__, "..", "examples", "Solovev_ideal_example")
+        foreach(name -> cp(joinpath(src, name), joinpath(dir, name)), readdir(src))
+        inputs = TOML.parsefile(joinpath(dir, "gpec.toml"))
+        foreach(k -> delete!(inputs, k), ("Wall", "LocalStability", "Ballooning", "ErrorFields", "KineticForces", "PerturbedFields"))
+        write_forcing(dir)
+        inputs["Run"]["verbose"] = false
+        inputs["Equilibrium"]["psihigh"], inputs["Equilibrium"]["mpsi"], inputs["Equilibrium"]["grid_type"] = 0.99999, 16, "core_edge_packed"
+        f = inputs["ForceFreeStates"]
+        f["delta_mlow"], f["delta_mhigh"], f["mtheta_vacuum"] = 0, 0, 64
+        inputs["ForcingTerms"] = Dict{String,Any}("forcing_data_file" => "forcing.dat", "forcing_data_format" => "ascii")
+        inputs["PerturbedEquilibrium"] = Dict{String,Any}("compute_singular_coupling" => true)
+        inputs["PerturbedFields"] = Dict{String,Any}("nR" => 12, "nZ" => 14, "R_range" => [0.6, 1.4], "Z_range" => [-0.6, 0.6],
+            "parts" => ["plasma"], "singular_surfaces" => true)
+        open(io -> TOML.print(io, inputs), joinpath(dir, "gpec.toml"), "w")
+        run = GeneralizedPerturbedEquilibrium.main([dir])
+        pe, ffs, resp, rf = run.pe, run.ffs, run.pe.response, run.resonant_fields
+        V = GeneralizedPerturbedEquilibrium.Vacuum
+        GPE = GeneralizedPerturbedEquilibrium
+        @test resp.rational_m_res == [2, 3] && resp.rational_n == [1, 1]
+        grid = PE.field_grid(range(0.6, 1.4; length=12), range(-0.6, 0.6; length=14))
+
+        @testset "Argument checks" begin
+            @test_throws ArgumentError resonant_fields(pe; rows=[3])
+            @test_throws ArgumentError resonant_fields(pe; rows=Int[])
+            @test_throws ArgumentError resonant_fields(pe; mtheta=0)
+        end
+
+        @testset "Rows and labels" begin
+            @test length(rf) == 2 && [f.label.m for f in rf] == [2, 3] && [f.label.row for f in rf] == [1, 2]
+            @test [f.label.psi for f in rf] == resp.rational_psi && [f.label.current for f in rf] == pe.resonant_current
+            H = PE.harmonics(rf[1], grid)
+            @test H.n_modes == [1] && all(!iszero, H.B_R)
+            @test PE.harmonics(resonant_fields(pe; rows=[1])[1], grid).B_R ≈ H.B_R rtol = 1e-12
+            L_ref = PE.calc_surface_inductance(ffs.equil, resp.rational_psi[1], ffs.control.mtheta_vacuum, ffs.mlow:ffs.mhigh, resp.rational_n[1])
+            flux_ref = L_ref[:, resp.rational_m_res[1]-ffs.mlow+1] .* (-pe.resonant_current[1] / (2π * resp.rational_n[1]))
+            @test PE._surface_source(rf[1]).flux[][:, 1] ≈ flux_ref rtol = 1e-12
+        end
+
+        # T9: a current sheet on ψ_s: B·n̂ continuous across it, and the jump of χ is μ₀I/(2πn) in the resonant harmonic only
+        # (projected in the machine angle as in T10); Fortran's interior 2S[b] fails both at the 1e-1 level (F22).
+        @testset "Sheet jump conditions" begin
+            μ₀ = 4π * 1e-7
+            for row in 1:2
+                m = resp.rational_m_res[row]
+                c = V.PlasmaGeometry(V.VacuumInput(ffs.equil, resp.rational_psi[row], 64, 1, ffs.mlow:ffs.mhigh, [1]))
+                h = hypot.(c.dx_dθ, c.dz_dθ)
+                nR, nZ = c.dz_dθ ./ h, -c.dx_dθ ./ h
+                Rs, Zs = vcat(c.x .+ 1e-7 .* nR, c.x .- 1e-7 .* nR), vcat(c.z .+ 1e-7 .* nZ, c.z .- 1e-7 .* nZ)
+                H = PE.harmonics(rf[row], Rs, Zs)
+                M = length(c.x)
+                Bn = H.B_R[:, 1] .* vcat(nR, nR) .+ H.B_Z[:, 1] .* vcat(nZ, nZ)
+                @test maximum(abs, Bn[1:M] .- Bn[(M+1):end]) / maximum(abs, Bn) < 1e-5
+                # the sheet's own potentials (the source's operator and flux)
+                src = rf[row].terms[1][1]
+                out, ins = (V.vacuum_field(src.ops[][1], src.flux[], Rs, Zs; interior) for interior in (false, true))
+                χ = out.χ[:, 1] .+ ins.χ[:, 1]
+                jump = χ[1:M] .- χ[(M+1):end]
+                θ = 2π .* (0:(M-1)) ./ M
+                proj = [sum(jump .* cis.(-(k .* θ) .- c.ν)) for k in ffs.mlow:ffs.mhigh] ./ M
+                @test maximum(abs, proj[(ffs.mlow:ffs.mhigh) .!= m]) / abs(proj[m-ffs.mlow+1]) < 1e-4
+                @test proj[m-ffs.mlow+1] ≈ μ₀ * pe.resonant_current[row] / (2π * resp.rational_n[row]) rtol = 1e-4
+            end
+        end
+
+        @testset "HDF5 output" begin
+            h5open(joinpath(dir, "gpec.h5"), "r") do h5
+                g = h5["PerturbedFields/Singular"]
+                @test isempty(_collect_metadata_violations(g))
+                @test read(g["row"]) == [1, 2] && read(g["m"]) == [2, 3] && read(g["current"]) == pe.resonant_current
+                @test vec(read(g["B_Z"])[:, :, 2]) == PE.harmonics(rf[2], grid).B_Z[:, 1]
+                @test read(g["flux"])[:, 1] == rf[1].terms[1][1].flux[][:, 1]
+            end
+        end
+
+        # The deck records singular_surfaces, and replaying the run's gpec.h5 reproduces its fields
+        @testset "Deck record and replay" begin
+            deck = GPE.parse_deck(inputs, dir)
+            recorded = GPE.deck_inputs(deck, GPE.equilibrium_config(inputs, dir), GPE.analytic_config(inputs))
+            @test GPE.parse_deck(TOML.parse(sprint(TOML.print, recorded)), dir).perturbed_fields == deck.perturbed_fields
+            replay = GPE.main([joinpath(dir, "gpec.h5"), "--output-dir", joinpath(dir, "replay")])
+            @test PE.harmonics(replay.resonant_fields[2], grid).B_R ≈ PE.harmonics(rf[2], grid).B_R
+        end
+
+        # Fortran vsbrzphi outside ψ_s, driven by Fortran's own singular currents: the field step alone (at this deck's mpsi 16
+        # the q = 2 current is unconverged in both codes; they agree at mpsi 128). Map: Fortran = conj(B_R, B_Z, −B_φ).
+        @testset "Fortran vsbrzphi outside the surface" begin
+            ref = filter(l -> !startswith(l, "#"), readlines(joinpath(@__DIR__, "test_data", "solovev_vsbrzphi_fortran.txt")))
+            a = reduce(hcat, [parse.(Float64, split(l)) for l in ref])'
+            pe.resonant_current .= [-0.247309200 + 1.57097201im, 1.86964351 - 11.9511100im]
+            for (row, f) in enumerate(resonant_fields(pe))
+                k = a[:, 1] .== row
+                H = PE.harmonics(f, a[k, 2], a[k, 3])
+                F = a[k, 4:2:9] .+ im .* a[k, 5:2:9]
+                ours = hcat(conj.(H.B_R[:, 1]), conj.(H.B_Z[:, 1]), -conj.(H.B_ϕ[:, 1]))
+                @test maximum(abs, ours .- F) / maximum(abs, F) < 1e-3
+            end
         end
     end
 end
