@@ -258,7 +258,7 @@ include("h5_metadata_check.jl")
                 (; nzero=r.diagnostics.nzero_conj, nneg=count(<(0), real.(r.free_boundary.et)), lambda=minimum(real, r.free_boundary.et), flags=r.diagnostics.nconj_flags)
             end
             @test fixed[1].nzero == fixed[2].nzero && fixed[1].nneg == fixed[2].nneg && fixed[2].flags == 0
-            @test fixed[2].lambda ≈ fixed[1].lambda rtol = 1e-5
+            @test fixed[2].lambda ≈ fixed[1].lambda rtol = 3e-6
         end
         # Sharing the γ²-independent setup across the search leaves each solve unchanged
         fresh = FFS._solve_force_balance(
