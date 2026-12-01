@@ -406,10 +406,11 @@ end
 
 `(; operators, grid, points, points_file, parts)` of `[PerturbedFields]`: the `perturbed_field` keywords (`mtheta`), the
 `field_grid` keywords (`nR`, `nZ`, `R_range`, `Z_range`), the `(R, Z)` columns of `points_file` (in m, relative to the
-deck directory; `nothing` when absent), that file, and the saved `parts` (default `[:plasma]`; `:equilibrium` on
-request). `nothing` without that section.
+deck directory; `nothing` when absent), that file, and the saved `parts` (default `[:plasma]`, and with coil forcing also
+`:coil` and `:total`; `:equilibrium` on request). `nothing` without that section.
 """
-function perturbed_fields_from_deck(inputs::AbstractDict, path::AbstractString)
+function perturbed_fields_from_deck(inputs::AbstractDict, path::AbstractString,
+    forcing::ForcingTerms.ForcingTermsControl=forcing_terms_control(inputs, path))
     haskey(inputs, "PerturbedFields") || return nothing
     fields = Dict{Symbol,Any}(:mtheta => Int, :nR => Int, :nZ => Int, :R_range => Any, :Z_range => Any, :points_file => String,
         :parts => Vector{Symbol})
@@ -421,8 +422,9 @@ function perturbed_fields_from_deck(inputs::AbstractDict, path::AbstractString)
         size(pts, 2) == 2 || throw(ArgumentError("[PerturbedFields] points_file must have two columns, R and Z"))
         points = (pts[:, 1], pts[:, 2])
     end
-    parts = pop!(kwargs, :parts, [:plasma])
-    known = (:plasma, :equilibrium)
+    coil = forcing.forcing_data_format == "coil"
+    parts = pop!(kwargs, :parts, coil ? [:plasma, :coil, :total] : [:plasma])
+    known = (:plasma, :coil, :total, :equilibrium)
     all(in(known), parts) || throw(ArgumentError("[PerturbedFields] parts must be among $(join(known, ", "))"))
     return (; operators=filter(p -> p.first == :mtheta, kwargs), grid=filter(p -> p.first != :mtheta, kwargs), points,
         points_file=file, parts)
@@ -526,7 +528,7 @@ function parse_deck(inputs::AbstractDict, path::AbstractString)
         error("[SLAYER] is set but neither [Tearing] inner_model = \"SLAYER\" nor [ForceFreeStates] psilim_from_layer_overlap = true uses it")
     return (; run=run_settings(inputs, path), force_balance, local_stability=local_stability_from_deck(inputs), match, tearing,
         kinetic_forces=haskey(inputs, "KineticForces") ? kinetic_forces_control(inputs) : nothing, perturbed_equilibrium,
-        perturbed_fields=perturbed_fields_from_deck(inputs, path), forcing,
+        perturbed_fields=perturbed_fields_from_deck(inputs, path, forcing), forcing,
         error_fields=error_fields_from_deck(inputs, path))
 end
 

@@ -11,6 +11,7 @@ suitable for the perturbed equilibrium pipeline.
 - `project_normal_flux!` — compute flux Φ_x = 2π×R×(B_R ∂Z/∂θ − B_Z ∂R/∂θ)
 - `fourier_decompose_bn` — 2D Fourier decompose to get bmn amplitudes
 - `coil_forcing_modes` — Biot-Savart → projection → decomposition for any coil set(s) on a `CoilForcingGrid`
+- `coil_field_harmonic` — toroidal harmonic of the coil field at arbitrary (R, Z) points
 - `compute_coil_forcing_modes!` — top-level entry point combining all steps for a whole assembly
 """
 
@@ -314,6 +315,56 @@ end
 coil_forcing_modes(coil_set::CoilSet, forcing_grid::CoilForcingGrid, args...; kwargs...) = coil_forcing_modes([coil_set], forcing_grid, args...; kwargs...)
 
 """
+    coil_field_harmonic(coil_sets, equil, cfg, n, R, Z) -> (; B_R, B_Z, B_φ)
+
+Toroidal harmonic `n` of the coil field at the points `(R, Z)`: B = Re[X e^{−inφ}] with φ = −helicity·φ_phys the
+toroidal angle of the vacuum fields and B_φ along it, with the factor 2/nzeta of [`fourier_decompose_bn`](@ref).
+Each point samples `NZETA_POINTS_PER_PERIOD·|n|` angles (or `cfg.nzeta_coil`, if more), raised near conductors, where
+the harmonic converges like exp(−nzeta·d/R) in the distance `d` to the nearest wire, R the larger of the two radii:
+nzeta = 16R/d (rel. error ≈ 1e-7) up to 4096. NaN where d < R/256, inside the conductor.
+"""
+function coil_field_harmonic(coil_sets::Vector{CoilSet}, equil::Equilibrium.PlasmaEquilibrium, cfg::CoilConfig, n::Int,
+    R::AbstractVector{Float64}, Z::AbstractVector{Float64}; wires=_wire_samples(coil_sets))
+    length(R) == length(Z) || throw(DimensionMismatch("R and Z differ in length"))
+    helicity = equil.params.bt_sign * equil.params.ip_sign
+    q = map((r, z) -> maximum(w -> max(r, w[1]) / hypot(w[1] - r, w[2] - z), wires; init=0.0), R, Z)
+    # Within R/256 of a wire the filament field is unphysical; skip Biot-Savart there and return NaN
+    inside_wire = q .> 256
+    nzeta_min = max(NZETA_POINTS_PER_PERIOD * max(1, abs(n)), cfg.nzeta_coil)
+    nzeta = map(qi -> max(nzeta_min, Int(nextpow(2, clamp(16qi, 1.0, 4096.0)))), q)
+    B_R, B_Z, B_φ = (zeros(ComplexF64, length(R)) for _ in 1:3)
+    for N in unique(nzeta[.!inside_wire])
+        idx = findall(i -> !inside_wire[i] && nzeta[i] == N, eachindex(R))
+        isempty(idx) && continue
+        np, phi = length(idx), 2π .* (0:(N-1)) ./ N
+        b_R, b_phi, b_Z = zeros(np * N), zeros(np * N), zeros(np * N)
+        compute_biot_savart_boundary!(b_R, b_phi, b_Z, repeat(R[idx], N), repeat(-helicity .* phi; inner=np), repeat(Z[idx], N), coil_sets)
+        weight = cis.(n .* phi) .* (2 / N)
+        B_R[idx], B_Z[idx], B_φ[idx] = (reshape(b, np, N) * weight for b in (b_R, b_Z, b_phi))
+        B_φ[idx] .*= -helicity
+    end
+    for B in (B_R, B_Z, B_φ)
+        B[inside_wire] .= NaN
+    end
+    return (; B_R, B_Z, B_φ)
+end
+
+# (R, Z) of points along each live segment, ≤ R/256 apart: a target's distance to the wires sets its nzeta
+function _wire_samples(coil_sets::Vector{CoilSet})
+    wires = Tuple{Float64,Float64}[]
+    for cs in coil_sets, j in 1:cs.ncoil, k in 1:cs.s, i in 1:(cs.nsec-1)
+        iszero(cs.currents[j]) && continue
+        a, b = (cs.x[j, k, i], cs.y[j, k, i], cs.z[j, k, i]), (cs.x[j, k, i+1], cs.y[j, k, i+1], cs.z[j, k, i+1])
+        ns = max(1, ceil(Int, 256 * hypot((b .- a)...) / min(hypot(a[1], a[2]), hypot(b[1], b[2]))))
+        for t in (0:ns) ./ ns
+            p = a .+ t .* (b .- a)
+            push!(wires, (hypot(p[1], p[2]), p[3]))
+        end
+    end
+    return wires
+end
+
+"""
     compute_coil_forcing_modes!(forcing_modes, coil_sets, equil, cfg, n, m_low, m_high; psi, verbose)
 
 Top-level entry point: compute Fourier mode amplitudes of the normal magnetic flux from all
@@ -437,6 +488,6 @@ end
 
 export BoundaryGrid, sample_boundary_grid
 export project_normal_flux!, fourier_decompose_bn
-export CoilForcingGrid, coil_forcing_modes
+export CoilForcingGrid, coil_forcing_modes, coil_field_harmonic
 export compute_coil_forcing_modes!
 export convert_forcing_normalization

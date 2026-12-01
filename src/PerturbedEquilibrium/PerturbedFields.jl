@@ -1,5 +1,5 @@
-# Fields off the flux surfaces: each field is a sum of physical sources (the control-surface vacuum solution, the
-# equilibrium), each kept in the vacuum, the plasma or everywhere.
+# Fields off the flux surfaces: each field is a sum of physical sources (the control-surface vacuum solution, the coil
+# field, the equilibrium), each kept in the vacuum, the plasma or everywhere.
 
 # Targets
 
@@ -83,6 +83,21 @@ function _harmonics(s::_SurfaceSource, R, Z, region, targets=nothing)
 end
 _harmonics(s::_FieldSource, R, Z, region, targets) = _harmonics(s, R, Z, region)
 
+_n_modes(pe::PerturbedEquilibriumState) = collect(pe.response.ffs.nlow:pe.response.ffs.nhigh)
+
+# Free-space field of the forcing's coils (caches loaded coil sets & wire samples per leaf and n)
+struct _CoilSource <: _FieldSource
+    pe::PerturbedEquilibriumState
+    cache::IdDict{Any,Any}
+end
+_CoilSource(pe::PerturbedEquilibriumState) = _CoilSource(pe, IdDict{Any,Any}())
+
+_harmonics(s::_CoilSource, R, Z, region) = map(_n_modes(s.pe)) do n
+    X = _coil_field(s.pe.response.ffs, s.pe.forcing, n, collect(Float64, R), collect(Float64, Z);
+        preloaded_coil_sets=s.pe.coil_sets, cache=s.cache)
+    n => (X.B_R, X.B_φ, X.B_Z)
+end
+
 # Equilibrium field from ψ(R, Z) of a direct equilibrium (Fortran eqbrzphi)
 struct _EquilibriumSource <: _FieldSource
     equil::Equilibrium.PlasmaEquilibrium
@@ -127,7 +142,7 @@ end
     MagneticField
 
 A field off the flux surfaces, from [`perturbed_field`](@ref) or [`equilibrium_field`](@ref); fields of one control
-surface add (`B₀ + δB.plasma`). Call it for the real field at machine angles, summed over n:
+surface add (`B₀ + δB.total`). Call it for the real field at machine angles, summed over n:
 
     f(R, φ, Z) / f(targets::FieldTargets) -> (; B_R, B_φ, B_Z, region)
 
@@ -211,16 +226,19 @@ end
     PerturbedField
 
 The parts of a perturbed equilibrium's field ([`perturbed_field`](@ref)), each a [`MagneticField`](@ref): `plasma` (the
-response minus the forcing, outside the plasma) and `equilibrium` (B₀). Calling it evaluates `plasma`.
+response minus the forcing, outside the plasma), `coil` (the free-space coil field, everywhere; `nothing` without coil
+forcing), `total` (plasma + coil, outside the plasma) and `equilibrium` (B₀). Calling it evaluates `total`.
 """
 struct PerturbedField
     plasma::MagneticField
+    coil::Union{Nothing,MagneticField}
+    total::MagneticField
     equilibrium::MagneticField
 end
 
-(δB::PerturbedField)(args...) = δB.plasma(args...)
-harmonics(δB::PerturbedField, args...; kwargs...) = harmonics(δB.plasma, args...; kwargs...)
-field_grid(δB::PerturbedField; kwargs...) = field_grid(δB.plasma; kwargs...)
+(δB::PerturbedField)(args...) = δB.total(args...)
+harmonics(δB::PerturbedField, args...; kwargs...) = harmonics(δB.total, args...; kwargs...)
+field_grid(δB::PerturbedField; kwargs...) = field_grid(δB.total; kwargs...)
 
 # Constructors
 
@@ -263,7 +281,7 @@ _helicity(ffs) = ffs.equil.params.bt_sign * ffs.equil.params.ip_sign
     perturbed_field(pe; mtheta=mtheta_vacuum) -> PerturbedField
 
 The perturbed field of `pe` off the flux surfaces, its parts and the equilibrium field ([`PerturbedField`](@ref)). No
-wall, as in the response.
+wall, as in the response. The coil field is NaN within R/256 of a wire.
 """
 function perturbed_field(pe::PerturbedEquilibriumState; mtheta::Int=pe.response.ffs.control.mtheta_vacuum)
     ffs = pe.response.ffs
@@ -271,9 +289,16 @@ function perturbed_field(pe::PerturbedEquilibriumState; mtheta::Int=pe.response.
     ops = perturbed_field_operators(pe.response; mtheta)
     field(terms, label) = MagneticField(terms, ops[1].plasma, _helicity(ffs), collect(ffs.nlow:ffs.nhigh), mtheta, label)
     plasma = _SurfaceSource(_Lazy{Vector{Vacuum.VacuumFieldOperator}}(() -> ops), _Lazy{Matrix{ComplexF64}}(() -> control_surface_flux(pe)))
+    total = Tuple{_FieldSource,Symbol}[(plasma, :vacuum)]
+    coil = nothing
+    if _has_coils(pe.forcing)
+        coil_source = _CoilSource(pe)
+        coil = field(Tuple{_FieldSource,Symbol}[(coil_source, :all)], (; part=:coil))
+        push!(total, (coil_source, :vacuum))
+    end
     equilibrium = MagneticField(Tuple{_FieldSource,Symbol}[(_EquilibriumSource(ffs.equil, ffs.psilim), :all)], ops[1].plasma, _helicity(ffs),
         [0], mtheta, (; part=:equilibrium))
-    return PerturbedField(field(Tuple{_FieldSource,Symbol}[(plasma, :all)], (; part=:plasma)), equilibrium)
+    return PerturbedField(field(Tuple{_FieldSource,Symbol}[(plasma, :all)], (; part=:plasma)), coil, field(total, (; part=:total)), equilibrium)
 end
 
 """
@@ -287,24 +312,60 @@ function equilibrium_field(ffs::ForceFreeStatesResult; mtheta::Int=ffs.control.m
         (; part=:equilibrium))
 end
 
-# HDF5
-
-const _FIELD_PARTS = (:plasma, :equilibrium)
+# Kernels
 
 _surface_source(f::MagneticField) = only(src for (src, _) in f.terms if src isa _SurfaceSource)
 
 """
-    save_to_hdf5(target, δB::PerturbedField; grid, points=nothing, parts=[:plasma])
+    _coil_field(ffs, rmp, n, R, Z; preloaded_coil_sets=CoilSet[]) -> (; B_R, B_Z, B_φ)
 
-Write the harmonics of `parts` (`plasma`; `equilibrium` on request) on the `grid` (a [`field_grid`](@ref)) and at the
+Toroidal harmonic `n` of the free-space coil field of `rmp` at `(R, Z)`, leaf by leaf as [`materialize_forcing_modes`](@ref).
+"""
+function _coil_field(ffs::ForceFreeStatesResult, rmp::ForcingTerms.RMPSource, n::Int, R, Z;
+    preloaded_coil_sets::Vector{CoilSet}=CoilSet[], cache::Union{Nothing,IdDict{Any,Any}}=nothing)
+    format = rmp.ctrl.forcing_data_format
+    format == "coil" || throw(ArgumentError("a \"$format\" forcing has no coil geometry for the coil part"))
+    cfg = ForcingTerms.CoilConfig(rmp.ctrl)
+    load() = begin
+        sets = isempty(preloaded_coil_sets) ? ForcingTerms.load_coil_sets(cfg, n; equil=ffs.equil) : preloaded_coil_sets
+        (sets, ForcingTerms._wire_samples(sets))
+    end
+    coil_sets, wires = cache === nothing ? load() : get!(load, cache, (rmp, n))
+    return map(B -> rmp.scale .* B, ForcingTerms.coil_field_harmonic(coil_sets, ffs.equil, cfg, n, R, Z; wires))
+end
+
+_coil_field(::ForceFreeStatesResult, ::ForcingTerms.RMPSpectrum, args...; kwargs...) =
+    throw(ArgumentError("a spectrum forcing has no coil geometry for the coil part"))
+
+function _coil_field(ffs::ForceFreeStatesResult, rmp::ForcingTerms.RMPFieldSum, n::Int, R, Z;
+    preloaded_coil_sets::Vector{CoilSet}=CoilSet[], cache::Union{Nothing,IdDict{Any,Any}}=nothing)
+    pcs = length(rmp.terms) == 1 ? preloaded_coil_sets : CoilSet[]
+    return reduce((a, b) -> map(+, a, b), (_coil_field(ffs, t, n, R, Z; preloaded_coil_sets=pcs, cache) for t in rmp.terms))
+end
+
+# Whether every source of the forcing has coil geometry, so the coil part exists
+_has_coils(rmp::ForcingTerms.RMPSource) = rmp.ctrl.forcing_data_format == "coil"
+_has_coils(rmp::ForcingTerms.RMPFieldSum) = all(_has_coils, rmp.terms)
+_has_coils(::Union{Nothing,ForcingTerms.RMPSpectrum}) = false
+
+# HDF5
+
+const _FIELD_PARTS = (:plasma, :coil, :total, :equilibrium)
+
+"""
+    save_to_hdf5(target, δB::PerturbedField; grid, points=nothing, parts)
+
+Write the harmonics of `parts` (default `plasma`, and `coil`, `total` with coil forcing; `equilibrium` on request) on the `grid` (a [`field_grid`](@ref)) and at the
 `points` ([`field_points`](@ref)) to `PerturbedFields/`, with the plasma part's operators and flux to rebuild it
 ([`read_perturbed_field`](@ref)).
 """
-function save_to_hdf5(parent::Union{HDF5.File,HDF5.Group}, δB::PerturbedField; grid::FieldTargets, points=nothing, parts=[:plasma])
+function save_to_hdf5(parent::Union{HDF5.File,HDF5.Group}, δB::PerturbedField; grid::FieldTargets, points=nothing,
+    parts=δB.coil === nothing ? [:plasma] : [:plasma, :coil, :total])
     parts = Symbol.(collect(parts))
     isempty(parts) && throw(ArgumentError("parts is empty"))
     for p in parts
         p in _FIELD_PARTS || throw(ArgumentError("unknown part :$p (known: $(join(_FIELD_PARTS, ", ")))"))
+        p === :coil && δB.coil === nothing && throw(ArgumentError("the coil part needs coil forcing"))
     end
     grid.axes === nothing && throw(ArgumentError("grid must be a field_grid"))
     nR, nZ = length.(grid.axes)
@@ -352,7 +413,7 @@ end
     read_perturbed_field(target) -> MagneticField
 
 The `plasma` part saved in `PerturbedFields/` of `target` (a file path, open file or group), rebuilt from its operators and
-flux to evaluate at new points without rerunning.
+flux to evaluate at new points without rerunning. The coil field needs the run.
 """
 read_perturbed_field(filename::AbstractString) = h5open(read_perturbed_field, filename, "r")
 
@@ -369,7 +430,7 @@ end
 
 const _GRID = (dims=("R", "Z", "n"), attach=(1 => "PerturbedFields/R", 2 => "PerturbedFields/Z"))
 const _FRAME = "∝ exp(i(mθ − nϕ)) on ϕ = 0, ϕ = −helicity·φ_machine"
-const _PERTURBED_PARTS = ("plasma",)
+const _PERTURBED_PARTS = ("plasma", "coil", "total")
 const PERTURBED_FIELDS_H5_ANNOTATIONS = vcat(
     [
         "PerturbedFields/n" => (; long_name="toroidal mode number of each field", units="1", dims=("n",)),
