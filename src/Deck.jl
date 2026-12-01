@@ -43,6 +43,8 @@ const _MOVED_KEYS = Dict{String,Dict{String,String}}(
             "dx1dx2_flag", "edge_onesided"))...,
         "gal_rpec_flag" => "moved to [Galerkin] as error_field_response",
         "gal_sing_order_ceiling" => "moved to [Galerkin] as frobenius_order_ceiling"),
+    "Galerkin" => Dict{String,String}("rpec_flag" => "renamed to error_field_response"),
+    "Match" => Dict{String,String}("ideal" => "removed: a Galerkin solve with [Galerkin] error_field_response = true is the ideal solution"),
     "LocalStability" => Dict{String,String}(
         k => "moved to [Ballooning]" for k in ("ode_tol", "n_scan", "max_alpha_scale", "alpha_tol", "psi_window")),
     "KineticForces" => Dict{String,String}(

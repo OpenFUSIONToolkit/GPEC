@@ -65,8 +65,9 @@ function plasma_response(ffs::ForceFreeStatesResult; compute_singular_coupling::
         )
     ffs.free_boundary === nothing &&
         error(
-            "plasma_response needs the free-boundary δW, which this $(ffs.integrator) result does not carry: solve with " *
-            "vac_flag=true (and Galerkin(; error_field_response=true) for a Galerkin solve)"
+            "plasma_response needs the free-boundary δW, which this $(ffs.closure === :matched ? "matched " : "")$(ffs.integrator) result " *
+            "does not carry: solve with vac_flag=true (and Galerkin(; error_field_response=true) for a Galerkin solve)" *
+            (ffs.closure === :matched ? ", then match that result" : "")
         )
     e1 = real(first(ffs.free_boundary.et))
     e1 < 0 &&
