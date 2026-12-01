@@ -228,34 +228,28 @@ function _solve_projected_rhs!(
 end
 
 """
-    _compute_vacuum_response_3d!(vac_data, inputs, wall_settings; compute_Iv=false)
+    _solve_vacuum_3d!(f, inputs, plasma_surf, wall; compute_Iv=false)
 
-3D (`inputs.nzeta > 1`) vacuum response via block-circulant field-period reduction.
+Solve the 3D boundary integral system class by class, the 3D counterpart of `_solve_vacuum_2d!`.
 
 The `nfp`-periodic boundary makes the layer operators block-circulant in the field-period index, so
 the problem block-diagonalizes by toroidal residue class `k = mod(n, nfp)`:
 
     D̂ₖ = Σ_d D_d ω^{k d},   Ŝₖ = Σ_d S_d ω^{k d},   ω = exp(-2πi/nfp),
 
-with `D_d`, `S_d` coupling observers in field period 0 to sources in period `d`. Each class is one
-solve `wv[k] = (4π²/M)·Ẽᴴ·(D̂ₖ \\ Ŝₖ)|_plasma·Ẽ`, the 3D analogue of the 2D loop over decoupled `n`.
-The phase sum is folded into the kernel write, so only the reduced operator is stored.
+with `D_d`, `S_d` coupling observers in field period 0 to sources in period `d`. The phase sum is folded into
+the kernel write, so only the reduced operator is stored. Real `D_d`, `S_d` give `D̂₋ₖ = conj(D̂ₖ)`, so class
+`mod(nfp - k, nfp)` reuses this factorization with a conjugated mode basis. A stellarator-symmetric boundary
+gets a [`StellSymBasis`](@ref), making the class operator real and splitting a self-conjugate class into two
+half-size blocks.
 
-Real `D_d`, `S_d` give `D̂₋ₖ = conj(D̂ₖ)`, so class `mod(nfp - k, nfp)` reuses this factorization with
-a conjugated mode basis. A stellarator-symmetric boundary gets a [`StellSymBasis`](@ref), making the
-class operator real and splitting a self-conjugate class into two half-size blocks.
+For each class, `f(mode_cols, partner, blocks)` receives the class's mode columns, whether it is a conjugate
+partner (its results are conjugated), and per basis block `(; Ẽ, ext, int, sym_basis, b)`: the transformed mode
+basis `Ẽ = conj?(E)·U` and the plasma rows of `-(2π)²χ^(vo)` and `-(2π)²χ^(vi)` in that basis. Valid only during the call.
 """
-@with_pool pool function _compute_vacuum_response_3d!(vac_data::VacuumResponse, inputs::VacuumInput, wall_settings::Union{Nothing,WallSettings}; compute_Iv::Bool=false)
+@with_pool pool function _solve_vacuum_3d!(f, inputs::VacuumInput, plasma_surf::PlasmaGeometry3D, wall::WallGeometry3D; compute_Iv::Bool=false)
 
     (; mtheta, nzeta, nfp, m_modes, n_modes) = inputs
-    fill!(vac_data.wv, 0)
-    fill!(vac_data.I_v, 0)
-
-    # Full-torus geometry for sources; observers are one field period
-    full = expand_field_periods(inputs)
-    plasma_surf = PlasmaGeometry3D(full)
-    wall = WallGeometry3D(full, plasma_surf, wall_settings)
-
     num_points_per_fp = mtheta * nzeta
     mpert = length(m_modes)
     nb = wall.nowall ? 1 : 2  # plasma, or [plasma; wall]
@@ -283,9 +277,6 @@ class operator real and splitting a self-conjugate class into two half-size bloc
     grri = zeros!(pool, ComplexF64, n_obs, num_modes)
     # Holds this class's mode basis, symmetry-transformed and/or conjugated as the class requires
     basis_buffer = zeros!(pool, ComplexF64, num_modes, num_points_per_fp)
-    # Dense per-class accumulators for the wv / I_v projections
-    wv_acc = zeros!(pool, ComplexF64, num_modes, num_modes)
-    Iv_acc = zeros!(pool, ComplexF64, num_modes, num_modes)
     # Split [Re Im] scratch; zero-sized (unallocated) when no class operator is real
     rhs_real = zeros!(pool, Float64, any_real ? n_obs : 0, 2 * num_modes)
     rhs_real_int = zeros!(pool, Float64, any_real ? n_obs : 0, 2 * num_modes)
@@ -359,49 +350,73 @@ class operator real and splitting a self-conjugate class into two half-size bloc
             E_out = [view(basis_buffer, 1:length(mode_cols), r) for r in block_cols]
             transform_mode_basis!(E_out, E, sym_basis; conjugate=partner)
 
-            # Dense scratch: a non-contiguous class would make the vac_data view non-strided and drop these projections off BLAS.
             ncols = length(mode_cols)
-            wv_block = @view wv_acc[1:ncols, 1:ncols]
-            Iv_block = @view Iv_acc[1:ncols, 1:ncols]
-            fill!(wv_block, 0)
-            compute_Iv && fill!(Iv_block, 0)
-
             row_offset = 0
-            for (b, sz) in enumerate(sizes)
-                nrow = nb * sz
-                rows = (row_offset+1):(row_offset+nrow)
-                row_offset += nrow
-                Ẽ = E_out[b]
+            blocks = map(enumerate(sizes)) do (b, sz)
+                rows = (row_offset+1):(row_offset+nb*sz)
+                row_offset += nb * sz
                 grre_k = @view grre[rows, 1:ncols]
                 grri_k = @view grri[rows, 1:ncols]
-
                 # Project S onto Ẽ before the solve: (D⁻¹S)Ẽᴴ = D⁻¹(SẼᴴ), so the RHS is this class's modes, not one column per point
                 op = (; green=green_blocks[b], lu_ext=lu_ext[b], lu_int=compute_Iv ? lu_int[b] : nothing)
-                _solve_projected_rhs!(grre_k, grri_k, Ẽ, op, real_scratch)
-
-                if compute_Iv
-                    # μ₀Iᵛ = χ^(vi) - χ^(vo) (Park 2007 eq. 21b), so grre - grri = (2π)²μ₀Iᵛ as in the 2D path; accumulated over the blocks
-                    g_diff = @view grri_k[1:sz, :]
-                    g_diff .= @view(grre_k[1:sz, :]) .- g_diff
-                    mul!(Iv_block, Ẽ, g_diff, 1, 1)
-                end
-
-                # Project the exterior kernel onto the observer basis exp(-i(mθ-nζ)), summed over the blocks
-                mul!(wv_block, Ẽ, @view(grre_k[1:sz, :]), 1, 1)
+                _solve_projected_rhs!(grre_k, grri_k, E_out[b], op, real_scratch)
+                return (; Ẽ=E_out[b], ext=@view(grre_k[1:sz, :]), int=@view(grri_k[1:sz, :]), sym_basis, b)
             end
-
-            wv_block .*= 4π^2 / num_points_per_fp
-            # Partner solved the conjugated system: conjugate wv and I_v back
-            partner && conj!(wv_block)
-            @views vac_data.wv[mode_cols, mode_cols] .= wv_block
-
-            if compute_Iv
-                partner && conj!(Iv_block)
-                Iv_block ./= num_points_per_fp
-                @views vac_data.I_v[mode_cols, mode_cols] .= Iv_block
-            end
+            f(mode_cols, partner, blocks)
         end
         rewind!(pool)
+    end
+end
+
+"""
+    _compute_vacuum_response_3d!(vac_data, inputs, wall_settings; compute_Iv=false)
+
+3D (`inputs.nzeta > 1`) vacuum response: each class of [`_solve_vacuum_3d!`](@ref) gives
+`wv[k] = (4π²/M)·Ẽᴴ·(D̂ₖ \\ Ŝₖ)|_plasma·Ẽ`, the 3D analogue of the 2D loop over decoupled `n`.
+"""
+@with_pool pool function _compute_vacuum_response_3d!(vac_data::VacuumResponse, inputs::VacuumInput, wall_settings::Union{Nothing,WallSettings}; compute_Iv::Bool=false)
+
+    fill!(vac_data.wv, 0)
+    fill!(vac_data.I_v, 0)
+
+    # Full-torus geometry for sources; observers are one field period
+    full = expand_field_periods(inputs)
+    plasma_surf = PlasmaGeometry3D(full)
+    wall = WallGeometry3D(full, plasma_surf, wall_settings)
+    num_points_per_fp = inputs.mtheta * inputs.nzeta
+    num_modes = length(inputs.m_modes) * length(inputs.n_modes)
+
+    # Dense per-class accumulators: a non-contiguous class would make the vac_data view non-strided and drop the projections off BLAS
+    wv_acc = zeros!(pool, ComplexF64, num_modes, num_modes)
+    Iv_acc = zeros!(pool, ComplexF64, num_modes, num_modes)
+
+    _solve_vacuum_3d!(inputs, plasma_surf, wall; compute_Iv) do mode_cols, partner, blocks
+        ncols = length(mode_cols)
+        wv_block = @view wv_acc[1:ncols, 1:ncols]
+        Iv_block = @view Iv_acc[1:ncols, 1:ncols]
+        fill!(wv_block, 0)
+        compute_Iv && fill!(Iv_block, 0)
+
+        for (; Ẽ, ext, int) in blocks
+            if compute_Iv
+                # μ₀Iᵛ = χ^(vi) - χ^(vo) (Park 2007 eq. 21b), so grre - grri = (2π)²μ₀Iᵛ as in the 2D path; accumulated over the blocks
+                int .= ext .- int
+                mul!(Iv_block, Ẽ, int, 1, 1)
+            end
+            # Project the exterior kernel onto the observer basis exp(-i(mθ-nζ)), summed over the blocks
+            mul!(wv_block, Ẽ, ext, 1, 1)
+        end
+
+        wv_block .*= 4π^2 / num_points_per_fp
+        # Partner solved the conjugated system: conjugate wv and I_v back
+        partner && conj!(wv_block)
+        @views vac_data.wv[mode_cols, mode_cols] .= wv_block
+
+        if compute_Iv
+            partner && conj!(Iv_block)
+            Iv_block ./= num_points_per_fp
+            @views vac_data.I_v[mode_cols, mode_cols] .= Iv_block
+        end
     end
 
     # Remove any non-Hermitian residual from Hermitian matrices due to discretization
