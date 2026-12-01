@@ -50,7 +50,7 @@ function _energies!(gl, e; which=(:total, :plasma, :vacuum))
     vals = reduce(vcat, (real.(getfield(e, _ENERGY_STYLE[w][1])) for w in which))
     lims = _symlims(vals)
     xlabel = e.matched ? "eigenmode (lowest Re λ first)" : "eigenmode (most unstable first)"
-    ax = Axis(gl[1, 1]; xticks=WholeTicks(), xlabel, ylabel=e.matched ? "Re λ of W·v = λN·v" : "eigenvalue of W·v = λN·v", title,
+    ax = Axis(gl[1, 1]; xticks=WholeTicks(), xlabel, ylabel=e.matched ? "Re λ" : "eigenvalue of W·v = λN·v", title,
         yscale=Makie.pseudolog10, limits=(nothing, lims))
     e.matched || hspan!(ax, lims[1], 0; color=(:firebrick, 0.06))
     hlines!(ax, 0; color=:black, linewidth=1)
@@ -62,7 +62,7 @@ function _energies!(gl, e; which=(:total, :plasma, :vacuum))
     length(which) > 1 && axislegend(ax; position=:rb)
     if e.matched
         hidexdecorations!(ax; grid=false)
-        ai = Axis(gl[2, 1]; xlabel, ylabel=rich("Im λ (torque ∝ −Im λ)"), yscale=Makie.pseudolog10)
+        ai = Axis(gl[2, 1]; xlabel, ylabel="Im λ", yscale=Makie.pseudolog10)
         hlines!(ai, 0; color=:black, linewidth=1)
         scatter!(ai, 1:length(e.et), imag.(e.et); color=WONG[1], markersize=9)
         linkxaxes!(ax, ai)
@@ -85,9 +85,9 @@ function _mode_displacement!(gl, d, rat; modes=nothing)
     ytop = 1.05 * maximum(shown[rows, :]) / factor
     ax = Axis(gl[1, 1]; xlabel=PSIN, ylabel=rich("|ξ", superscript("ψ"), subscript("m"), "|", _unit(scale, "")), limits=((0, 1), (0, ytop)))
     title = if d.matched
-        rich("ξ", superscript("ψ"), subscript("m"), " of the lowest Re λ free-boundary eigenmode", d.dW === nothing ? "" : ", λ = " * _cnum(d.dW))
+        rich("Lowest Re λ eigenmode", d.dW === nothing ? "" : ", λ = " * _cnum(d.dW))
     else
-        rich("ξ", superscript("ψ"), subscript("m"), " of the least stable free-boundary eigenmode", d.dW === nothing ? "" : ", δW = " * _num(real(d.dW)))
+        rich("Least stable eigenmode", d.dW === nothing ? "" : ", δW = " * _num(real(d.dW)))
     end
     _titled_rationals!(gl[1, 1], ax, rat, title)
     colors = Makie.resample_cmap(:viridis, length(rows) + 1)

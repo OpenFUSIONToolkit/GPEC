@@ -23,7 +23,7 @@ function _coupling_row(d, key)
 end
 
 const _ROW_TITLES = Dict(
-    :field_pen => "Resonant and penetrated field at each rational surface",
+    :field_pen => "Resonant and penetrated field",
     :field => "Resonant field at each rational surface",
     :current => "Resonant current at each rational surface",
     :island_hw => "Island half-width at each rational surface",
@@ -44,13 +44,14 @@ function _field_pair!(ax, d, x)
     ax.ylabel = ylabel
     positive = filter(>(0), v)
     base = yscale === log10 ? minimum(positive) / 3 : 0.0
-    yscale === identity && ylims!(ax, 0, 1.12 * maximum(positive))
+    # Headroom above the tallest stem for the legend across the top.
+    ylims!(ax, base, yscale === log10 ? 30 * maximum(positive) : 1.35 * maximum(positive))
     for (j, (y, name)) in enumerate(((v[1:k], "res"), (v[(k+1):end], "pen")))
         xs = x .+ (j - 1.5) * 0.24
         rangebars!(ax, xs, fill(base, k), y; color=(WONG[j], 0.35), whiskerwidth=0, linewidth=2)
         scatter!(ax, xs, y; color=WONG[j], markersize=11, label=rich("|b̄", subscript(name), "|"))
     end
-    axislegend(ax; position=:lt)
+    axislegend(ax; position=:ct, orientation=:horizontal)
     return ax
 end
 
@@ -347,7 +348,7 @@ function PE._plot_islands(d, name; effective=nothing)
             text!(a, -178, c.psis; text=c.label, align=(:left, :center), fontsize=11)
         end
         # (R, Z): the same chains on the poloidal plane.
-        b = Axis(fig[1, 2]; aspect=DataAspect(), xlabel="R (m)", ylabel="Z (m)", title="On the poloidal plane")
+        b = Axis(fig[1, 2]; aspect=DataAspect(), xlabel="R (m)", ylabel="Z (m)", title="On the poloidal plane", xticks=LinearTicks(3))
         for s in d.surfaces[1:(end-1)]
             lines!(b, s...; color=(:black, 0.15), linewidth=0.8)
         end
