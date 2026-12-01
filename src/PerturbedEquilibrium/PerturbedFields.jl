@@ -60,7 +60,7 @@ end
 # ϕ = 0, the internal angle ϕ = −helicity·φ; n = 0 is an axisymmetric (real) field.
 abstract type _FieldSource end
 
-# Built on first use, then kept (the equilibrium's ψ(R, Z), ...)
+# Built on first use, then kept (operators of a resonant surface, the equilibrium's ψ(R, Z), ...)
 mutable struct _Lazy{T}
     build::Function
     value::Union{Nothing,T}
@@ -68,16 +68,17 @@ end
 _Lazy{T}(build) where {T} = _Lazy{T}(build, nothing)
 Base.getindex(l::_Lazy) = l.value === nothing ? (l.value = l.build()) : l.value
 
-# Exterior vacuum field of normal-flux spectra Φ [mpert × nn] on a surface
+# Vacuum field of normal-flux spectra Φ [mpert × nn] on a surface: the exterior solution, or both sides of the surface
 struct _SurfaceSource <: _FieldSource
     ops::_Lazy{Vector{Vacuum.VacuumFieldOperator}}
     flux::_Lazy{Matrix{ComplexF64}}
+    both_sides::Bool
 end
 
 function _harmonics(s::_SurfaceSource, R, Z, region, targets=nothing)
     ops, Φ = s.ops[], s.flux[]
     return map(enumerate(ops)) do (i, op)
-        f = Vacuum.vacuum_field(op, Φ[:, i], R, Z; targets)
+        f = Vacuum.vacuum_field(op, Φ[:, i], R, Z; both=s.both_sides, targets=s.both_sides ? nothing : targets)
         only(op.n_modes) => (f.B_R[:, 1], f.B_φ[:, 1], f.B_Z[:, 1])
     end
 end
@@ -141,13 +142,14 @@ end
 """
     MagneticField
 
-A field off the flux surfaces, from [`perturbed_field`](@ref) or [`equilibrium_field`](@ref); fields of one control
-surface add (`B₀ + δB.total`). Call it for the real field at machine angles, summed over n:
+A field off the flux surfaces, from [`perturbed_field`](@ref), [`resonant_fields`](@ref) or [`equilibrium_field`](@ref);
+fields of one control surface add (`B₀ + δB.total`). Call it for the real field at machine angles, summed over n:
 
     f(R, φ, Z) / f(targets::FieldTargets) -> (; B_R, B_φ, B_Z, region)
 
 `B_φ` along the machine angle φ; on a grid each component is `[nR × nφ × nZ]` and `region` `[nR × nZ]` (0 inside the
-control surface, 1 outside). [`harmonics`](@ref) gives the complex amplitude of each n. `label` names the field.
+control surface, 1 outside). [`harmonics`](@ref) gives the complex amplitude of each n. `label` names the field (a
+resonant row's `m`, `n`, `psi`, `current`).
 """
 struct MagneticField
     terms::Vector{Tuple{_FieldSource,Symbol}}    # (source, kept in :all, :vacuum or :plasma)
@@ -288,7 +290,7 @@ function perturbed_field(pe::PerturbedEquilibriumState; mtheta::Int=pe.response.
     isempty(pe.response_b_rootarea) && throw(ArgumentError("perturbed fields need the plasma response (a free-boundary solve)"))
     ops = perturbed_field_operators(pe.response; mtheta)
     field(terms, label) = MagneticField(terms, ops[1].plasma, _helicity(ffs), collect(ffs.nlow:ffs.nhigh), mtheta, label)
-    plasma = _SurfaceSource(_Lazy{Vector{Vacuum.VacuumFieldOperator}}(() -> ops), _Lazy{Matrix{ComplexF64}}(() -> control_surface_flux(pe)))
+    plasma = _SurfaceSource(_Lazy{Vector{Vacuum.VacuumFieldOperator}}(() -> ops), _Lazy{Matrix{ComplexF64}}(() -> control_surface_flux(pe)), false)
     total = Tuple{_FieldSource,Symbol}[(plasma, :vacuum)]
     coil = nothing
     if _has_coils(pe.forcing)
@@ -310,6 +312,40 @@ function equilibrium_field(ffs::ForceFreeStatesResult; mtheta::Int=ffs.control.m
     surface = Vacuum.PlasmaGeometry(Vacuum.VacuumInput(ffs.equil, ffs.psilim, mtheta, 1, ffs.mlow:ffs.mhigh, [1]))
     return MagneticField(Tuple{_FieldSource,Symbol}[(_EquilibriumSource(ffs.equil, ffs.psilim), :all)], surface, _helicity(ffs), [0], mtheta,
         (; part=:equilibrium))
+end
+
+"""
+    resonant_fields(pe; rows=eachindex(pe.resonant_current), mtheta=mtheta_vacuum) -> Vector{MagneticField}
+
+Field of the resonant current sheet of each singular-coupling row (Fortran `vsbrzphi`), labelled by `row`, `m`, `n`, `psi`
+and `current`: the sheet on ψ_s carries Φ = −L[:, m]·I/(2πn) (L the surface inductance at ψ_s, I the row's current), and
+the field is the exterior solution outside ψ_s and the interior one inside, so B·n̂ is continuous across it. Each row's
+vacuum solve runs on its first evaluation. A decomposition diagnostic: the rows do not add up to the `plasma` part.
+"""
+function resonant_fields(pe::PerturbedEquilibriumState; rows=eachindex(pe.resonant_current), mtheta::Int=pe.response.ffs.control.mtheta_vacuum)
+    resp, ffs = pe.response, pe.response.ffs
+    isempty(pe.resonant_current) && throw(ArgumentError("resonant fields need the singular coupling and a resonant surface"))
+    rows = collect(Int, rows)
+    isempty(rows) && throw(ArgumentError("rows is empty"))
+    all(in(eachindex(pe.resonant_current)), rows) || throw(ArgumentError("rows must lie in 1:$(length(pe.resonant_current))"))
+    mtheta > 0 || throw(ArgumentError("mtheta must be > 0"))
+    ms = ffs.mlow:ffs.mhigh
+    surface = haskey(resp.field_operators, mtheta) ? resp.field_operators[mtheta][1].plasma :
+              Vacuum.PlasmaGeometry(Vacuum.VacuumInput(ffs.equil, ffs.psilim, mtheta, 1, ms, [1]))
+    μ₀ = 4π * 1e-7
+    return map(rows) do row
+        ψ, m, n, I = resp.rational_psi[row], resp.rational_m_res[row], resp.rational_n[row], pe.resonant_current[row]
+        ops = _Lazy{Vector{Vacuum.VacuumFieldOperator}}(() -> [Vacuum.VacuumFieldOperator(Vacuum.VacuumInput(ffs.equil, ψ, mtheta, 1, ms, [n]); n, compute_Iv=true)])
+        flux = _Lazy{Matrix{ComplexF64}}() do
+            op = ops[][1]
+            # Derive surface inductance L directly from op (avoids a duplicate 2D vacuum solve per row)
+            I_v = hermitianpart!(((2π)^4 / length(op.plasma.x)) * (op.flux_basis' * (op.chi_int - op.chi_ext)))
+            L = inv(I_v) .* (μ₀ * (2π)^2)
+            reshape(L[:, m-ffs.mlow+1] .* (-I / (2π * n)), :, 1)
+        end
+        MagneticField(Tuple{_FieldSource,Symbol}[(_SurfaceSource(ops, flux, true), :all)], surface, _helicity(ffs), [n], mtheta,
+            (; row, m, n, psi=ψ, current=I))
+    end
 end
 
 # Kernels
@@ -353,14 +389,14 @@ _has_coils(::Union{Nothing,ForcingTerms.RMPSpectrum}) = false
 const _FIELD_PARTS = (:plasma, :coil, :total, :equilibrium)
 
 """
-    save_to_hdf5(target, δB::PerturbedField; grid, points=nothing, parts)
+    save_to_hdf5(target, δB::PerturbedField; grid, points=nothing, parts, resonant=nothing)
 
 Write the harmonics of `parts` (default `plasma`, and `coil`, `total` with coil forcing; `equilibrium` on request) on the `grid` (a [`field_grid`](@ref)) and at the
-`points` ([`field_points`](@ref)) to `PerturbedFields/`, with the plasma part's operators and flux to rebuild it
-([`read_perturbed_field`](@ref)).
+`points` ([`field_points`](@ref)) to `PerturbedFields/`, the plasma part's operators and flux to rebuild it
+([`read_perturbed_field`](@ref)), and the `resonant` fields under `PerturbedFields/Singular`.
 """
 function save_to_hdf5(parent::Union{HDF5.File,HDF5.Group}, δB::PerturbedField; grid::FieldTargets, points=nothing,
-    parts=δB.coil === nothing ? [:plasma] : [:plasma, :coil, :total])
+    parts=δB.coil === nothing ? [:plasma] : [:plasma, :coil, :total], resonant=nothing)
     parts = Symbol.(collect(parts))
     isempty(parts) && throw(ArgumentError("parts is empty"))
     for p in parts
@@ -402,9 +438,25 @@ function save_to_hdf5(parent::Union{HDF5.File,HDF5.Group}, δB::PerturbedField; 
     o["plasma_R"], o["plasma_Z"] = ops[1].plasma.x, ops[1].plasma.z
     o["flux_basis"], o["chi_ext"] = stack(op.flux_basis for op in ops), stack(op.chi_ext for op in ops)
 
+    if resonant !== nothing
+        s = create_group(g, "Singular")
+        for key in (:row, :m, :n, :psi, :current)
+            s[String(key)] = [getfield(f.label, key) for f in resonant]
+        end
+        s["flux"] = stack(_surface_source(f).flux[][:, 1] for f in resonant)
+        H = [harmonics(f, R, Z; cache) for f in resonant]
+        sp = np > 0 ? create_group(s, "Points") : nothing
+        for (name, k) in (("B_R", :B_R), ("B_Z", :B_Z), ("B_phi", :B_ϕ))
+            X = stack(getfield(h, k)[:, 1] for h in H)
+            s[name] = reshape(X[1:ng, :], nR, nZ, :)
+            np > 0 && (sp[name] = X[(ng+1):end, :])
+        end
+    end
+
     Utilities.HDF5Annotations.annotate!(parent, PERTURBED_FIELDS_H5_ANNOTATIONS)
     Utilities.amend_inputs!(parent, "PerturbedFields", "mtheta" => δB.plasma.mtheta, "parts" => String.(parts), "nR" => nR, "nZ" => nZ,
-        "R_range" => [first(grid.axes[1]), last(grid.axes[1])], "Z_range" => [first(grid.axes[2]), last(grid.axes[2])])
+        "R_range" => [first(grid.axes[1]), last(grid.axes[1])], "Z_range" => [first(grid.axes[2]), last(grid.axes[2])],
+        "singular_surfaces" => resonant !== nothing)
     np > 0 && Utilities.amend_inputs!(parent, "PerturbedFields", "points_file" => "PerturbedFields/Points")
     return g
 end
@@ -424,7 +476,7 @@ function read_perturbed_field(parent::Union{HDF5.File,HDF5.Group})
     n_modes, flux_basis, chi_ext = read(o["n"]), read(o["flux_basis"]), read(o["chi_ext"])
     ops = [Vacuum.VacuumFieldOperator([n], 1, plasma, flux_basis[:, :, i], chi_ext[:, :, i], zeros(ComplexF64, 0, 0)) for (i, n) in enumerate(n_modes)]
     flux = read(g["flux"])
-    source = _SurfaceSource(_Lazy{Vector{Vacuum.VacuumFieldOperator}}(() -> ops), _Lazy{Matrix{ComplexF64}}(() -> flux))
+    source = _SurfaceSource(_Lazy{Vector{Vacuum.VacuumFieldOperator}}(() -> ops), _Lazy{Matrix{ComplexF64}}(() -> flux), false)
     return MagneticField(Tuple{_FieldSource,Symbol}[(source, :all)], plasma, read(g["helicity"]), n_modes, read(g["mtheta"]), (; part=:plasma))
 end
 
@@ -449,7 +501,17 @@ const PERTURBED_FIELDS_H5_ANNOTATIONS = vcat(
         "PerturbedFields/Operator/plasma_Z" => (; long_name="Z of the vacuum solve's plasma-boundary nodes", units="m", dims=("theta",)),
         "PerturbedFields/Operator/flux_basis" => (; long_name="b̃ = R|∂_θx|B·n̂ at the plasma nodes per unit flux harmonic Φ_m", units="1", dims=("theta", "m", "n")),
         "PerturbedFields/Operator/chi_ext" => (; long_name="surface potential χ at the plasma nodes per unit flux harmonic Φ_m", units="1/m", dims=("theta", "m", "n")),
+        "PerturbedFields/Singular/row" => (; long_name="singular-coupling row of each resonant field", units="1", dims=("row",)),
+        "PerturbedFields/Singular/m" => (; long_name="resonant poloidal mode number of each row", units="1", dims=("row",)),
+        "PerturbedFields/Singular/n" => (; long_name="toroidal mode number of each row", units="1", dims=("row",)),
+        "PerturbedFields/Singular/psi" => (; long_name="normalized flux ψ_s of each row's surface", units="1", dims=("row",)),
+        "PerturbedFields/Singular/current" => (; long_name="resonant surface current of each row", units="A", dims=("row",)),
+        "PerturbedFields/Singular/flux" => (; long_name="normal-flux harmonics Φ_m of each row's sheet on ψ_s", units="Wb", dims=("m", "row")),
     ],
+    ["PerturbedFields/Singular/$c" => (; long_name="field $c of each row's resonant current sheet (outside and inside ψ_s), $_FRAME, n of the row",
+        units="T", dims=("R", "Z", "row"), _GRID.attach) for c in ("B_R", "B_Z", "B_phi")],
+    ["PerturbedFields/Singular/Points/$c" => (; long_name="field $c of each row's resonant current sheet at each point", units="T", dims=("point", "row"))
+     for c in ("B_R", "B_Z", "B_phi")],
     ["PerturbedFields/$p/$c" => (; long_name="$p field $c, $_FRAME; B_phi along ϕ", units="T", _GRID...) for p in _PERTURBED_PARTS
      for c in ("B_R", "B_Z", "B_phi")],
     ["PerturbedFields/Points/$p/$c" => (; long_name="$p field $c at each point", units="T", dims=("point", "n")) for p in _PERTURBED_PARTS

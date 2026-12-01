@@ -250,6 +250,7 @@ nZ = 128
 # Z_range = [-1.4, 1.4]
 # points_file = "probes.txt"                # optional `R Z` rows (m), relative to the deck directory
 # mtheta = 1024                             # poloidal points of the field's vacuum solve (default mtheta_vacuum)
+# singular_surfaces = true                  # also the resonant fields, under PerturbedFields/Singular (needs compute_singular_coupling)
 ```
 
 `PerturbedFields/` holds the axes `R`, `Z`, `region`, `n` and `helicity`, each part's `B_R`, `B_Z`, `B_phi`
@@ -263,11 +264,42 @@ f = GeneralizedPerturbedEquilibrium.PerturbedEquilibrium.read_perturbed_field("g
 f([2.3, 2.4], [0.0, 0.5], [0.0, 0.1])          # (; B_R, B_φ, B_Z, region)
 ```
 
+### Fields of the resonant surface currents
+
+[`resonant_fields`](@ref GeneralizedPerturbedEquilibrium.PerturbedEquilibrium.resonant_fields) gives the field of the
+resonant current sheet of each singular-coupling row (Fortran `vsbrzphi`), one `MagneticField` per row labelled by its
+`row`, `m`, `n`, `psi` and `current`; each row's vacuum solve at ψ_s runs on its first evaluation:
+
+```julia
+pe = perturbed_equilibrium(resp, rmp)        # with the singular coupling (compute_singular_coupling = true)
+for f in resonant_fields(pe)
+    H = harmonics(f, R_probe, Z_probe)
+end
+```
+
+These are a decomposition diagnostic, the field each shielding current makes in free space (its flux on ψ_s is minus
+the resonant flux), not a field measurable inside the plasma; the rows do not add up to the `plasma` part. In a deck,
+`singular_surfaces = true` saves them on the section's grid and points under `PerturbedFields/Singular` (`main`
+returns them as `resonant_fields`).
+
+The sheet on ψ_s carries the resonant current `I` of its row in the harmonic `m = nq` alone; its normal flux is
+`Φ = −L[:, m]·I/(2πn)`, with `L` the surface inductance at ψ_s (as in Fortran). The field is the exterior
+solution outside ψ_s and the interior solution inside, so it is given everywhere; `B·n̂` is continuous across the sheet
+and the jump of the potential carries the resonant harmonic only.
+
+Outside ψ_s, beyond six grid spacings, this agrees with Fortran's `vsbrzphi` to ≤ 5e-4 of the field for the same current.
+The currents themselves agree with Fortran's to ~1% once the radial grid resolves the surface (Solov'ev: `mpsi = 128`;
+at `mpsi = 16` both codes' q = 2 current is unconverged). Inside, Fortran
+uses `2S[b]`, the single layer of the exterior solution, which is exact only in the cylindrical limit: on the
+Solov'ev example it differs from the interior field by ~0.5% of the peak field, and it breaks `B·n̂` continuity
+across the sheet by 8–15% of `b_n`.
+
 ```@docs
 GeneralizedPerturbedEquilibrium.PerturbedEquilibrium.perturbed_field
 GeneralizedPerturbedEquilibrium.PerturbedEquilibrium.PerturbedField
 GeneralizedPerturbedEquilibrium.PerturbedEquilibrium.MagneticField
 GeneralizedPerturbedEquilibrium.PerturbedEquilibrium.harmonics
+GeneralizedPerturbedEquilibrium.PerturbedEquilibrium.resonant_fields
 GeneralizedPerturbedEquilibrium.PerturbedEquilibrium.equilibrium_field
 GeneralizedPerturbedEquilibrium.PerturbedEquilibrium.FieldTargets
 GeneralizedPerturbedEquilibrium.PerturbedEquilibrium.field_points
