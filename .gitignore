@@ -47,3 +47,6 @@ LocalPreferences.toml
 
 # Python bytecode from the CI convention scripts
 __pycache__/
+
+# Per-mode-number run directories of the growth-rate example
+examples/DIIID-like_growth_rate_example/runs/
