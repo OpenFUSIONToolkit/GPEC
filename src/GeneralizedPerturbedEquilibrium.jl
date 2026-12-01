@@ -78,7 +78,8 @@ using .Tearing: TearingProblem, TearingConfig, TearingResult, CriticalResonantFi
 using .LocalStability: LocalStabilityProblem, Ballooning, LocalStabilityResult
 using .Equilibrium: PlasmaEquilibrium, KineticProfileData, IonSpecies, attach_kinetic_profiles!
 using .ForcingTerms: RMPField
-using .PerturbedEquilibrium: plasma_response, perturbed_equilibrium, PlasmaResponse, perturbed_field, equilibrium_field, harmonics
+using .PerturbedEquilibrium: plasma_response, perturbed_equilibrium, PlasmaResponse, perturbed_field, resonant_fields,
+    equilibrium_field, harmonics
 import DelimitedFiles: readdlm, writedlm
 using .KineticForces: kinetic_torque, KineticForcesControl, KineticForcesResult
 using .ErrorFields: error_fields, ErrorFieldsResult
@@ -147,7 +148,7 @@ equilibrium and writes nothing. The raw forcing file contents are captured in
 `Input/RawInputs/ForcingTerms/`, and `preloaded_coil_sets` lets the rerun path inject the coil
 geometry stored in `Input/RawInputs/Coils/`.
 
-Returns `(; equil, local_stability, ffs, match, resp, pe, perturbed_field, kinetic, error_fields, tearing)`, each
+Returns `(; equil, local_stability, ffs, match, resp, pe, perturbed_field, resonant_fields, kinetic, error_fields, tearing)`, each
 `nothing` when its section is absent. `equil` is the equilibrium the stages used (the solve's, on
 the two-pass grid), `ffs` the result the later stages read (the matched one when the deck has
 `[Match]`), and `match` its `MatchResult`.
@@ -166,7 +167,7 @@ function main_from_inputs(
     deck = parse_deck(inputs, path)
     (; output_file, verbose) = deck.run
     local_stability = ffs = match = resp = pe = kinetic = error_fields = tearing = nothing
-    field = nothing
+    field = resonant = nothing
 
     equil = _timed_stage(runtimes, "equilibrium", "Equilibrium") do
         Equilibrium.PlasmaEquilibrium(eq_config, additional_input)
@@ -211,11 +212,12 @@ function main_from_inputs(
 
     if deck.perturbed_fields !== nothing
         pf = deck.perturbed_fields
-        field = _timed_stage(runtimes, "perturbed_fields", "Perturbed Fields") do
+        field, resonant = _timed_stage(runtimes, "perturbed_fields", "Perturbed Fields") do
             δB = perturbed_field(pe; pf.operators...)
+            rows = pf.singular_surfaces ? resonant_fields(pe; pf.operators...) : nothing
             points = pf.points === nothing ? nothing : PerturbedEquilibrium.field_points(pf.points...)
-            save_to_hdf5(output_file, δB; grid=PerturbedEquilibrium.field_grid(δB; pf.grid...), points, pf.parts)
-            δB
+            save_to_hdf5(output_file, δB; grid=PerturbedEquilibrium.field_grid(δB; pf.grid...), points, pf.parts, resonant=rows)
+            δB, rows
         end
     end
 
@@ -249,7 +251,7 @@ function main_from_inputs(
     ffs === nothing || _write_runtimes!(output_file, runtimes)
     @info "\n$_BANNER\n  GPEC completed successfully in $(@sprintf("%.3f", total_dt)) s\n$_BANNER"
 
-    return (; equil, local_stability, ffs, match, resp, pe, perturbed_field=field, kinetic, error_fields, tearing)
+    return (; equil, local_stability, ffs, match, resp, pe, perturbed_field=field, resonant_fields=resonant, kinetic, error_fields, tearing)
 end
 
 """
@@ -322,7 +324,8 @@ function write_imas(dd, result)
 end
 
 export main, write_imas
-export solve, plasma_response, perturbed_equilibrium, perturbed_field, equilibrium_field, harmonics, kinetic_torque, error_fields
+export solve, plasma_response, perturbed_equilibrium, perturbed_field, resonant_fields, equilibrium_field, harmonics, kinetic_torque,
+    error_fields
 export KineticProfileData, IonSpecies, attach_kinetic_profiles!
 export PlasmaEquilibrium, ForceBalanceProblem, Forward, Riccati, Galerkin, TestKineticMatrices, KineticMatrices, kinetic_matrices, ForceFreeStatesResult, RMPField, PlasmaResponse
 export MatchProblem, TearingProblem, TearingConfig, TearingResult, GGJModel, CCCModel, SLAYERModel

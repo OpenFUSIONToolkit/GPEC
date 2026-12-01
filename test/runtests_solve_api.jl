@@ -840,5 +840,25 @@ include("display_check.jl")
                 @test harmonics(reference.perturbed_field.plasma, grid).B_R ≈ H.B_R rtol = 1e-12
             end
         end
+
+        @testset "resonant fields" begin
+            # [PerturbedFields] singular_surfaces is resonant_fields on the deck's perturbed equilibrium, saved on its grid.
+            mktempdir() do dir
+                _stage_deck(dir;
+                    extra_sections=Dict{String,Any}(
+                        "ForcingTerms" => Dict{String,Any}("forcing_data_file" => "forcing.dat", "forcing_data_format" => "ascii"),
+                        "PerturbedEquilibrium" => Dict{String,Any}("compute_singular_coupling" => true),
+                        "PerturbedFields" => Dict{String,Any}("nR" => 8, "nZ" => 10, "singular_surfaces" => true)))
+                cp(joinpath(@__DIR__, "..", "examples", "TJ_ideal_example", "forcing.dat"), joinpath(dir, "forcing.dat"))
+                reference = GPEC.main([dir])
+                rf = resonant_fields(reference.pe)
+                grid = GPEC.PerturbedEquilibrium.field_grid(perturbed_field(reference.pe); nR=8, nZ=10)
+                @test !isempty(rf) && [f.label.m for f in rf] == [f.label.m for f in reference.resonant_fields]
+                B = h5read(joinpath(dir, "gpec.h5"), "PerturbedFields/Singular/B_R")
+                for (j, f) in enumerate(rf)
+                    @test vec(B[:, :, j]) ≈ harmonics(f, grid).B_R[:, 1] rtol = 1e-12
+                end
+            end
+        end
     end
 end
