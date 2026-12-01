@@ -250,7 +250,7 @@ function add_near_correction!(ws::KernelWorkspace{T}, quad::SourceQuadrature, r_
 
     # Polar quadrature, scattered onto the upsampled patch by each node's Lagrange stencil
     fill!(M_grid, 0)
-    M_double, M_single = view(M_grid,:,:,1), view(M_grid,:,:,2)
+    M_double, M_single = view(M_grid, :, :, 1), view(M_grid, :, :, 2)
     foreach_polar_node(patch, U, V, radial, patch_rad, quad.ANG_DIM, Val(N)) do q, cu, cv, wu, wv, w
         # Area-weighted normal from the interpolated tangents (single layer omits |∂r/∂θ × ∂r/∂ζ| because the RHS carries it)
         near_single, near_double = laplace_kernel(r_obs, q.r, source.normal_orient * cross(q.rθ, q.rζ))
