@@ -135,9 +135,10 @@ Many authors extend this code quickly, most with AI assistants. A feature that w
 
 ### Documentation
 No capability may be hidden or insider knowledge.
-- **New features are documented on the website**, not only in docstrings: the module page in `docs/src/` gets what the feature computes and its limits, the deck section and keys with a snippet from a shipped example, the scripting call, and its `gpec.h5` outputs, following [`docs/DOC_STANDARD.md`](docs/DOC_STANDARD.md). A new stage also gets a row in the `docs/src/api.md` stage table and a mention in `docs/src/workflow.md`. An `@autodocs` block alone does not count.
-- **Every other change confirms whether documentation needs updating.** Grep `docs/`, the examples and the docstrings for the names, keys, defaults and behavior you changed, and fix what is now wrong. Renamed or removed names must leave no stale mention.
-- The `**Documentation:**` line of the PR release note records the result: the pages updated, or `none needed` with what was checked. CI requires it, and a `FEATURE` PR cannot say `none`.
+- **Major features are documented on the website**, not only in docstrings. A new module or stage, a new `gpec.h5` output group, or a new deck section gets prose on its `docs/src` page: what it computes and its limits, the deck keys with a snippet from a shipped example, the scripting call, and its outputs, following [`docs/DOC_STANDARD.md`](docs/DOC_STANDARD.md). A new stage also gets a row in the `docs/src/api.md` stage table. An `@autodocs` block alone does not count.
+- **Smaller features scale down.** A new key, option or dataset usually needs a sentence or a table row on the existing page, sometimes only a clear docstring. Use judgment; the test is whether a user could find out the capability exists without reading the source.
+- **Every change confirms whether documentation needs updating.** Grep `docs/`, the examples and the docstrings for the names, keys, defaults and behavior you changed, and fix what is now wrong. Renamed or removed names must leave no stale mention.
+- The `**Documentation:**` line of the PR release note records the result: what was updated, or `none needed` with what was checked. CI requires the line; reviewers judge whether the answer is enough.
 
 ### Minimal-change discipline
 - **These rules govern fixes, not new capabilities.** They never justify building a new feature on a path made for something else; see Architecture conventions.

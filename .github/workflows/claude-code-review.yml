@@ -37,7 +37,7 @@ jobs:
 
             Please review this pull request and provide feedback on:
             - Structure, first: does the code live in the right module, follow the solve(Problem, Algorithm) pattern of docs/src/api.md, avoid giving existing fields or code paths a second meaning, and avoid closing off the next extensions? Follow .claude/agents/architecture-reviewer.md.
-            - Documentation: a new feature must be documented on its docs/src page (docs/DOC_STANDARD.md), not only in docstrings; any other change must leave no stale documentation.
+            - Documentation: a major feature (new module, stage, output group or deck section) must be documented on its docs/src page (docs/DOC_STANDARD.md); smaller features need enough that a user can find them, judged by size; any change must leave no stale documentation.
             - Code quality and best practices
             - Potential bugs or issues
             - Performance considerations

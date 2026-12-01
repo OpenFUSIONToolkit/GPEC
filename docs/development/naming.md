@@ -98,7 +98,7 @@ Every PR body carries one:
 - **Audience:** users | developers
 - **Numerical impact:** none | <what moved> _(harness @ <sha>)_
 - **Migration:** none | <what a user must change>
-- **Documentation:** <docs/src pages updated> | none needed (<what you checked>)
+- **Documentation:** <what you updated> | none needed (<what you checked>)
 
 <1-3 sentences in user-facing language.>
 ```
@@ -109,7 +109,7 @@ These four fields are the things a reader of the diff cannot work out for themse
 
 **Migration** must say something real when the title carries `!`.
 
-**Documentation** names the `docs/src` pages the PR updated, or says `none needed` and what was checked. A `FEATURE` PR cannot say `none`: a capability that is not on the website is not finished (see `CLAUDE.md`, Documentation).
+**Documentation** says what the PR updated in `docs/src` or the docstrings, or `none needed` and what was checked. CI requires the line; reviewers judge whether the answer fits the size of the change (see `CLAUDE.md`, Documentation).
 
 ## Issue titles
 

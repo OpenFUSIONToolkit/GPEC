@@ -11,7 +11,7 @@ Conventions: docs/development/naming.md
 - **Audience:** users | developers
 - **Numerical impact:** none | <what moved> _(harness @ <sha>)_
 - **Migration:** none | <what a user must change>
-- **Documentation:** <docs/src pages updated> | none needed (<what you checked>)
+- **Documentation:** <what you updated> | none needed (<what you checked>)
 
 <One to three sentences a user of GPEC would understand: what you can now do, or what was wrong.>
 

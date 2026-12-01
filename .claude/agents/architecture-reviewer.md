@@ -27,8 +27,8 @@ You judge the design the author chose, not only whether the code implements it c
 4. **Lock-in.** What does the design close off: other integrators, the known next extensions (complex or non-self-adjoint versions, kinetic combinations), other callers?
 5. **Scope.** Does the PR carry separable machinery that should be its own PR?
 6. **Documentation.**
-   - For a new capability: is it documented on its `docs/src` page per `DOC_STANDARD.md` (what it computes and its limits, deck snippet, scripting call, outputs)?
-   - For a new stage: does it have a row in the `api.md` stage table?
+   - For a major capability (new module or stage, new output group, new deck section): is it documented on its `docs/src` page per `DOC_STANDARD.md` (what it computes and its limits, deck snippet, scripting call, outputs), and does a new stage have a row in the `api.md` stage table?
+   - For a smaller feature: could a user find out it exists without reading the source? A sentence or table row on the existing page, or a clear docstring, may be enough. Scale how hard you push to the size of the gap.
    - For any other change: do the docs, examples and docstrings still match the code? Grep for the changed names, keys and defaults.
    - Does the release note's `**Documentation:**` line say what was done?
 

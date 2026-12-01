@@ -251,10 +251,6 @@ def check_body(body: str, title: str | None, touches_src: bool) -> list[str]:
             migration = values.get("Migration", "")
             if migration.lower().startswith("none"):
                 errors.append("title carries `!`, so **Migration:** cannot be `none` — say what a user must change")
-        if match and match.group("tag") == "FEATURE":
-            documentation = values.get("Documentation", "")
-            if documentation.lower().startswith("none"):
-                errors.append("a FEATURE must be documented in docs/src, so **Documentation:** cannot be `none` — name the pages")
 
     return errors
 
