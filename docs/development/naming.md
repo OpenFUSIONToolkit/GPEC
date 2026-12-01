@@ -98,15 +98,18 @@ Every PR body carries one:
 - **Audience:** users | developers
 - **Numerical impact:** none | <what moved> _(harness @ <sha>)_
 - **Migration:** none | <what a user must change>
+- **Documentation:** <docs/src pages updated> | none needed (<what you checked>)
 
 <1-3 sentences in user-facing language.>
 ```
 
-These three fields are the things a reader of the diff cannot work out for themselves, which is why they are asked for rather than inferred.
+These four fields are the things a reader of the diff cannot work out for themselves, which is why they are asked for rather than inferred.
 
 **Numerical impact** comes from the regression harness, which every PR must run anyway (see [`regression-harness.md`](regression-harness.md)). Record the commit it ran at. Review changes code, and a report from five commits ago may no longer be true — so CI re-checks on every push and fails if anything under `src/` changed after the stamped commit. Commits touching only docs, tests, or examples never trip it. A PR stacked on another PR's branch is checked more narrowly — only its own `src/` changes must match those at the stamp — and strictly again once it targets `develop` (see [`git-workflow.md`](git-workflow.md#stacked-pull-requests)).
 
 **Migration** must say something real when the title carries `!`.
+
+**Documentation** names the `docs/src` pages the PR updated, or says `none needed` and what was checked. A `FEATURE` PR cannot say `none`: a capability that is not on the website is not finished (see `CLAUDE.md`, Documentation).
 
 ## Issue titles
 
