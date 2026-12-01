@@ -47,7 +47,9 @@ It holds only while the plasma still rotates, so the current is capped at ``I_\m
 
 ## Running it
 
-The stage needs a `[PerturbedEquilibrium]` run with `[ForcingTerms]` coil sets and the singular coupling computed; `examples/DIIID-like_error_field_example` is the complete case, with the DIII-D C-coil as the n = 1 source and the eighteen F coils as single-filament hoops whose error-field content is entirely their sensitivity to misalignment.
+The stage needs a `[PerturbedEquilibrium]` run with `[ForcingTerms]` coil sets and the singular coupling computed.
+Every other source of `[ForcingTerms]` (magnetic material, a ThinCurr or forcing-file source) is a fixed source: it enters the error field with its as-designed overlap, in every Monte Carlo sample, and takes no tolerance.
+`examples/DIIID-like_error_field_example` is the complete case, with the DIII-D C-coil as the n = 1 source and the eighteen F coils as single-filament hoops whose error-field content is entirely their sensitivity to misalignment.
 From its deck:
 
 ```toml
@@ -129,11 +131,10 @@ radial_shape = "ring"
 
 A coherent group's tilt is a rigid rotation of its members about the pivot, so a member at height ``z`` also shifts by ``(z - z_\mathrm{pivot})\,\theta``; coil sets without a tolerance block contribute their as-designed overlap only; a coil's `current_factor` scales its overlap and sensitivities together, the knob for a risk against the current in an uncorrectable coil.
 
-From a script the stage is one call on the plasma response and the coil sets, and every product is re-evaluated post hoc from the file for any surface window, mode, fit, tolerance scale or coil subset:
+From a script the stage is one call on the perturbed equilibrium, whose coil sets are displaced and whose other sources are fixed, and every product is re-evaluated post hoc from the file for any surface window, mode, fit, tolerance scale or coil subset:
 
 ```julia
-ef = error_fields(resp, pe.coil_sets, ForcingTerms.CoilConfig(ft_ctrl);   # ft_ctrl: the [ForcingTerms] control
-                  tolerances=EF.read_tolerance_toml("tolerances.toml"),
+ef = error_fields(pe; tolerances=EF.read_tolerance_toml("tolerances.toml"),
                   scenario=EF.ScenarioParameters(ffs.equil; n_e=5.0))
 save_to_hdf5("gpec.h5", ef)
 

@@ -498,8 +498,8 @@ function parse_deck(inputs::AbstractDict, path::AbstractString)
     forcing = forcing_terms_control(inputs, path)
     if haskey(inputs, "ErrorFields")
         perturbed_equilibrium === nothing && error("[ErrorFields] needs a [PerturbedEquilibrium] section")
-        !isempty(forcing.coil_sets_raw) && isempty(forcing.forcing_data_file) && isempty(forcing.magnetic_materials_raw) && isempty(forcing.thincurr_raw) ||
-            error("[ErrorFields] linearizes coil geometry, so [ForcingTerms] must hold coil sets and no forcing_data_file, magnetic material or ThinCurr source")
+        isempty(forcing.coil_sets_raw) &&
+            error("[ErrorFields] linearizes coil geometry, so [ForcingTerms] must hold coil sets; its other sources enter the error field as designed")
     end
     tearing_model = haskey(inputs, "Tearing") ? get(inputs["Tearing"], "inner_model", nothing) : nothing
     match_model = match === nothing ? nothing : _inner_model_token(match.model)

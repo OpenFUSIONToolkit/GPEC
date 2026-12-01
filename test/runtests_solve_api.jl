@@ -674,6 +674,29 @@ include("display_check.jl")
             end
         end
 
+        @testset "error fields with a fixed source" begin
+            mktempdir() do dir
+                modes = GPEC.ForcingTerms.ForcingMode[]
+                GPEC.ForcingTerms.load_forcing_data!(modes, joinpath(@__DIR__, "..", "examples", "TJ_ideal_example", "forcing.dat"), "ascii", false)
+                h5open(f -> GPEC.ForcingTerms.save_forcing_to_h5(modes, f), joinpath(dir, "forcing.h5"), "w")
+                hoop = Dict{String,Any}("name" => "hoop", "source" => "pf_hoop", "radius" => 12.0, "height" => 1.2, "currents" => [2.0e3], "tiltx" => [3.0])
+                forcing = Dict{String,Any}("mtheta_coil" => 120, "nzeta_coil" => 32, "coil_set" => [hoop],
+                    "forcing_data_file" => "forcing.h5", "forcing_data_format" => "hdf5")
+                _stage_deck(dir;
+                    extra_sections=Dict{String,Any}("ForcingTerms" => forcing,
+                        "PerturbedEquilibrium" => Dict{String,Any}("compute_singular_coupling" => true), "ErrorFields" => Dict{String,Any}()))
+                reference = GPEC.main([dir])
+                resp = plasma_response(reference.ffs; compute_singular_coupling=true, verbose=false)
+                pe = perturbed_equilibrium(resp, ForcingField(GPEC.forcing_terms_control(Dict{String,Any}("ForcingTerms" => forcing), dir)); verbose=false)
+                api = error_fields(pe)
+
+                @test reference.error_fields.sensitivities.coil_names == api.sensitivities.coil_names == ["hoop", "forcing.h5"]
+                @test api.sensitivities.movable == [true, false]
+                @test api.sensitivities.field_as_designed ≈ reference.error_fields.sensitivities.field_as_designed rtol = 1e-10
+                @test api.sensitivities.tilt_sensitivity_per_deg ≈ reference.error_fields.sensitivities.tilt_sensitivity_per_deg rtol = 1e-10
+            end
+        end
+
         @testset "ThinCurr forcing" begin
             mktempdir() do dir
                 # A tilted current strip outboard of the plasma, in the ThinCurr plot-file layout.

@@ -227,7 +227,7 @@ function main_from_inputs(
         ef = deck.error_fields
         error_fields = _timed_stage(runtimes, "error_fields", "ErrorFields") do
             scenario = ef.scenario === nothing ? nothing : ErrorFields.ScenarioParameters(equil; ef.scenario...)
-            ErrorFields.error_fields(resp, pe.coil_sets, ForcingTerms.CoilConfig(deck.forcing); ef.ctrl, ef.tolerances, ef.monte_carlo,
+            ErrorFields.error_fields(pe; ef.ctrl, ef.tolerances, ef.monte_carlo,
                 scenario, ef.risk, ef.ntv, kinetic=something(deck.kinetic_forces, KineticForcesControl()), pe.regularization_width, verbose)
         end
         save_to_hdf5(output_file, error_fields)

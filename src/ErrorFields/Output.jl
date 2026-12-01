@@ -22,6 +22,7 @@ const EF_H5_ANNOTATIONS = [
     "peak_current" => (; long_name="largest conductor current magnitude of each coil set at which the spectra were evaluated", units="A"),
     "winding_multiplier" => (; long_name="turns per conductor element of each coil set"),
     "major_radius_m" => (; long_name="arc-length-weighted major radius of each coil set, the lever arm converting a tilt angle to rim displacement", units="m"),
+    "movable" => (; long_name="1 for a coil set that can be displaced, 0 for a fixed source entering as designed"),
     "DominantMode/delta_as_designed" => (; long_name="overlap δ = Vᴴ₁·b̃ / B_T0 of each coil set with the full-window dominant mode"),
     "DominantMode/shift_sensitivity_per_m" => (; long_name="∂δ/∂(Δx, Δy, Δz) on the full-window dominant mode", units="1/m", dims=("axis", "coil_set")),
     "DominantMode/tilt_sensitivity_per_deg" => (; long_name="∂δ/∂(θx, θy, θz) on the full-window dominant mode", units="1/deg", dims=("axis", "coil_set")),
@@ -49,6 +50,7 @@ function save_to_hdf5(h5file::Union{HDF5.File,HDF5.Group}, sens::CoilSensitiviti
     g["peak_current"] = sens.peak_current
     g["winding_multiplier"] = sens.winding_multiplier
     g["major_radius_m"] = sens.major_radius_m
+    g["movable"] = Int8.(sens.movable)
 
     table = sensitivity_table(sens, dom; mode=1)
     d = create_group(g, "DominantMode")
@@ -81,7 +83,7 @@ function CoilSensitivities(h5path::AbstractString)
         return CoilSensitivities(
             read(g["coil_name"]), mn[:, 1], mn[:, 2], Float64(read(f["Equilibrium/B_T_axis"])),
             read(g["field_as_designed"]), read(g["shift_sensitivity_per_m"]), read(g["tilt_sensitivity_per_deg"]),
-            read(g["peak_current"]), read(g["winding_multiplier"]), read(g["major_radius_m"])
+            read(g["peak_current"]), read(g["winding_multiplier"]), read(g["major_radius_m"]), Bool.(read(g["movable"]))
         )
     end
 end

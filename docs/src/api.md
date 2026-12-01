@@ -12,8 +12,7 @@ ls   = solve(LocalStabilityProblem(eq; alpha_boundary_scan=true), Ballooning()) 
 resp = plasma_response(ffs; compute_singular_coupling=true)                               # [PerturbedEquilibrium]
 pe   = perturbed_equilibrium(resp, ForcingField("coils.dat"))                             #   with the [ForcingTerms] drive
 kf   = kinetic_torque(pe, KineticForcesControl())                                         # [KineticForces]
-ef   = error_fields(resp, pe.coil_sets, ForcingTerms.CoilConfig(ft_ctrl);                  # [ErrorFields]; ft_ctrl: the [ForcingTerms] control
-                    tolerances=ErrorFields.read_tolerance_toml("tolerances.toml"))
+ef   = error_fields(pe; tolerances=ErrorFields.read_tolerance_toml("tolerances.toml"))   # [ErrorFields]
 tear = solve(TearingProblem(ffs), SLAYERModel(); config=TearingConfig())                  # [Tearing]
 
 save_to_hdf5("gpec.h5", ffs; local_stability=ls)
@@ -32,7 +31,7 @@ foreach(r -> save_to_hdf5("gpec.h5", r), (pe, kf, ef, tear))
 | Drive | `[ForcingTerms]` | `ForcingField(ft_ctrl)` (a `ForcingTermsControl`), `ForcingField(file)`, `ForcingField(modes)` | `ForcingField` |
 | PerturbedEquilibrium | `[PerturbedEquilibrium]` | `plasma_response(ffs; ...)`, then `perturbed_equilibrium(resp, field; ...)` | `PlasmaResponse`, `PerturbedEquilibriumState` |
 | KineticForces | `[KineticForces]` | `kinetic_torque(pe, KineticForcesControl(; ...))` | `KineticForcesResult` |
-| ErrorFields | `[ErrorFields]` | `error_fields(resp, pe.coil_sets, CoilConfig(...); ...)` | `ErrorFieldsResult` |
+| ErrorFields | `[ErrorFields]` | `error_fields(pe; ...)` | `ErrorFieldsResult` |
 | Tearing | `[Tearing]` + `[SLAYER]` or `[GGJ]` | `solve(TearingProblem(ffs; ...), SLAYERModel() \| GGJModel(); config=TearingConfig(...))` | `TearingResult` |
 
 The [Workflow](workflow.md) page describes what each stage computes; the module pages document the keywords, which are the deck keys of the matching section.
