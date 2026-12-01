@@ -441,29 +441,35 @@ using GeneralizedPerturbedEquilibrium.Vacuum: ConformalWall, EllipticalWall, Dee
                 M, ms = 128, collect(-6:6)
                 p(θ) = (1.7 + 0.6cos(θ + 0.41sin(θ)), 1.08sin(θ))
                 dp(θ) = (-0.6sin(θ + 0.41sin(θ)) * (1 + 0.41cos(θ)), 1.08cos(θ))
-                wallpt(θ, g) = (d=dp(θ); J=hypot(d...); (p(θ)[1] + g * d[2] / J, p(θ)[2] - g * d[1] / J))
+                function wallpt(θ, g)
+                    d = dp(θ)
+                    J = hypot(d...)
+                    return (p(θ)[1] + g * d[2] / J, p(θ)[2] - g * d[1] / J)
+                end
                 θ = 2π .* (0:(M-1)) ./ M
                 g = 0.3 * sum(t -> hypot(dp(t)...), θ) * 2π / M / M
                 inputs = VacuumInput(; x=first.(p.(θ)), z=last.(p.(θ)), ν=zeros(M), mtheta_in=M, m_modes=ms, n_modes=[1], mtheta=M)
                 # No non-Hermitian warning: the solve itself is accurate, not just symmetrized
-                wv_of(u; ea=false) = mktemp() do path, io
-                    println(io, M, "\n1.7\ni R Z")
-                    foreach(((k, t),) -> println(io, k, " ", join(wallpt(t, g), " ")), enumerate(u))
-                    close(io)
-                    @test_logs min_level = Base.CoreLogging.Warn compute_vacuum_response(inputs, FileWall(; file=path, equal_arc_wall=ea)).wv
-                end
+                wv_of(u; ea=false) =
+                    mktemp() do path, io
+                        println(io, M, "\n1.7\ni R Z")
+                        foreach(((k, t),) -> println(io, k, " ", join(wallpt(t, g), " ")), enumerate(u))
+                        close(io)
+                        @test_logs min_level = Base.CoreLogging.Warn compute_vacuum_response(inputs, FileWall(; file=path, equal_arc_wall=ea)).wv
+                    end
                 wvs = [wv_of(θ), wv_of(θ .+ π / M), wv_of(θ .+ 0.3 .* sin.(θ)), wv_of(θ; ea=true)]
                 for w in wvs[2:end]
                     @test norm(w - wvs[1]) < 3e-5 * norm(wvs[1])
                 end
 
                 # The wall is checked against the plasma when built: a crossing throws, a gap under a tenth of a cell warns
-                wall_of(gap) = mktemp() do path, io
-                    println(io, M, "\n1.7\ni R Z")
-                    foreach(((k, t),) -> println(io, k, " ", join(wallpt(t, gap), " ")), enumerate(θ))
-                    close(io)
-                    Vacuum.WallGeometry(inputs, PlasmaGeometry(inputs), FileWall(; file=path, equal_arc_wall=false))
-                end
+                wall_of(gap) =
+                    mktemp() do path, io
+                        println(io, M, "\n1.7\ni R Z")
+                        foreach(((k, t),) -> println(io, k, " ", join(wallpt(t, gap), " ")), enumerate(θ))
+                        close(io)
+                        Vacuum.WallGeometry(inputs, PlasmaGeometry(inputs), FileWall(; file=path, equal_arc_wall=false))
+                    end
                 @test_throws ArgumentError wall_of(-g)
                 @test_logs (:warn, r"tenth of a cell") wall_of(g / 100)
 
@@ -478,7 +484,7 @@ using GeneralizedPerturbedEquilibrium.Vacuum: ConformalWall, EllipticalWall, Dee
                     rows, cols = obs isa PlasmaGeometry ? (1:M) : ((M+1):2M), src isa PlasmaGeometry ? (1:M) : ((M+1):2M)
                     j = 5
                     kern(t) = Vacuum.green(obs.x[j], obs.z[j], Vacuum.curve_point(src, t)..., 1; pn_cache=Vacuum.get_pn_quad_cache(1))
-                    I = quadgk(t -> (k=kern(t); [k[2] * χ(t), k[3], k[1] * χ(t)]), range(0, 2π, 65)...; rtol=1e-12)[1]
+                    I = quadgk(t -> (k = kern(t); [k[2] * χ(t), k[3], k[1] * χ(t)]), range(0, 2π, 65)...; rtol=1e-12)[1]
                     @test grad[rows, cols][j, :]' * χ.(θ) ≈ σ * (I[1] - χ(θ[j]) * I[2]) + res * χ(θ[j]) rtol = 1e-5
                     src isa PlasmaGeometry && @test green_mat[j, :]' * χ.(θ) ≈ I[3] / 2π rtol = 1e-5
                 end
@@ -937,8 +943,10 @@ using GeneralizedPerturbedEquilibrium.Vacuum: ConformalWall, EllipticalWall, Dee
             p(θ) = (1.7 + 0.6cos(θ + 0.41sin(θ)), 1.08sin(θ))
             dp(θ) = (-0.6sin(θ + 0.41sin(θ)) * (1 + 0.41cos(θ)), 1.08cos(θ))
             θ = 2π .* (0:(M-1)) ./ M
-            make(M, nzeta) = (t=2π .* (0:(M-1)) ./ M;
-                VacuumInput(; x=first.(p.(t)), z=last.(p.(t)), ν=zeros(M), mtheta_in=M, m_modes=collect(-4:4), n_modes=[1], mtheta=M, nzeta))
+            function make(M, nzeta)
+                t = 2π .* (0:(M-1)) ./ M
+                return VacuumInput(; x=first.(p.(t)), z=last.(p.(t)), ν=zeros(M), mtheta_in=M, m_modes=collect(-4:4), n_modes=[1], mtheta=M, nzeta)
+            end
             wall = ConformalWall(; standoff_fraction=0.1, equal_arc_wall=false)
             wv2d = compute_vacuum_response(make(512, 1), wall).wv
             @test norm(compute_vacuum_response(make(M, nz), wall).wv - wv2d) / norm(wv2d) < 3e-3
@@ -946,7 +954,7 @@ using GeneralizedPerturbedEquilibrium.Vacuum: ConformalWall, EllipticalWall, Dee
             # Same wall curve on aligned and half-node-shifted nodes: rows applied to one smooth density agree
             P = Vacuum.PlasmaGeometry3D(make(M, nz))
             g = 0.3 * sum(t -> hypot(dp(t)...), θ) * 2π / M / M
-            wallpt(t) = (d=dp(t); J=hypot(d...); (p(t)[1] + g * d[2] / J, p(t)[2] - g * d[1] / J))
+            wallpt(t) = (d = dp(t); J = hypot(d...); (p(t)[1] + g * d[2] / J, p(t)[2] - g * d[1] / J))
             function revolve(shift)
                 r, rθ, rζ, n = (zeros(M * nz, 3) for _ in 1:4)
                 for j in 1:nz, i in 1:M
