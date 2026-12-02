@@ -7,9 +7,8 @@ formalism produced the solution.
 
 ## Fields
 
-  - `basis::Symbol` - Which formalism's basis the profiles are in: `:el_axis` (forward
-    integrator, axis Euler-Lagrange basis) or `:gal_native` (inner-layer-matched Galerkin
-    solution, identity-at-edge basis).
+  - `basis::Symbol` - The basis the profiles are in: `:el_axis` (an ODE integrator's solution columns) or
+    `:unit_edge` (a `MatchProblem` solution; each column has unit displacement of one edge mode).
   - `step::Int` - Number of stored radial nodes.
   - `psi_store::Vector{Float64}` - ψ at each node.
   - `q_store::Vector{Float64}` - Safety factor at each node.
@@ -42,8 +41,7 @@ consumer that needs one gates on [`require`](@ref) (or [`require_solution`](@ref
 cannot supply a given product still flows through the pipeline. PerturbedEquilibrium refuses
 Galerkin and `:matched` results instead, since they publish no `wp` or `free_boundary` yet.
 
-A jump condition at the rational surfaces is always applied before a final result is built,
-so bpen and closure are always present.
+Every final result records how its basis crosses the rational surfaces, so bpen and closure are always present.
 
 ## Fields
 
@@ -57,14 +55,16 @@ so bpen and closure are always present.
   - `metric::MetricData`, `mats::MatrixSplines` - Metric data and Euler-Lagrange matrix interpolants.
   - `surfaces::Vector{SingType}` - Ideal singular surfaces in the integration domain, with asymptotic bases and GGJ coefficients.
   - `kinetic::NamedTuple` - Kinetic singular-surface scan (`kmsing`, `kinsing`, `scan_psi`, `scan_cond`, `scan_threshold`); empty unless the finder ran.
-  - `closure::Symbol` - How the basis is closed at the rationals: `:ideal` (the ideal jump
-    condition was imposed) or `:matched` (an inner-layer solution was matched in). A
-    `:matched` result carries no ideal δW: `wp` and `free_boundary` are `nothing`.
+  - `closure::Symbol` - How the basis crosses the rationals: `:ideal` (the ideal jump
+    condition was imposed), `:regular` (kinetic terms regularize the force balance equations so no closure is needed) or
+    `:matched` (an inner-layer solution was matched in). A `:matched` result carries no ideal δW: `wp` and `free_boundary` are `nothing`.
   - `bpen::Matrix{ComplexF64}` - `(msing × numpert_total)` penetrated resonant field from the
-    inner layer, per surface (rows follow `surfaces`) and driving mode; all zeros under `:ideal` closure.
+    inner layer, per surface (rows follow `surfaces`) and driving mode; all zeros under `:ideal` and `:regular` closure.
   - `match::Union{Nothing,MatchResult}` - The [`MatchResult`](@ref) of a `MatchProblem` solve; `nothing` otherwise.
   - `solution::Union{Nothing,SolutionProfiles}` - THE solve's ξ solution; `nothing` when the
-    formalism produced none (Riccati, and Galerkin without a match).
+    formalism produced none (Galerkin without a match).
+  - `basis::Union{Nothing,OuterSolutionBasis}` - The outer-region solutions a `MatchProblem` combines, from a
+    Galerkin solve or a Riccati solve that computed Δ′ with a vacuum edge; `nothing` otherwise.
   - `diagnostics::Union{Nothing,OdeState}` - The integrator's raw ODE state (ψ trace, `crit`,
     edge scan, asymptotic coefficients). Written to HDF5; not a consumable solution.
   - `wp::Union{Nothing,Matrix{ComplexF64}}` - Fixed-boundary plasma energy matrix `W_p = (U₂·U₁⁻¹)/ψ₀²` at
@@ -115,6 +115,7 @@ struct ForceFreeStatesResult{E<:Equilibrium.PlasmaEquilibrium,F<:MatrixSplines,P
     wp::Union{Nothing,Matrix{ComplexF64}}
     free_boundary::Union{Nothing,FreeBoundaryResult}
     delta_prime::Union{Nothing,DeltaPrimeData}
+    basis::Union{Nothing,OuterSolutionBasis}
     galerkin::Union{Nothing,GalerkinResult}
     layer_overlap::L
 end
@@ -139,26 +140,24 @@ with a message naming what a solution takes to produce.
 """
 function require_solution(result::ForceFreeStatesResult, calc::AbstractString)
     result.solution === nothing || return true
-    @warn "Skipping $calc: no ξ solution — dense profiles require a Forward (or matched Galerkin) run; " *
+    @warn "Skipping $calc: no ξ solution — dense profiles require a Forward, Riccati or matched Galerkin run; " *
           "this result came from the $(result.integrator) integrator"
     return false
 end
 
-# Pack the matched Galerkin solution into `SolutionProfiles`: on-surface `issing` points are dropped, Ξ′ is the
-# analytic Galerkin derivative, and Ξ_s = −A⁻¹(B·Ξ′ + C·Ξ) as in `sing_der!`. Grid runs inner→edge.
-function _matched_gal_profiles(gal_result::GalerkinResult, m::MatchResult, mats::MatrixSplines, intr::ModeSpace)
-    sol = gal_result.solution
-    npert = intr.numpert_total
+# Pack the matched solution `m`, on the grid of `basis`, into `SolutionProfiles`: on-surface `issing` points are
+# dropped and Ξ_s = −A⁻¹(B·Ξ′ + C·Ξ) as in `sing_der!`.
+function _matched_profiles(basis::OuterSolutionBasis, m::MatchResult, mats::MatrixSplines)
+    npert = size(m.xi, 1)
 
-    keep = .!sol.issing
-    psi_f = sol.psi[keep]
-    q_f = sol.q[keep]
+    keep = .!basis.issing
+    psi_f = basis.psi[keep]
+    q_f = basis.q[keep]
     xi_f = m.xi[:, keep, :]          # (npert, ngrid_f, mcoil)
     dxi_f = m.xi_deriv[:, keep, :]
     ngrid_f = length(psi_f)
 
-    # u_store[:, :, 2] stays zero: the conjugate momentum has no consumer on this path and no
-    # Galerkin counterpart (matches Fortran's unused u2 in the gal branch).
+    # u_store[:, :, 2] stays zero: the conjugate momentum has no consumer on this path.
     u_store = zeros(ComplexF64, npert, npert, 2, ngrid_f)
     du_store = zeros(ComplexF64, npert, npert, ngrid_f)
     xi_s_store = zeros(ComplexF64, npert, npert, ngrid_f)
@@ -172,19 +171,19 @@ function _matched_gal_profiles(gal_result::GalerkinResult, m::MatchResult, mats:
         @views compute_node_xi_s!(xi_s_store[:, :, ip], ξ′, ξ, mats, psi_f[ip]; hint=hint)
     end
 
-    return SolutionProfiles(:gal_native, ngrid_f, psi_f, q_f, u_store, du_store, xi_s_store)
+    return SolutionProfiles(:unit_edge, ngrid_f, psi_f, q_f, u_store, du_store, xi_s_store)
 end
 
 """
-    build_result(integrator, ctrl, equil, intr, metric, mats, odet, free_energies, gal_data, gal_dp)
+    build_result(integrator, ctrl, equil, intr, metric, mats, odet, free_energies, gal_data, delta_prime, basis)
         -> ForceFreeStatesResult
 
-Assemble the published result once the solve is finished, with the ideal closure (a `MatchProblem`
-solve transforms it afterwards). Materializes the forward path's derivative stores and forms `W_p`
+Assemble the published result once the solve is finished, with the ideal or regular closure (a
+`MatchProblem` solve transforms it afterwards). Materializes the forward path's derivative stores and forms `W_p`
 when the free-boundary stage did not run; everything else is copied or aliased.
 
-`odet` is the ODE state (`nothing` for Galerkin); `gal_data`/`gal_dp` are the Galerkin internals and
-its Δ′ payload (`nothing` otherwise).
+`odet` is the ODE state (`nothing` for Galerkin), `gal_data` the Galerkin internals (`nothing` otherwise),
+and `delta_prime` and `basis` the Δ′ payload and outer solutions of a Riccati or Galerkin solve (`nothing` otherwise).
 """
 function build_result(
     integrator::Symbol,
@@ -196,11 +195,12 @@ function build_result(
     odet::Union{Nothing,OdeState},
     free_energies::Union{Nothing,FreeBoundaryResult},
     gal_data::Union{Nothing,GalerkinResult},
-    gal_dp::Union{Nothing,DeltaPrimeData}
+    delta_prime::Union{Nothing,DeltaPrimeData},
+    basis::Union{Nothing,OuterSolutionBasis}
 )
-    # The forward sweep is the only formalism whose stores need materializing; doing it here
-    # keeps `SolutionProfiles.du_store`/`xi_s_store` populated by construction.
-    solution = if integrator === :forward && odet !== nothing
+    # The ODE integrators' stores need materializing; doing it here keeps
+    # `SolutionProfiles.du_store`/`xi_s_store` populated by construction.
+    solution = if odet !== nothing
         materialize_derivative_stores!(odet, equil, mats, intr)
         SolutionProfiles(:el_axis, odet.step, odet.psi_store, odet.q_store,
             odet.u_store, odet.du_store, odet.xi_s_store)
@@ -208,19 +208,10 @@ function build_result(
         nothing
     end
 
-    # One Δ′ payload whichever formalism produced it; Riccati leaves the PEST-3 blocks unfilled
-    # because it persists only the raw D′ and recovers them on demand via `pest3_decompose`.
-    delta_prime = if gal_dp !== nothing
-        gal_dp
-    elseif !isempty(intr.delta_prime_matrix)
-        DeltaPrimeData(intr.delta_prime_matrix, intr.delta_prime_raw, intr.delta_coil, nothing, nothing, nothing)
-    else
-        nothing
-    end
     kinetic = (kmsing=intr.kmsing, kinsing=intr.kinsing, scan_psi=intr.kinsing_scan_psi,
         scan_cond=intr.kinsing_scan_cond, scan_threshold=intr.kinsing_scan_threshold)
 
-    closure = :ideal
+    closure = ctrl.kinetic === nothing ? :ideal : :regular
     bpen = zeros(ComplexF64, intr.msing, intr.numpert_total)
 
     # Fixed-boundary plasma energy matrix at the edge; free of any vacuum dependence, so a
@@ -239,6 +230,6 @@ function build_result(
         intr.psilow, intr.psilim, intr.qlim, intr.q1lim, intr.wall_settings,
         metric, mats, intr.sing, kinetic,
         closure, bpen, nothing,
-        solution, odet, wp, free_energies, delta_prime, gal_data, nothing
+        solution, odet, wp, free_energies, delta_prime, basis, gal_data, nothing
     )
 end

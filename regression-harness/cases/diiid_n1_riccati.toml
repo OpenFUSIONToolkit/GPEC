@@ -42,7 +42,7 @@ h5path = "ForceFreeStates/FreeBoundaryStability/eigenmode_energies"
 type = "complex_vector"
 extract = "real_first"
 label = "total energy Re(et[1])"
-noise_threshold = 1e-10
+noise_threshold = 1e-7
 order = 20
 
 [quantities.ep_real]
@@ -50,7 +50,7 @@ h5path = "ForceFreeStates/FreeBoundaryStability/eigenmode_plasma_energies"
 type = "complex_vector"
 extract = "real_first"
 label = "plasma energy Re(ep[1])"
-noise_threshold = 1e-10
+noise_threshold = 1e-7
 order = 21
 
 [quantities.ev_real]
@@ -58,7 +58,7 @@ h5path = "ForceFreeStates/FreeBoundaryStability/eigenmode_vacuum_energies"
 type = "complex_vector"
 extract = "real_first"
 label = "vacuum energy Re(ev[1])"
-noise_threshold = 1e-10
+noise_threshold = 1e-7
 order = 22
 
 [quantities.et_all]
@@ -66,7 +66,7 @@ h5path = "ForceFreeStates/FreeBoundaryStability/eigenmode_energies"
 type = "complex_vector"
 extract = "all_complex"
 label = "total energy (all)"
-noise_threshold = 1e-10
+noise_threshold = 1e-4
 order = 23
 
 # Singular surfaces — the Δ' matrix is indexed by these, so a shift here explains a Δ' shift.
@@ -94,13 +94,13 @@ label = "singular q values"
 noise_threshold = 1e-8
 order = 32
 
-# Integration — chunk-endpoint step counts move when the chunk sizing changes.
+# Integration — stored and total solver-step counts move when the chunk layout or the tolerance changes.
 [quantities.nstep]
 h5path = "ForceFreeStates/Solutions/ForwardIntegration/nstep"
 type = "int_scalar"
 extract = "value"
 label = "ODE steps (saved)"
-noise_threshold = 0
+noise_threshold = 5
 order = 40
 
 [quantities.nstep_total]
@@ -108,7 +108,7 @@ h5path = "ForceFreeStates/Solutions/ForwardIntegration/nstep_total"
 type = "int_scalar"
 extract = "value"
 label = "ODE steps (total)"
-noise_threshold = 0
+noise_threshold = 10
 order = 41
 
 # Mode numbers

@@ -7,7 +7,7 @@
 
 Driven inner-layer matching on a finished force-free-states solve `ffs`: each rational surface
 is matched at the forced eigenvalue γ = 2πi·n·f, with f the plasma rotation frequency there.
-`solve(prob, GGJModel())` returns a copy of `ffs` with the matched solution and the penetrated
+`solve(prob, GGJModel())` (or another toroidal layer model, e.g. `CCCModel()`) returns a copy of `ffs` with the matched solution and the penetrated
 field `bpen`. `ffs` needs the Δ′ coil block, from `Galerkin(; rpec_flag=true)` or `Riccati()`
 with `vac_flag=true`.
 
@@ -84,30 +84,29 @@ end
 """
     closure_capable(model) -> Bool
 
-Whether `model` can solve a [`MatchProblem`](@ref): `GGJModel` with the `:ray` or `:galerkin`
-backend can (they reconstruct the layer profiles); `SLAYERModel` (slab, tearing parity only)
+Whether `model` can solve a [`MatchProblem`](@ref): a toroidal layer model (`GGJModel`, `CCCModel`) with the
+`:ray` or `:galerkin` backend can (they reconstruct the layer profiles); `SLAYERModel` (slab, tearing parity only)
 cannot.
 """
-closure_capable(::InnerLayer.GGJModel{S}) where {S} = S in (:ray, :galerkin)
+closure_capable(::InnerLayer.ToroidalLayerModel{S}) where {S} = S in (:ray, :galerkin)
 closure_capable(::InnerLayer.SLAYERModel) = false
 
 """
     solve(prob::MatchProblem, model) -> ForceFreeStatesResult
 
 Match `prob.ffs` to the inner layer of `model`. The result has `closure = :matched` (`:ideal`
-with `ideal=true`), `bpen`, the [`MatchResult`](@ref) in `result.match` and, for a Galerkin
-solve, the matched ξ. A `:matched` result drops the ideal δW (`wp`, `free_boundary`), so
+with `ideal=true`), `bpen`, the [`MatchResult`](@ref) in `result.match` and the matched ξ. A `:matched` result drops the ideal δW (`wp`, `free_boundary`), so
 PerturbedEquilibrium skips its response rather than mixing ideal and matched physics.
 """
 function CommonSolve.solve(prob::MatchProblem, model::InnerLayer.InnerLayerModel)
     closure_capable(model) ||
-        error("$(nameof(typeof(model))) cannot solve a MatchProblem (use GGJModel(); SLAYERModel is for TearingProblem)")
+        error("$(nameof(typeof(model))) cannot solve a MatchProblem (use GGJModel() or CCCModel(); SLAYERModel is for TearingProblem)")
     match = _compute_match(prob, model)
     return _matched_result(prob.ffs, match, prob.ideal)
 end
 
 # Inner-layer Δ per surface, the matching system, then the matched outer and inner profiles.
-function _compute_match(prob::MatchProblem, model::InnerLayer.GGJModel)
+function _compute_match(prob::MatchProblem, model::InnerLayer.ToroidalLayerModel)
     ffs = prob.ffs
     dp = ffs.delta_prime
     sings = ffs.surfaces
@@ -117,7 +116,7 @@ function _compute_match(prob::MatchProblem, model::InnerLayer.GGJModel)
     equil = ffs.equil
     chi1 = 2π * equil.psio
 
-    gal_sol = ffs.galerkin === nothing ? nothing : ffs.galerkin.solution
+    basis = ffs.basis
 
     if prob.ideal
         # Ideal limit (rmatch coil%ideal_flag): no inner layer, cout = 0.
@@ -128,7 +127,7 @@ function _compute_match(prob::MatchProblem, model::InnerLayer.GGJModel)
         inner_psi = Vector{Float64}[]
         inner_xi = Matrix{ComplexF64}[]
         inner_b = Matrix{ComplexF64}[]
-        inner_params = InnerLayer.GGJParameters[]
+        inner_params = InnerLayer.ToroidalLayerParameters[]
         rpec_eig = zeros(ComplexF64, msing)
         residual = 0.0
     else
@@ -142,12 +141,11 @@ function _compute_match(prob::MatchProblem, model::InnerLayer.GGJModel)
         inner_even = Vector{Vector{ComplexF64}}(undef, msing)  # Ξ₊, even
         inner_bodd = Vector{Vector{ComplexF64}}(undef, msing)  # b^ψ from Ψ₋, even
         inner_beven = Vector{Vector{ComplexF64}}(undef, msing) # b^ψ from Ψ₊, odd
-        inner_params = Vector{InnerLayer.GGJParameters}(undef, msing)
+        InnerLayer.check_layer_inputs(model, msing)
+        inner_params = [InnerLayer.layer_parameters(model, sings[i], equil; eta=prob.eta[i], rho=prob.rho[i], gamma=prob.gamma, ising=i) for i in 1:msing]
         profiles = true
         for i in 1:msing
-            params = ggj_parameters(sings[i], equil; eta=prob.eta[i], rho=prob.rho[i],
-                gamma=prob.gamma, ising=i)
-            inner_params[i] = params
+            params = inner_params[i]
             γ = 2π * im * nn * prob.rotation[i]    # forced eigenvalue, f in Hz
             rpec_eig[i] = γ
             inner = InnerLayer.solve_inner_profile(model, params, γ)   # parity columns (Δ₊, Δ₋)
@@ -193,16 +191,16 @@ function _compute_match(prob::MatchProblem, model::InnerLayer.GGJModel)
 
     reconnected_flux = Matrix{ComplexF64}(dp.coil .+ transpose(dp.raw) * cout)
 
-    # Matched outer ξ per coil: coil column + Σ cout·plasma columns (needs the Galerkin basis).
-    if gal_sol === nothing
+    # Matched outer ξ per coil: coil column + Σ cout·plasma columns.
+    if basis === nothing
         xi = Array{ComplexF64,3}(undef, 0, 0, 0)
         xi_deriv = Array{ComplexF64,3}(undef, 0, 0, 0)
         empty!(inner_psi)
         empty!(inner_xi)
         empty!(inner_b)
     else
-        sols = gal_sol.xi          # (mpert, ngrid, nsol)
-        sols_deriv = gal_sol.xi_deriv
+        sols = basis.xi          # (mpert, ngrid, nsol)
+        sols_deriv = basis.xi_deriv
         mpert = size(sols, 1)
         ngrid = size(sols, 2)
         xi = zeros(ComplexF64, mpert, ngrid, mcoil)
@@ -219,7 +217,7 @@ function _compute_match(prob::MatchProblem, model::InnerLayer.GGJModel)
 
         # Composite inner solution: add back the outer background the cut removed (match.f intotsol).
         if !isempty(inner_psi)
-            sols_cut = gal_sol.xi_cut
+            sols_cut = basis.xi_cut
             if isempty(sols_cut)
                 @warn "MatchProblem: the solve retained no cut solution (set cut_solution=true on Galerkin), " *
                       "so the composite inner-region profiles are skipped; bpen and the matched outer ξ are unaffected" maxlog = 1
@@ -227,9 +225,9 @@ function _compute_match(prob::MatchProblem, model::InnerLayer.GGJModel)
                 empty!(inner_xi)
                 empty!(inner_b)
             else
-                cut_range = gal_sol.cut_range
-                keep = .!gal_sol.issing
-                psi_keep = gal_sol.psi[keep]
+                cut_range = basis.cut_range
+                keep = .!basis.issing
+                psi_keep = basis.psi[keep]
                 for i in 1:msing
                     m_res = round(Int, nn * sings[i].q)
                     ires = m_res - ffs.mlow + 1
@@ -238,7 +236,7 @@ function _compute_match(prob::MatchProblem, model::InnerLayer.GGJModel)
                     inside = findall(p -> lo <= p <= hi, inner_psi[i])
                     if isempty(inside)
                         @warn "MatchProblem: inner layer at ψ=$(round(sings[i].psifac, digits=5)) lies outside the " *
-                              "resonant/extension cells (ψ ∈ [$lo, $hi]); raise gal_dx1/gal_dx2 to overlap the layer" surface = i
+                              "cut window (ψ ∈ [$lo, $hi]); with Galerkin, raise gal_dx1/gal_dx2 to overlap the layer" surface = i
                         continue
                     end
                     length(inside) < length(inner_psi[i]) && @info "MatchProblem: surface $i inner region clipped to the " *
@@ -275,9 +273,8 @@ end
 
 # Copy of ffs with the match applied; the ideal reference keeps closure :ideal, its zero bpen and δW.
 function _matched_result(ffs::ForceFreeStatesResult, match::MatchResult, ideal::Bool)
-    gal = ffs.galerkin
-    solution = (gal !== nothing && gal.solution !== nothing && !isempty(match.xi)) ?
-               _matched_gal_profiles(gal, match, ffs.mats, ffs) : ffs.solution
+    # Without a matched ξ, the ideal solution stands only for the ideal reference.
+    solution = isempty(match.xi) ? (ideal ? ffs.solution : nothing) : _matched_profiles(ffs.basis, match, ffs.mats)
     ideal && return _with(ffs; match=match, solution=solution)
     # The ideal δW does not describe the matched plasma; PE gates on its absence.
     return _with(ffs; closure=:matched, bpen=match.bpen, match=match, solution=solution,

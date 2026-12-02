@@ -83,9 +83,9 @@ const MAIN_H5_ANNOTATIONS = [
     "Equilibrium/kappa" => (; long_name="plasma elongation"),
     "Equilibrium/delta_upper" => (; long_name="upper triangularity"),
     "Equilibrium/delta_lower" => (; long_name="lower triangularity"),
-    "Equilibrium/B_T_axis" => (; long_name="toroidal field at the axis", units="T"),
-    "Equilibrium/I_p" => (; long_name="plasma current", units="A"),
-    "Equilibrium/B_T_wall" => (; long_name="toroidal field at the wall", units="T"),
+    "Equilibrium/B_T_axis" => (; long_name="vacuum toroidal field F_edge/R_mean at the mean major radius", units="T"),
+    "Equilibrium/I_p" => (; long_name="plasma current", units="MA"),
+    "Equilibrium/B_T_wall" => (; long_name="poloidal field scale μ₀I_p/(2πa) at the mean minor radius", units="T"),
     "Equilibrium/beta_t" => (; long_name="toroidal beta"),
     "Equilibrium/beta_N" => (; long_name="normalized beta β_N"),
     "Equilibrium/beta_p_1" => (; long_name="poloidal beta (definition 1)"),
@@ -193,6 +193,18 @@ const MAIN_H5_ANNOTATIONS = [
             attach=(3 => "ForceFreeStates/Solutions/ForwardIntegration/psi",)),
     "ForceFreeStates/Solutions/ForwardIntegration/crit" =>
         (; long_name="DCON zero-crossing criterion at saved snapshots", dims=("psi",), attach=(1 => "ForceFreeStates/Solutions/ForwardIntegration/psi",)),
+    # --- ForceFreeStates/Solutions/Match/ (the solution a MatchProblem closes, on the grid of its outer basis) ---
+    "ForceFreeStates/Solutions/Match/psi" => (; long_name="normalized poloidal flux ψ_N grid of the matched solution", scale="psi_match"),
+    "ForceFreeStates/Solutions/Match/q" =>
+        (; long_name="safety factor q on the matched-solution grid", dims=("psi",), attach=(1 => "ForceFreeStates/Solutions/Match/psi",)),
+    "ForceFreeStates/Solutions/Match/xi_psi" =>
+        (; long_name="closed axis-to-edge ξ^ψ profiles (ideal or inner-layer closure; identity-at-edge basis)", dims=("mode", "solution", "psi"),
+            attach=(3 => "ForceFreeStates/Solutions/Match/psi",)),
+    "ForceFreeStates/Solutions/Match/dxi_psidpsi" =>
+        (; long_name="ψ_N derivative of the closed ξ^ψ profiles", dims=("mode", "solution", "psi"), attach=(3 => "ForceFreeStates/Solutions/Match/psi",)),
+    "ForceFreeStates/Solutions/Match/xi_s" =>
+        (; long_name="surface displacement ξ_s from the outer ideal-MHD relation", dims=("mode", "solution", "psi"),
+            attach=(3 => "ForceFreeStates/Solutions/Match/psi",)),
     # --- ForceFreeStates/EdgeScan/ (power-normalized (W, N) pencil energies) ---
     "ForceFreeStates/EdgeScan/psi" => (; long_name="normalized poloidal flux ψ_N of the edge truncation scan", scale="psi"),
     "ForceFreeStates/EdgeScan/q" => (; long_name="safety factor at scan points", dims=("psi",), attach=(1 => "ForceFreeStates/EdgeScan/psi",)),

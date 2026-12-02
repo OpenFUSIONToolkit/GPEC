@@ -1,6 +1,7 @@
 using TOML
 using HDF5
 include("h5_metadata_check.jl")
+include("display_check.jl")
 
 # ForceFreeStatesResult: what each formalism publishes, and how consumers gate on it.
 # The Solovev fixture deck (mpsi=16, delta_m=0) is coarse but has two rational surfaces,
@@ -21,6 +22,7 @@ include("h5_metadata_check.jl")
         merge!(inputs["ForceFreeStates"], ffs_overrides)
         new = get(inputs["ForceFreeStates"], "integrator", "Riccati")
         old == new || haskey(inputs, old) && (new == "Galerkin" ? delete!(inputs, old) : (inputs[new] = pop!(inputs, old)))
+        haskey(inputs, "Riccati") && delete!(inputs["Riccati"], "renorm_threshold")
         for (name, section) in extra_sections
             haskey(inputs, name) ? merge!(inputs[name], section) : (inputs[name] = section)
         end
@@ -84,10 +86,16 @@ include("h5_metadata_check.jl")
             @test 0 < ffs.psilim <= 1
             @test !isempty(ffs.surfaces)
             @test ffs.integrator === :forward
+
+            # Each result prints a short summary, and the returned named tuple stays on one line.
+            _check_main_display(ret)
+            # A default surface has no mode numbers yet; displaying it must not throw.
+            @test repr(FFS.SingType()) isa String
+            foreach(_check_display, (ffs.solution, ffs.free_boundary, ffs.diagnostics, first(ffs.surfaces)))
         end
     end
 
-    @testset "riccati run publishes Δ′ and diagnostics but no ξ solution" begin
+    @testset "riccati run publishes Δ′, diagnostics and a ξ solution" begin
         mktempdir() do dir
             _stage_deck(dir, template; ffs_overrides=Dict{String,Any}("integrator" => "Riccati"))
             ret = GeneralizedPerturbedEquilibrium.main([dir])
@@ -95,10 +103,9 @@ include("h5_metadata_check.jl")
             ffs = ret.ffs
             riccati_result[] = ffs
             @test ffs.integrator === :riccati
-            # Chunk-endpoint Riccati states are not a ξ solution; only the raw state is carried.
-            @test ffs.solution === nothing
+            @test ffs.solution !== nothing && ffs.solution.basis === :el_axis
+            @test ffs.solution.step == length(ffs.solution.psi_store) == size(ffs.solution.du_store, 3)
             @test ffs.diagnostics !== nothing
-            @test !ffs.diagnostics.u_store_el_basis
             @test ffs.closure === :ideal
             @test iszero(ffs.bpen)
 
@@ -111,6 +118,8 @@ include("h5_metadata_check.jl")
             @test ffs.delta_prime.Gamma === nothing
             @test ffs.delta_prime.matrix ≈ FFS.pest3_decompose(ffs.delta_prime.raw).Δ
             @test ffs.free_boundary !== nothing
+
+            foreach(_check_display, (ffs, ffs.delta_prime))
         end
     end
 
@@ -121,7 +130,7 @@ include("h5_metadata_check.jl")
             @test !(@test_logs (:warn,) FFS.require(ffs, :galerkin, "a calculation"))
 
             # `require_solution` is the ξ-specific presence gate.
-            @test !(@test_logs (:warn,) FFS.require_solution(ffs, "a calculation"))
+            @test @test_logs FFS.require_solution(ffs, "a calculation")
         end
     end
 
@@ -144,6 +153,29 @@ include("h5_metadata_check.jl")
             @test ret.pe !== nothing
             @test isempty(ret.pe.response.permeability)
             @test isempty(ret.pe.response.C_delta_prime)
+            @test ret.ffs.free_boundary !== nothing && ret.ffs.solution !== nothing
+            @test ret.resp.compute_singular_coupling
+            for result in (ret.resp, ret.pe)
+                plain = _check_display(result)
+                @test occursin("a Riccati result is not accepted yet", plain)
+                @test !occursin("needs a free-boundary result", plain)
+                @test !occursin("singular coupling off", plain)
+                @test !occursin(" 0 J", plain)
+            end
+        end
+    end
+
+    @testset "display distinguishes disabled coupling from no resonances" begin
+        PE = GeneralizedPerturbedEquilibrium.PerturbedEquilibrium
+        ffs = forward_result[]
+        for enabled in (false, true)
+            resp = PlasmaResponse(; ffs, compute_singular_coupling=enabled,
+                permeability_flux=zeros(ComplexF64, ffs.numpert_total, ffs.numpert_total))
+            pe = PE.PerturbedEquilibriumState(; response=resp)
+            expected = enabled ? "none (no resonant surfaces)" : "not computed (singular coupling off)"
+            for result in (resp, pe)
+                @test occursin(expected, _check_display(result))
+            end
         end
     end
 
@@ -154,7 +186,8 @@ include("h5_metadata_check.jl")
             @testset "$deck" begin
                 mktempdir() do dir
                     _stage_deck(dir, joinpath(@__DIR__, "..", "examples", deck))
-                    ffs = GeneralizedPerturbedEquilibrium.main([dir]).ffs
+                    ret = GeneralizedPerturbedEquilibrium.main([dir])
+                    ffs = ret.ffs
 
                     @test ffs.integrator === :galerkin
                     @test ffs.galerkin !== nothing
@@ -162,7 +195,8 @@ include("h5_metadata_check.jl")
 
                     sol = ffs.solution
                     @test sol isa FFS.SolutionProfiles
-                    @test sol.basis === :gal_native
+                    @test sol.basis === :unit_edge
+                    @test ffs.basis !== nothing && sol.psi_store == ffs.basis.psi[.!ffs.basis.issing]
                     @test sol.step == length(sol.psi_store) == size(sol.u_store, 4)
                     @test !iszero(sol.du_store)      # analytic galerkin Ξ′
                     @test !iszero(sol.xi_s_store)
@@ -192,6 +226,9 @@ include("h5_metadata_check.jl")
                     @test size(dp.coil) == (2msing, ffs.numpert_total)
                     @test !iszero(dp.coil)
 
+                    _check_main_display(ret)
+                    foreach(_check_display, (ffs, ffs.galerkin, ffs.solution))
+
                     # The ideal-flag match skips the inner layer, so its basis is ideal-closed.
                     if ideal
                         @test ffs.closure === :ideal
@@ -207,14 +244,17 @@ include("h5_metadata_check.jl")
                     # The closed profiles land in the shared Solutions layout: same names and
                     # (mode, solution, psi) axis order as ForwardIntegration, on the gal grid.
                     gal = "ForceFreeStates/Solutions/GalerkinIntegration"
+                    matched = "ForceFreeStates/Solutions/Match"
                     HDF5.h5open(GeneralizedPerturbedEquilibrium.run_settings(TOML.parsefile(joinpath(dir, "gpec.toml")), dir).output_file, "r") do f
                         @test ffs.galerkin.solver in ("cholesky", "LU")
                         @test read(f["$gal/solver"]) == ffs.galerkin.solver
                         @test haskey(attrs(f["$gal/solver"]), "long_name")
-                        @test read(f["$gal/psi"]) == sol.psi_store
-                        @test read(f["$gal/xi_psi"]) == sol.u_store[:, :, 1, :]
-                        @test read(f["$gal/dxi_psidpsi"]) == sol.du_store
-                        @test read(f["$gal/xi_s"]) == sol.xi_s_store
+                        @test read(f["$matched/psi"]) == sol.psi_store
+                        @test read(f["$matched/xi_psi"]) == sol.u_store[:, :, 1, :]
+                        @test read(f["$matched/dxi_psidpsi"]) == sol.du_store
+                        @test read(f["$matched/xi_s"]) == sol.xi_s_store
+                        @test isempty(_collect_metadata_violations(f["ForceFreeStates/Solutions/Match"]))
+                        @test !haskey(f, "$gal/psi")
                         # Matching diagnostics sit with the other per-surface results, and the
                         # raw outer basis is debug-gated off by default.
                         @test haskey(f, "SingularSurfaces/Match/cout")
@@ -259,6 +299,11 @@ include("h5_metadata_check.jl")
             @test ffs.wp !== nothing
             @test size(ffs.wp) == (ffs.numpert_total, ffs.numpert_total)
             @test all(isfinite, ffs.wp)
+            resp = PlasmaResponse(; ffs)
+            pe = GeneralizedPerturbedEquilibrium.PerturbedEquilibrium.PerturbedEquilibriumState(; response=resp)
+            for result in (resp, pe)
+                @test occursin("needs a free-boundary result", _check_display(result))
+            end
         end
     end
 

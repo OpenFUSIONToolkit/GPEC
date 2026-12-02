@@ -1,62 +1,41 @@
 """
-    evaluate_stability_criterion!(odet, profiles; first_step=1) -> nzero
+    evaluate_stability_criterion!(odet, profiles) -> nzero
 
-Fill `odet.crit_store` over all saved steps and return the number of zero crossings of the
-critical eigenvalue (each signals a fixed-boundary instability) after step `first_step`. Warns with
-a count if W⁻¹ was non-Hermitian beyond tolerance at any step.
+Fill `odet.crit_store` over all saved steps and return the number of zero crossings between them (each signals a
+fixed-boundary instability): where the number of negative eigenvalues of W⁻¹ changes, `crossings_through_zero` tells
+the crossings from the passages through ∞. Warns with a count if W⁻¹ was non-Hermitian beyond tolerance at any step.
 """
-function evaluate_stability_criterion!(odet::OdeState, profiles::Equilibrium.ProfileSplines; first_step::Int=1)
+function evaluate_stability_criterion!(odet::OdeState, profiles::Equilibrium.ProfileSplines)
 
     resize!(odet.crit_store, odet.step)
-    nzero = 0
-    nonherm_count = 0
-
-    for istep in 1:odet.step
-        ncross, nonherm = check_for_zero_crossings!(odet, profiles, istep; first_step)
-        nzero += ncross
-        if nonherm
-            nonherm_count += 1
+    nonherm = fill(false, odet.step)
+    nneg = zeros(Int, odet.step)
+    # The criterion of each stored state is independent of the others.
+    nblas = BLAS.get_num_threads()
+    BLAS.set_num_threads(1)
+    try
+        Threads.@threads for istep in 1:odet.step
+            crit, nonherm[istep] = compute_smallest_eigenvalue(@view odet.u_store[:, :, :, istep])
+            odet.crit_store[istep] = crit * profiles.dVdpsi_spline(odet.psi_store[istep])^2
+            nneg[istep] = count_negative_wp_inverse(@view odet.u_store[:, :, :, istep])
         end
+    finally
+        BLAS.set_num_threads(nblas)
+    end
+    nzero = 0
+    for istep in 2:odet.step
+        nneg[istep] == nneg[istep-1] && continue
+        ncross = crossings_through_zero(odet.u_store[:, :, :, istep-1], odet.u_store[:, :, :, istep])
+        ncross != 0 && @info "Zero crossing detected at ψ = $(@sprintf("%.3f", odet.psi_store[istep]))"
+        nzero += ncross
     end
 
+    nonherm_count = count(nonherm)
     if nonherm_count > 0
         @warn "W inverse matrix was non-Hermitian beyond tolerance at $nonherm_count integration step(s)"
     end
 
     return nzero
-end
-
-"""
-    check_for_zero_crossings!(odet, profiles, istep; first_step=1) -> ncross, nonherm
-
-Compute `crit` (smallest-magnitude eigenvalue of W⁻¹, scaled by (dV/dψ)²) at step `istep` into
-`odet.crit_store`, and count the zero crossings since the previous step (none for steps up to `first_step`):
-where the number of negative eigenvalues of W⁻¹ changed, `crossings_through_zero` tells the crossings from the
-passages through ∞.
-
-### Returns
-
-  - `ncross::Int`: Zero crossings since the previous step
-  - `nonherm::Bool`: True if W⁻¹ was non-Hermitian beyond tolerance
-"""
-@with_pool pool function check_for_zero_crossings!(odet::OdeState, profiles::Equilibrium.ProfileSplines, istep::Int; first_step::Int=1)
-
-    u = acquire!(pool, eltype(odet.u_store), size(odet.u_store)[1:3])
-    psi = odet.psi_store[istep]
-    u .= odet.u_store[:, :, :, istep]
-    dVdpsi = profiles.dVdpsi_spline(psi; hint=odet.spline_hint)
-    crit_val, nonherm = compute_smallest_eigenvalue(u)
-    odet.crit_store[istep] = crit_val * dVdpsi^2
-
-    ncross = 0
-    if istep > first_step
-        u_prev = @view odet.u_store[:, :, :, istep-1]
-        if count_negative_wp_inverse(u) != count_negative_wp_inverse(u_prev)
-            ncross = crossings_through_zero(u_prev, u)
-            ncross != 0 && @info "Zero crossing detected at ψ = $(@sprintf("%.3f", psi))"
-        end
-    end
-    return ncross, nonherm
 end
 
 """
@@ -99,20 +78,6 @@ smallest magnitude. Also flags whether W⁻¹ was non-Hermitian beyond tolerance
 end
 
 """
-    step_zero_crossings(u, u_prev, nneg_prev, direction) -> ncross, nneg
-
-Zero crossings of a solution over one ODE step from `u_prev` to `u`, taken in ψ direction `direction` (±1). With
-F̄ > 0 every crossing moves an eigenvalue of W⁻¹ upward in ψ through 0, so `nneg`, the number of negative eigenvalues
-of the congruent U₂ᴴU₁, drops by one. A passage through ∞ (det U₂ = 0) also changes `nneg`; where `nneg` differs from
-the previous step's `nneg_prev`, `crossings_through_zero` tells the two apart.
-"""
-function step_zero_crossings(u::AbstractArray{ComplexF64,3}, u_prev::AbstractArray{ComplexF64,3}, nneg_prev::Int, direction::Int)
-    nneg = count_negative_wp_inverse(u)
-    ncross = nneg == nneg_prev ? 0 : direction * crossings_through_zero(u_prev, u)
-    return ncross, nneg
-end
-
-"""
     crossings_through_zero(u_prev, u) -> Int
 
 Net number of eigenvalues of W⁻¹ that pass upward through 0 from `u_prev` to `u` (a downward one counts −1). Each
@@ -133,23 +98,6 @@ function crossings_through_zero(u_prev::AbstractArray{ComplexF64,3}, u::Abstract
         b = a + arc(a, θ[i])
         (a < 0 <= b) - (b < 0 <= a)
     end
-end
-
-"""
-    crossings_beyond_principal(P12, u_s, u_e, direction) -> Int
-
-Zero crossings of a solution in a chunk beyond those of the chunk's principal solution (U₁ = 0 at its start): the
-negative eigenvalues of `direction`·herm(X_sᴴ P₁₂⁻¹ X_e), a Morse index split exact for F̄ > 0. `u_s` and `u_e` hold
-the solution at the chunk's integration start and end in one column basis, X are their U₁ blocks, and `P12` is the
-U₁ block of the principal solution at the end. Each column is first divided by the norm of its `u_s` column, as their
-spread near the axis would otherwise turn the small eigenvalues into sign noise. The split is Eq. (5.19) of
-arXiv:2107.01928 [Elyseeva, Šepitka & Šimon Hilscher, J. Dyn. Differ. Equ. 35, 2589 (2023)].
-"""
-function crossings_beyond_principal(P12::AbstractMatrix{ComplexF64}, u_s::AbstractArray{ComplexF64,3}, u_e::AbstractArray{ComplexF64,3}, direction::Int)
-    colnorms = [norm(view(u_s, :, j, :)) for j in axes(u_s, 2)]'
-    X_s = u_s[:, :, 1] ./ colnorms
-    X_e = u_e[:, :, 1] ./ colnorms
-    return count_negative_eigenvalues!(hermitianpart!(direction .* (X_s' * (P12 \ X_e))))
 end
 
 """

@@ -1,5 +1,6 @@
 using TOML
 using HDF5
+include("display_check.jl")
 
 # The scripting API: `PlasmaEquilibrium` / `solve(eq, alg)` / `perturbed_equilibrium` must run the
 # same pipeline the TOML driver does. Every assertion is anchored on the coarse TJ fixture
@@ -17,15 +18,16 @@ using HDF5
     )
     wall = GPEC.Vacuum.parse_wall(get(deck, "Wall", nothing))
 
-    # The deck's `[ForceFreeStates]` block as `solve` keywords, less `nn` and the wall; its `[Forward]` numerics
-    # serve both ODE integrators.
+    # The deck's `[ForceFreeStates]` block as `solve` keywords, less `nn` and the wall; its `[Forward]` tolerance
+    # serves both ODE integrators.
     ffs_kwargs = filter(p -> !(p.first in (:nn, :wall)), GPEC.force_balance_keywords(deck, template))
     ode_kwargs = GPEC.section_keywords(deck["Forward"], "Forward", GPEC._struct_fields(Forward))
     forward = Forward(; ode_kwargs...)
-    riccati = Riccati(; ode_kwargs...)
+    riccati_kwargs = GPEC.section_keywords(delete!(copy(deck["Forward"]), "renorm_threshold"), "Riccati", GPEC._struct_fields(Riccati))
+    riccati = Riccati(; riccati_kwargs...)
 
     # Copy the fixture deck into `dir` and apply `[Equilibrium]` / `[ForceFreeStates]` overrides and extra sections.
-    # An `integrator` override moves the `[Forward]` numerics to `[Riccati]`, or drops them for Galerkin.
+    # An `integrator` override moves the `[Forward]` tolerance to `[Riccati]`, or drops the section for Galerkin.
     function _stage_deck(dir; eq_overrides=Dict{String,Any}(), ffs_overrides=Dict{String,Any}(), extra_sections=Dict{String,Any}())
         for name in readdir(template)
             cp(joinpath(template, name), joinpath(dir, name))
@@ -35,7 +37,8 @@ using HDF5
         merge!(inputs["Equilibrium"], eq_overrides)
         merge!(inputs["ForceFreeStates"], ffs_overrides)
         ode = pop!(inputs, "Forward")
-        inputs["ForceFreeStates"]["integrator"] in ("Forward", "Riccati") && (inputs[inputs["ForceFreeStates"]["integrator"]] = ode)
+        inputs["ForceFreeStates"]["integrator"] == "Forward" && (inputs["Forward"] = ode)
+        inputs["ForceFreeStates"]["integrator"] == "Riccati" && (inputs["Riccati"] = delete!(ode, "renorm_threshold"))
         foreach(section -> delete!(inputs, section), ("LocalStability", "Ballooning"))
         merge!(inputs, extra_sections)
         open(io -> TOML.print(io, inputs), toml_path, "w")
@@ -66,13 +69,14 @@ using HDF5
 
     @testset "riccati solve produces the unified delta_prime" begin
         mktempdir() do dir
-            reference = GPEC.main([_stage_deck(dir; ffs_overrides=Dict{String,Any}("integrator" => "Riccati"))]).ffs
-            prob = ForceBalanceProblem(equil; nn=1, wall=wall, ffs_kwargs...)
-            api = solve(prob, Riccati(; ode_kwargs..., nchunks=40))
+            # At the default crossing distance; the fixture's own 1e-6 is below where Δ′ keeps its accuracy.
+            reference = GPEC.main([_stage_deck(dir; ffs_overrides=Dict{String,Any}("integrator" => "Riccati", "singfac_min" => 5e-4))]).ffs
+            prob = ForceBalanceProblem(equil; nn=1, wall=wall, ffs_kwargs..., singfac_min=5e-4)
+            api = solve(prob, Riccati(; riccati_kwargs..., nchunks=40))
 
             @test api.integrator === :riccati
             @test api.control.algorithm.nchunks == 40
-            @test api.solution === nothing
+            @test api.solution !== nothing && api.solution.basis === :el_axis
             @test api.delta_prime !== nothing
             msing = length(api.surfaces)
             @test size(api.delta_prime.matrix) == (msing, msing)
@@ -98,6 +102,7 @@ using HDF5
         ideal = solve(equil, forward; nn=1, wall=wall, ffs_kwargs...)
 
         @test scaled.mats.kinetic !== nothing && ideal.mats.kinetic === nothing
+        @test scaled.closure === :regular && ideal.closure === :ideal && iszero(scaled.bpen)
         @test !isapprox(scaled.free_boundary.et[1], ideal.free_boundary.et[1]; rtol=1e-6)
         @test factored.free_boundary.et[1] ≈ scaled.free_boundary.et[1] rtol = 1e-10
         @test factored.kinetic.kmsing == scaled.kinetic.kmsing
@@ -277,10 +282,19 @@ using HDF5
         end
     end
 
+    # A forcing-mode table and its HDF5 twin, for the construction checks.
+    forcing_dir = mktempdir()
+    table = joinpath(forcing_dir, "forcing.dat")
+    write(table, "# normalization: normal_field_T\n1 2 1e-4 0.0\n1 3 5e-5 0.0\n")
+    table_h5 = joinpath(forcing_dir, "forcing.h5")
+    h5open(table_h5, "w") do f
+        f["n"], f["m"], f["amplitude_real"], f["amplitude_imag"] = [1, 1], [2, 3], [1e-4, 5e-5], [0.0, 0.0]
+    end
+
     @testset "RMPField algebra is lazy and flattens" begin
-        a = RMPField("a.dat")
-        b = RMPField("b.dat"; scale=0.5)
-        c = RMPField("c.dat")
+        a = RMPField(table)
+        b = RMPField(table; scale=0.5)
+        c = RMPField(table_h5)
         s = a + b
         @test s isa GPEC.ForcingTerms.RMPFieldSum
         @test length(s.terms) == 2
@@ -292,18 +306,37 @@ using HDF5
         @test (a * 3).scale == 3.0 + 0.0im
         @test (a-b).terms[2].scale == -0.5 + 0.0im
         @test (-a).scale == -1.0 + 0.0im
+        @test repr(a) == "RMPField(forcing.dat (ascii))" && repr(3 * a) == "RMPField(3 × forcing.dat (ascii))"
+        @test occursin("-0.5im × forcing.h5 (hdf5)", repr(MIME"text/plain"(), a - 0.5im * c))
     end
 
     @testset "RMPField infers its format and carries its scale" begin
-        @test RMPField("forcing.dat").ctrl.forcing_data_format == "ascii"
-        @test RMPField("forcing.h5").ctrl.forcing_data_format == "hdf5"
-        @test RMPField("forcing.dat"; format="hdf5").ctrl.forcing_data_format == "hdf5"
-        @test isabspath(RMPField("forcing.dat").ctrl.forcing_data_file)
-        @test RMPField("forcing.dat"; scale=3.0).scale == 3.0
-        coil_field = RMPField(Dict{String,Any}[Dict{String,Any}("name" => "iu")]; machine="d3d")
+        @test RMPField(table).ctrl.forcing_data_format == "ascii"
+        @test RMPField(table_h5).ctrl.forcing_data_format == "hdf5"
+        @test isabspath(RMPField(table).ctrl.forcing_data_file)
+        @test RMPField(table; scale=3.0).scale == 3.0
+        # One coil set or several, as NamedTuples or Dicts with the [[ForcingTerms.coil_set]] keys.
+        c_coil = (name="c", currents=[1e3, 500, -500, -1e3, -500, 500])
+        coil_field = RMPField(c_coil; machine="d3d")
         @test coil_field.ctrl.forcing_data_format == "coil"
         @test coil_field.ctrl.machine == "d3d"
-        @test length(coil_field.ctrl.coil_sets_raw) == 1
+        @test coil_field.ctrl.coil_sets_raw == [Dict{String,Any}("name" => "c", "currents" => c_coil.currents)]
+        @test length(RMPField([c_coil, Dict("name" => "iu", "currents" => fill(1e3, 6))]; machine="d3d").ctrl.coil_sets_raw) == 2
+        @test repr(coil_field) == "RMPField(d3d coils c)"
+    end
+
+    @testset "RMPField checks its source when built" begin
+        @test_throws "no forcing file" RMPField(joinpath(forcing_dir, "missing.dat"))
+        geometry = joinpath(pkgdir(GPEC), "src", "ForcingTerms", "coil_geometries", "d3d_c.dat")
+        @test_throws "is not a forcing-mode table" RMPField(geometry)
+        @test_throws "is not a forcing-mode table" RMPField(table; format="hdf5")
+        @test_throws "is not \"ascii\", \"hdf5\" or \"coil\"" RMPField(table; format="csv")
+        @test_throws "has no currents" RMPField((name="c",); machine="d3d")
+        @test_throws "currents for its 6 conductors" RMPField((name="c", currents=ones(7)); machine="d3d")
+        @test_throws "pass machine" RMPField((name="c", currents=ones(6)))
+        @test_throws "unknown keys" RMPField((name="c", curents=ones(6)); machine="d3d")
+        @test_throws "a coil set is a Dict or NamedTuple" RMPField([1, 2])
+        @test_throws "at least one forcing mode" RMPField(GPEC.ForcingTerms.ForcingMode[])
     end
 
     @testset "rejected keyword combinations" begin
@@ -403,6 +436,68 @@ using HDF5
         @test MatchProblem(kgal; rotation=1.0).rotation == fill(1.0, n)
     end
 
+    @testset "CCC matching" begin
+        ric = solve(equil, riccati; nn=1, wall=wall, ffs_kwargs...)
+        n = length(ric.surfaces)
+        layer = (eta=1e-7, rho=1e-7, rotation=1.0)
+        ggj = solve(MatchProblem(ric; layer...), GGJModel())
+        # Q* = 0, M⊥/M = 1 is the GGJ layer, through CCC's own Wasow basis and splitting solve.
+        @test solve(MatchProblem(ric; layer...), CCCModel(; Qstar=0.0)).bpen ≈ ggj.bpen rtol = 1e-6
+        drift = solve(MatchProblem(ric; layer...), CCCModel(; Qstar=0.05, mperp=1.2))
+        @test drift.closure === :matched && all(isfinite, drift.bpen) && drift.bpen != ggj.bpen
+        @test drift.match.model === CCCModel(; Qstar=0.05, mperp=1.2) && all(p -> p.Qstar == 0.05 && p.mperp == 1.2, drift.match.inner_params)
+        # Without kinetic data CCC needs Q* given.
+        @test_throws "give Qstar, or load kinetic profiles" solve(MatchProblem(ric; layer...), CCCModel())
+        # From kinetic data, ω*ₑ = (2π/χ₁)(T_e n_e′/n_e + T_e′) per unit n, so a flat density and T_e = 1 keV·(1 − ψ/2) give
+        # (2π/χ₁)·(−500 eV); Q* = n·ω*ₑ/Q₀ at each surface.
+        psi = collect(range(0.0, 1.0; length=64))
+        keq = deepcopy(ric.equil)
+        attach_kinetic_profiles!(
+            keq,
+            KineticProfileData(; psi, n_e=fill(5e19, 64), n_i=fill(5e19, 64), T_e=1e3 .* (1 .- psi ./ 2),
+                T_i=1e3 .* (1 .- psi ./ 2), omega_E=fill(2π * 1e3, 64))
+        )
+        ωse = GPEC.InnerLayer.layer_omega_star_e(keq, ric.surfaces)
+        @test ωse ≈ fill(-500 / keq.psio, n) rtol = 1e-6
+        ggj1 = GPEC.InnerLayer.GGJ.ggj_parameters(ric.surfaces[1], keq; eta=1e-7, rho=1e-7, ising=1)
+        p = GPEC.InnerLayer.layer_parameters(CCCModel(), ric.surfaces[1], keq; eta=1e-7, rho=1e-7, ising=1)
+        @test p.ggj === ggj1 && p.mperp == 1.0
+        @test p.Qstar ≈ ric.nlow * ωse[1] / GPEC.InnerLayer.growth_rate_scale(ggj1) rtol = 1e-12
+    end
+
+    @testset "CCC and SLAYER put the electron-frame resonance at the same lab frequency" begin
+        # With s = γ − iω, SLAYER's layer co-rotates with the electrons where ĝ − i·Q_e = 0, and CCC's where Q + i·Q* = 0 (Kim
+        # Eq. 1a). Both drift terms come from the same kinetic data, so at γ = 0 both zeros sit at ω_lab = n·Ω_E + ω*ₑ.
+        ric = solve(equil, riccati; nn=1, wall=wall, ffs_kwargs...)
+        psi = collect(range(0.0, 1.0; length=64))
+        keq = deepcopy(ric.equil)
+        attach_kinetic_profiles!(
+            keq,
+            KineticProfileData(; psi, n_e=fill(5e19, 64), n_i=fill(5e19, 64), T_e=1e3 .* (1 .- psi ./ 2),
+                T_i=1e3 .* (1 .- psi ./ 2), omega_E=fill(2π * 1e3, 64))
+        )
+        TR, DS, IL = GPEC.Tearing, GPEC.Tearing.Dispersion, GPEC.InnerLayer
+        sing = ric.surfaces[1]
+        nn = only(sing.n)
+        slayer_model = SLAYERModel(; P_perp_model=:chi_perp_e)
+        sp = only(TR._tearing_params(slayer_model, keq, [sing], TR._slayer_profiles(keq.kinetic, slayer_model)))
+        cp = IL.layer_parameters(CCCModel(), sing, keq; eta=1e-7, rho=1e-7, ising=1)
+        ω_star_e = -sp.Q_e / sp.tauk                       # SLAYER's ω*ₑ (Q_e = −τ_k·ω*ₑ), the full mode's
+        @test ω_star_e ≈ nn * IL.layer_omega_star_e(keq, [sing])[1] rtol = 1e-10
+        # A linear residual's zero in the real lab frequency ω.
+        zero_of(f) = (f0 = f(0.0); -real(f0 / (f(1.0) - f0)))
+        for Ω_E in (0.0, 2π * 3e3)
+            # SLAYER scans Q_lab = τ_k·ω_lab (γ = 0); its layer sees ĝ = −i·(Q_lab + q_shift).
+            slayer = DS.surface_coupling(slayer_model, sp, 0.0; q_shift=TR._q_shift(sp, Ω_E))
+            ω_slayer = zero_of(ω -> -im * DS.layer_argument(slayer, sp.tauk * ω) - im * sp.Q_e)
+            # CCC's determinant takes the lab-frame s = −i·ω (γ = 0); its layer sees Q = inner_Q(s + i·n·Ω_E).
+            ccc = DS.surface_coupling(CCCModel(), cp, 0.0; omega_E=Ω_E, n=nn)
+            ω_ccc = zero_of(ω -> IL.inner_Q(cp, DS.layer_argument(ccc, -im * ω)) + im * cp.Qstar)
+            @test ω_slayer ≈ nn * Ω_E + ω_star_e rtol = 1e-10
+            @test ω_ccc ≈ nn * Ω_E + ω_star_e rtol = 1e-10
+        end
+    end
+
     @testset "matched inner profiles: opt-in, and parity columns agree across inner models" begin
         mktempdir() do dir
             gal = solve(equil, Galerkin(; nx=32, rpec_flag=true, cut_solution=true); nn=1, ffs_kwargs...)
@@ -434,7 +529,12 @@ using HDF5
             @test matched.closure === :matched
             @test matched.match !== nothing && matched.bpen == matched.match.bpen
             @test matched.wp === nothing && matched.free_boundary === nothing
-            @test matched.solution === nothing    # no Galerkin basis to build a matched ξ from
+            # The matched ξ is built from the Riccati solve's own outer solutions, on its stored grid.
+            @test ric.basis !== nothing && size(ric.basis.xi, 3) == 2 * length(ric.surfaces) + ric.numpert_total
+            @test matched.solution.basis === :unit_edge && matched.solution.psi_store == ric.basis.psi
+            @test matched.solution.u_store[:, :, 1, :] == permutedims(matched.match.xi, (1, 3, 2))
+            # A Riccati basis always carries its cut solution, so the composite inner profiles need no option.
+            @test length(solve(MatchProblem(ric; eta=1e-7, rho=1e-7, rotation=1.0), GGJModel(; real_profiles=true)).match.inner_xi) == length(ric.surfaces)
             # It carries no ideal δW, so no plasma response can be built from it.
             @test_throws ErrorException plasma_response(matched)
             # A matched result is a new solution, not an outer solve to match again.
@@ -463,7 +563,7 @@ using HDF5
             @test matched.match !== nothing
             # The ideal reference keeps the ideal δW (only a :matched closure drops it).
             @test matched.wp === gal.wp && matched.free_boundary === gal.free_boundary
-            @test matched.solution !== nothing && matched.solution.basis === :gal_native
+            @test matched.solution !== nothing && matched.solution.basis === :unit_edge
         end
     end
 
@@ -509,6 +609,40 @@ using HDF5
             end
         end
 
+        @testset "states filled in from the asymptotic series next to each surface" begin
+            ffs_overrides = Dict{String,Any}("singfac_min" => 5e-4, "crossing_fill_points" => 3, "crossing_fill_min" => 2e-5, "vac_flag" => false)
+            mktempdir() do dir
+                reference = GPEC.main([_stage_deck(dir; ffs_overrides=ffs_overrides)]).ffs
+                kwargs = merge(ffs_kwargs, Dict(Symbol(k) => v for (k, v) in ffs_overrides))
+                api = solve(equil, forward; nn=1, wall=wall, kwargs...)
+                @test api.solution.psi_store == reference.solution.psi_store
+                @test api.solution.u_store ≈ reference.solution.u_store rtol = 1e-12
+                # Three states on each side, the closest at crossing_fill_min, and none when switched off.
+                distance(sol, s) = abs.(sol.psi_store .- s.psifac) .* abs(s.n[1] * s.q1)
+                for s in api.surfaces
+                    inside = filter(<(5e-4 * (1 - 1e-9)), distance(api.solution, s))
+                    @test length(inside) == 6 && minimum(inside) ≈ 2e-5
+                end
+                bare = solve(equil, forward; nn=1, wall=wall, merge(kwargs, Dict{Symbol,Any}(:crossing_fill_points => 0))...)
+                @test all(s -> minimum(distance(bare.solution, s)) ≈ 5e-4, bare.surfaces)
+            end
+        end
+
+        @testset "deck tearing under [Tearing] with the CCC layer" begin
+            t = GPEC.tearing_from_deck(
+                Dict{String,Any}("Tearing" => Dict{String,Any}("inner_model" => "CCC"),
+                    "CCC" => Dict{String,Any}("cfl" => 0.1, "Qstar" => [0.05, 0.1], "mperp" => 1.2))
+            )
+            @test t.model isa CCCModel{:ray} && t.model.options == (; cfl=0.1) && t.model.Qstar == [0.05, 0.1] && t.model.mperp == 1.2
+            # The model's deck section round-trips.
+            @test GPEC.toroidal_layer_model(GPEC.deck_sections(t.model), "CCC").Qstar == [0.05, 0.1]
+            # A [CCC] section no stage uses is refused.
+            mktempdir() do dir
+                deck_dir = _stage_deck(dir; extra_sections=Dict{String,Any}("CCC" => Dict{String,Any}("cfl" => 0.1)))
+                @test_throws "[CCC] is set but neither" GPEC.parse_deck(TOML.parsefile(joinpath(deck_dir, "gpec.toml")), deck_dir)
+            end
+        end
+
         @testset "deck matching under [Match]" begin
             layer = (eta=1e-7, rho=1e-7, rotation=1.0)
             # The deck's [Match] section for `n` surfaces and the [GGJ] solver.
@@ -542,6 +676,43 @@ using HDF5
                 @test reference.closure === :matched
                 @test api.bpen ≈ reference.bpen rtol = 1e-12
                 @test api.match.cout ≈ reference.match.cout rtol = 1e-12
+                @test !isempty(api.match.xi)
+                @test api.match.xi ≈ reference.match.xi rtol = 1e-12
+            end
+
+            # The CCC layer under [Match], named by inner_model with its options in [CCC].
+            mktempdir() do dir
+                ric = solve(equil, riccati; nn=1, wall=wall, ffs_kwargs...)
+                n = length(ric.surfaces)
+                api = solve(MatchProblem(ric; layer...), CCCModel(; Qstar=fill(0.05, n), mperp=fill(1.2, n)))
+                sections = Dict{String,Any}("CCC" => Dict{String,Any}("solver" => "ray", "Qstar" => fill(0.05, n), "mperp" => fill(1.2, n)),
+                    "Match" => Dict{String,Any}("inner_model" => "CCC", "eta" => fill(layer.eta, n), "rho" => fill(layer.rho, n),
+                        "rotation" => fill(layer.rotation, n)))
+                reference = GPEC.main([_stage_deck(dir; ffs_overrides=Dict{String,Any}("integrator" => "Riccati"), extra_sections=sections)]).ffs
+
+                @test reference.closure === :matched && reference.match.model isa CCCModel{:ray} && reference.match.model.Qstar == fill(0.05, n)
+                @test api.bpen ≈ reference.bpen rtol = 1e-12
+                @test api.match.cout ≈ reference.match.cout rtol = 1e-12
+            end
+
+            # The CCC layer under [Tearing], named by inner_model with Q* in [CCC]. The run ends below q = 3, since each
+            # evaluation of the 3/1 layer costs many times the 2/1 layer's.
+            mktempdir() do dir
+                ric = solve(equil, riccati; nn=1, wall=wall, ffs_kwargs..., qhigh=2.5)
+                n = length(ric.surfaces)
+                config = TearingConfig(; gamma_range=(1600.0, 2600.0), omega_range=(-1500.0, 1500.0), nre=4, nim=4, amr_passes=1, store_scan=true)
+                api = solve(TearingProblem(ric; eta=fill(1e-7, n), rho=fill(1e-7, n)), CCCModel(; Qstar=fill(0.05, n)); config)
+                search = Dict{String,Any}("gamma_range" => [1600.0, 2600.0], "omega_range" => [-1500.0, 1500.0], "nre" => 4, "nim" => 4, "amr_passes" => 1,
+                    "store_scan" => true)
+                sections = Dict{String,Any}("CCC" => Dict{String,Any}("Qstar" => fill(0.05, n)),
+                    "Tearing" => Dict{String,Any}("inner_model" => "CCC", "eta" => fill(1e-7, n), "rho" => fill(1e-7, n), "search" => search))
+                reference = GPEC.main([_stage_deck(dir; ffs_overrides=Dict{String,Any}("integrator" => "Riccati", "qhigh" => 2.5), extra_sections=sections)]).tearing
+
+                @test n == 1 && reference.model isa CCCModel{:ray} && reference.model.Qstar == api.model.Qstar
+                @test eltype(reference.params) <: GPEC.InnerLayer.CCCParameters && all(p -> p.Qstar == 0.05, reference.params)
+                @test isequal(reference.gamma, api.gamma) && isequal(reference.omega, api.omega)
+                # The box holds no root, so the determinant on the scan grid carries the comparison.
+                @test sort(abs.(only(reference.scan_data).Δ)) ≈ sort(abs.(only(api.scan_data).Δ)) rtol = 1e-8
             end
 
             # A forward solve has no Δ′ to match against, so the deck stops at parse time instead of after the solve.
@@ -608,12 +779,20 @@ using HDF5
                 open(io -> TOML.print(io, ntv_deck), joinpath(dir, "gpec.toml"), "w")
                 reference = GPEC.main([dir])
                 @test reference.kinetic isa KineticForcesResult && reference.kinetic.pe === reference.pe
+                _check_display(reference.kinetic)
 
                 kf = kinetic_torque(reference.pe, GPEC.kinetic_forces_control(ntv_deck))
                 @test sort!(collect(keys(kf.total.method_results))) == sort!(collect(keys(reference.kinetic.total.method_results)))
                 for (method, r) in kf.total.method_results
                     @test r.total_torque == reference.kinetic.total.method_results[method].total_torque
                 end
+
+                # The collision keys reach the torque path: a zero collisionality factor is the collisionless operator.
+                kf_with(kw...) =
+                    kinetic_torque(reference.pe, GPEC.kinetic_forces_control(merge(ntv_deck, Dict("KineticForces" => merge(ntv_deck["KineticForces"], Dict{String,Any}(kw...))))))
+                t_zero = kf_with("nutype" => "zero").total.method_results["fgar"].total_torque
+                @test t_zero != reference.kinetic.total.method_results["fgar"].total_torque
+                @test t_zero ≈ kf_with("collisionality_factor" => 0.0).total.method_results["fgar"].total_torque rtol = 1e-6
                 @test kf.axis_psi_c == reference.kinetic.axis_psi_c
 
                 api_file = joinpath(dir, "api.h5")
@@ -626,6 +805,13 @@ using HDF5
                         @test read(api_h5["KineticForces/Validity/psi_c"]) == read(deck_h5["KineticForces/Validity/psi_c"])
                     end
                 end
+
+                # With qlow above q0 the response starts off axis, and the torque quadrature starts with it.
+                ntv_deck["ForceFreeStates"]["qlow"] = 1.9
+                open(io -> TOML.print(io, ntv_deck), joinpath(dir, "gpec.toml"), "w")
+                raised = GPEC.main([dir])
+                @test raised.pe.psi_grid[1] > ntv_deck["Equilibrium"]["psilow"]
+                @test minimum(raised.kinetic.total.method_results["fgar"].psi_grid) >= raised.pe.psi_grid[1]
             end
         end
     end
