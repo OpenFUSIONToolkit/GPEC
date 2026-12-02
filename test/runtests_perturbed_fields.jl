@@ -56,9 +56,10 @@ include("h5_metadata_check.jl")
                 δB.plasma.helicity, δB.plasma.n_modes, δB.plasma.mtheta, (;))
             @test_throws ArgumentError δB.plasma + other_surf
             # singular_surfaces needs the singular coupling, off in this deck
-            @test_throws ErrorException GPE.perturbed_fields_from_deck(Dict{String,Any}(
-                "PerturbedEquilibrium" => Dict{String,Any}("compute_singular_coupling" => false),
-                "PerturbedFields" => Dict{String,Any}("singular_surfaces" => true)), dir)
+            @test_throws ErrorException GPE.perturbed_fields_from_deck(
+                Dict{String,Any}(
+                    "PerturbedEquilibrium" => Dict{String,Any}("compute_singular_coupling" => false),
+                    "PerturbedFields" => Dict{String,Any}("singular_surfaces" => true)), dir)
         end
 
         @testset "Operators cached on the response" begin
@@ -265,9 +266,9 @@ include("h5_metadata_check.jl")
             h5open(path, "r") do h5
                 g = h5["PerturbedFields"]
                 @test isempty(_collect_metadata_violations(g))
-                @test keys(g) ⊇ ["plasma", "coil", "total", "Points", "Operator"] && !haskey(g, "equilibrium")
+                @test keys(g) ⊇ ["Plasma", "Coil", "Total", "Points", "Operator"] && !haskey(g, "Equilibrium")
                 ng = length(grid.R)
-                @test vec(read(g["total/B_phi"])) == Ht.B_ϕ[1:ng, 1] && read(g["Points/coil/B_R"])[:, 1] == Hc.B_R[(ng+1):end, 1]
+                @test vec(read(g["Total/B_phi"])) == Ht.B_ϕ[1:ng, 1] && read(g["Points/Coil/B_R"])[:, 1] == Hc.B_R[(ng+1):end, 1]
                 @test read(g["helicity"]) == δC.total.helicity
             end
         end
@@ -276,20 +277,29 @@ include("h5_metadata_check.jl")
             h5open(joinpath(dir, "gpec.h5"), "r") do h5
                 g = h5["PerturbedFields"]
                 @test isempty(_collect_metadata_violations(g))
-                @test keys(g) ⊇ ["plasma", "equilibrium", "Points", "Operator"]
+                # Every group under PerturbedFields/ follows docs/development/hdf5-conventions.md CamelCase naming
+                function check_camel(node)
+                    for k in keys(node)
+                        node[k] isa HDF5.Group || continue
+                        @test occursin(r"^[A-Z][A-Za-z0-9]*$", k)
+                        check_camel(node[k])
+                    end
+                end
+                check_camel(g)
+                @test keys(g) ⊇ ["Plasma", "Equilibrium", "Points", "Operator"]
                 @test read(g["n"]) == [1] && read(g["R"]) == grid.axes[1] && vec(read(g["region"])) == H.region
-                @test vec(read(g["plasma/B_R"])) == H.B_R[:, 1]
-                @test read(g["equilibrium/B_phi"]) isa Matrix{Float64} && size(read(g["equilibrium/B_Z"])) == (24, 32)
+                @test vec(read(g["Plasma/B_R"])) == H.B_R[:, 1]
+                @test read(g["Equilibrium/B_phi"]) isa Matrix{Float64} && size(read(g["Equilibrium/B_Z"])) == (24, 32)
                 # The plasma part rebuilt from the file alone reproduces the point-set fields
                 f = PE.read_perturbed_field(h5)
                 Hf = PE.harmonics(f, read(g["Points/R"]), read(g["Points/Z"]))
-                @test Hf.B_R ≈ read(g["Points/plasma/B_R"]) rtol = 1e-12
+                @test Hf.B_R ≈ read(g["Points/Plasma/B_R"]) rtol = 1e-12
                 @test Hf.region == read(g["Points/region"]) == [1, 1, 0]
             end
             # Re-saving to the same file overwrites PerturbedFields/ cleanly
             h5open(joinpath(dir, "gpec.h5"), "r+") do h5
                 PE.save_to_hdf5(h5, δB; grid, points=pts, parts=[:plasma, :equilibrium])
-                @test haskey(h5["PerturbedFields"], "plasma") && haskey(h5["PerturbedFields"], "equilibrium")
+                @test haskey(h5["PerturbedFields"], "Plasma") && haskey(h5["PerturbedFields"], "Equilibrium")
             end
         end
 
@@ -302,7 +312,7 @@ include("h5_metadata_check.jl")
             replay = GPE.main([joinpath(dir, "gpec.h5"), "--output-dir", joinpath(dir, "replay")])
             @test PE.harmonics(replay.perturbed_field.plasma, grid).B_R ≈ H.B_R
             @test PE.harmonics(replay.perturbed_field.plasma, pts).B_R ≈ PE.harmonics(δB.plasma, pts).B_R
-            h5open(f -> (@test read(f["PerturbedFields/equilibrium/B_R"]) ≈ h5read(joinpath(dir, "gpec.h5"), "PerturbedFields/equilibrium/B_R")),
+            h5open(f -> (@test read(f["PerturbedFields/Equilibrium/B_R"]) ≈ h5read(joinpath(dir, "gpec.h5"), "PerturbedFields/Equilibrium/B_R")),
                 joinpath(dir, "replay", "gpec_rerun.h5"))
         end
     end

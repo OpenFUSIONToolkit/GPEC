@@ -259,9 +259,9 @@ nZ = 128
 # singular_surfaces = true                  # also the resonant fields, under PerturbedFields/Singular (needs compute_singular_coupling)
 ```
 
-`PerturbedFields/` holds the axes `R`, `Z`, `region`, `n` and `helicity`, each part's `B_R`, `B_Z`, `B_phi`
-`[nR × nZ × nn]` (the equilibrium's real `[nR × nZ]`), the same at the point set under `Points/`, and the plasma part's
-flux and operators under `Operator/`, from which
+`PerturbedFields/` holds the axes `R`, `Z`, `region`, `n` and `helicity`, each part's `B_R`, `B_Z`, `B_phi` under its
+CamelCase group (`Plasma/`, `Coil/`, `Total/` `[nR × nZ × nn]`, `Equilibrium/` real `[nR × nZ]`), the same at the point
+set under `Points/`, and the plasma part's flux and operators under `Operator/`, from which
 [`read_perturbed_field`](@ref GeneralizedPerturbedEquilibrium.PerturbedEquilibrium.read_perturbed_field) rebuilds that
 part to evaluate at new points without rerunning:
 
