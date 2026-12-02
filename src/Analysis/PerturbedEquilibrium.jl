@@ -10,7 +10,7 @@ module PerturbedEquilibrium
 using HDF5
 
 using ..Analysis: register!, _require, _can, capabilities, REASONS, _draw
-import ...PerturbedEquilibrium: PerturbedEquilibriumState, PlasmaResponse, dominant_coupling
+import ...PerturbedEquilibrium: PerturbedEquilibriumState, PlasmaResponse, dominant_coupling, vacuum_resonant_field
 import ..CoilForcing: plot_control_surface, _control_surface_data, _equil_helicity
 
 const Source = Union{AbstractString,PerturbedEquilibriumState}
@@ -325,24 +325,26 @@ function _boundary_displacement(pe::PerturbedEquilibriumState; phi=0.0, ntheta=7
     return (; R=first.(pts), Z=last.(pts), xi)
 end
 
-# Island chains at toroidal angle φ between ψ_s ∓ (w/2)|cos(ξ/2)|, ξ = 2π m θ + n (ν − φ) + α with α the phase of `field`
-# on that surface, in (θ, ψ_N) and as (R, Z) polygons; ψ is clipped to the last flux surface.
+# Island chains between ψ_s ∓ (w/2)|cos(ξ/2)|, ξ = mθ − nζ + α with α the phase of `field` on that surface: against the
+# helical angle mθ − nζ (O-point at −α), and as (R, Z) polygons at toroidal angle φ; ψ is clipped to the last flux surface.
 function _island_chains(pe::PerturbedEquilibriumState, halfwidth, field; phi=0.0, ntheta=1440)
     resp = pe.response
     equil = resp.ffs.equil
     psimax = pe.psi_grid[end]
     hint = (Ref(1), Ref(1))
     θs = collect(range(0, 1; length=ntheta + 1))
+    helical = collect(range(-180, 180; length=721))
     chains = NamedTuple[]
     for row in eachindex(resp.rational_psi)
         psis, m, n, w = resp.rational_psi[row], resp.rational_m_res[row], resp.rational_n[row], halfwidth[row]
         w > 0 || continue
         α = angle(field[row])
-        half = [w * abs(cos((2π * m * θ + n * (equil.rzphi_nu((psis, θ); hint) - phi) + α) / 2)) for θ in θs]
-        lo, hi = clamp.(psis .- half, 0.0, psimax), clamp.(psis .+ half, 0.0, psimax)
-        outer = [_rz(equil, p, θ, hint) for (p, θ) in zip(hi, θs)]
-        inner = [_rz(equil, p, θ, hint) for (p, θ) in zip(lo, θs)]
-        push!(chains, (; label="$m/$n", psis, w, theta=360 .* θs .- 180, lo, hi, polygon=vcat(outer, reverse(inner))))
+        band(half) = (clamp.(psis .- half, 0.0, psimax), clamp.(psis .+ half, 0.0, psimax))
+        lo, hi = band([w * abs(cos((deg2rad(h) + α) / 2)) for h in helical])
+        rlo, rhi = band([w * abs(cos((2π * m * θ + n * (equil.rzphi_nu((psis, θ); hint) - phi) + α) / 2)) for θ in θs])
+        outer = [_rz(equil, p, θ, hint) for (p, θ) in zip(rhi, θs)]
+        inner = [_rz(equil, p, θ, hint) for (p, θ) in zip(rlo, θs)]
+        push!(chains, (; label="$m/$n", psis, w, helical, lo, hi, polygon=vcat(outer, reverse(inner))))
     end
     return (; chains, phi, surfaces=[_outline(equil, p * psimax) for p in range(0.1, 1; length=10)])
 end
@@ -383,10 +385,10 @@ function plot_perturbed_field_rz(pe::PerturbedEquilibriumState; component=:b_n, 
 end
 
 """
-    plot_effective_islands(pe; asymptotic=nothing, phi=0.0, save_path=nothing)
+    plot_effective_islands(pe; asymptotic=nothing, vacuum=false, phi=0.0, save_path=nothing)
 
-Plot the island chains the effective resonant flux would open, in (θ, ψ_N) and on the poloidal plane at toroidal angle
-φ, with each chain's half-width w/2 (in ψ_N) listed. The chains take the phase of the stored effective field.
+Plot the island chains the effective resonant flux would open, against the helical angle mθ − nζ and on the poloidal
+plane at toroidal angle φ, with each chain's half-width w/2 (in ψ_N) listed. The chains take the phase of the stored effective field.
 
 ### Arguments
 
@@ -396,6 +398,8 @@ Plot the island chains the effective resonant flux would open, in (θ, ψ_N) and
 
   - `asymptotic`: Use the coupling from the asymptotic small solution (the `_asymptotic` outputs) instead of the finite-width
     jump (default: the asymptotic set when the result carries only that one, as a matched result does)
+  - `vacuum`: Also outline the islands the coils alone would open, with no plasma response; needs a coil forcing
+    (default: `false`)
   - `phi`: Toroidal angle in radians (default: `0.0`)
   - `save_path`: If given, save the figure to this path (default: `nothing`)
 
@@ -403,17 +407,25 @@ Plot the island chains the effective resonant flux would open, in (θ, ψ_N) and
 
 A Makie `Figure`.
 """
-function plot_effective_islands(pe::PerturbedEquilibriumState; asymptotic::Union{Nothing,Bool}=nothing, phi=0.0, save_path=nothing)
+function plot_effective_islands(pe::PerturbedEquilibriumState; asymptotic::Union{Nothing,Bool}=nothing, vacuum::Bool=false, phi=0.0, save_path=nothing)
     _require(plot_effective_islands, pe)
     d = _coupling_data(pe, asymptotic)
     title = d.asymptotic ? "Effective islands (asymptotic)" : "Effective islands"
-    return _draw(_plot_islands, _island_chains(pe, d.island_hw, d.field; phi), title; save_path)
+    return _draw(_plot_islands, _island_chains(pe, d.island_hw, d.field; phi), title; vacuum=_vacuum_chains(pe, vacuum; phi), save_path)
+end
+
+# The islands the coils alone would open, or nothing.
+function _vacuum_chains(pe, vacuum; phi)
+    vacuum || return nothing
+    v = vacuum_resonant_field(pe)
+    return _island_chains(pe, v.island_half_width, v.field; phi)
 end
 
 """
-    plot_islands(pe; asymptotic=nothing, phi=0.0, save_path=nothing)
+    plot_islands(pe; asymptotic=nothing, vacuum=false, phi=0.0, save_path=nothing)
 
-Plot the island chains of the penetrated field over those the effective resonant flux would open, in (θ, ψ_N) and on the
+Plot the island chains of the penetrated field over those the effective resonant flux would open, against the helical
+angle mθ − nζ and on the
 poloidal plane at toroidal angle φ. The penetrated half-width scales from the effective one as w² ∝ |b̄|:
 w_pen = w_eff √(|b̄_pen| / |b̄_res|). Each chain takes the phase of its own field.
 
@@ -425,6 +437,8 @@ w_pen = w_eff √(|b̄_pen| / |b̄_res|). Each chain takes the phase of its own 
 
   - `asymptotic`: Use the effective coupling from the asymptotic small solution (the `_asymptotic` outputs) instead of the
     finite-width jump (default: the asymptotic set when the result carries only that one, as a matched result does)
+  - `vacuum`: Also outline the islands the coils alone would open, with no plasma response; needs a coil forcing
+    (default: `false`)
   - `phi`: Toroidal angle in radians (default: `0.0`)
   - `save_path`: If given, save the figure to this path (default: `nothing`)
 
@@ -432,13 +446,14 @@ w_pen = w_eff √(|b̄_pen| / |b̄_res|). Each chain takes the phase of its own 
 
 A Makie `Figure`.
 """
-function plot_islands(pe::PerturbedEquilibriumState; asymptotic::Union{Nothing,Bool}=nothing, phi=0.0, save_path=nothing)
+function plot_islands(pe::PerturbedEquilibriumState; asymptotic::Union{Nothing,Bool}=nothing, vacuum::Bool=false, phi=0.0, save_path=nothing)
     _require(plot_islands, pe)
     d = _coupling_data(pe, asymptotic)
     pen = pe.penetrated_area_weighted_field
     w_pen = d.island_hw .* sqrt.(abs.(pen) ./ max.(abs.(d.field), floatmin()))
     effective = _island_chains(pe, d.island_hw, d.field; phi)
-    return _draw(_plot_islands, _island_chains(pe, w_pen, pen; phi), "Penetrated and effective islands"; effective, save_path)
+    return _draw(_plot_islands, _island_chains(pe, w_pen, pen; phi), "Penetrated and effective islands"; effective,
+        vacuum=_vacuum_chains(pe, vacuum; phi), save_path)
 end
 
 # The coupling matrices a response can carry, by their name without the `C_` prefix.

@@ -610,3 +610,35 @@ function island_diagnostics(island_width_sq::AbstractVector, rational_psi::Abstr
     end
     return island_half_width, chirikov_parameter
 end
+
+"""
+    vacuum_resonant_field(pe) -> (; field, island_half_width)
+
+The coils' own resonant field on each rational row, with no plasma response (Fortran `gpout_vsingfld`).
+
+  - `field[row]` - the resonant harmonic of the coils' area-weighted normal field on that surface, in T
+  - `island_half_width[row]` - w/2 in ψ_N of the island that field would open
+
+Needs a coil forcing: a spectrum or file forcing is known only on the control surface.
+"""
+function vacuum_resonant_field(pe::PerturbedEquilibriumState)
+    resp = pe.response
+    ffs = resp.ffs
+    equil = ffs.equil
+    pe.forcing === nothing && throw(ArgumentError("the vacuum resonant field needs the run's forcing"))
+    chi1 = 2π * equil.psio
+    by_surface = Dict{Int,Vector{ForcingMode}}()
+    field = zeros(ComplexF64, length(resp.rational_psi))
+    island_half_width = zeros(length(resp.rational_psi))
+    for row in eachindex(resp.rational_psi)
+        s = resp.rational_surface_idx[row]
+        surf = ffs.surfaces[s]
+        modes = get!(() -> first(materialize_forcing_modes(ffs, pe.forcing; preloaded_coil_sets=pe.coil_sets, psi=surf.psifac)), by_surface, s)
+        m, n = resp.rational_m_res[row], resp.rational_n[row]
+        k = findfirst(mode -> mode.m == m && mode.n == n, modes)
+        flux = k === nothing ? zero(ComplexF64) : modes[k].amplitude
+        field[row] = flux / compute_surface_area(equil, surf.psifac)
+        island_half_width[row] = sqrt(abs(4 * flux / (2π * abs(n) * surf.q1 * chi1)))
+    end
+    return (; field, island_half_width)
+end

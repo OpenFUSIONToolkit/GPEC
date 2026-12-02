@@ -163,7 +163,7 @@ function compute_perturbed_equilibrium(
 end
 
 """
-    materialize_forcing_modes(ffs, forcing; preloaded_coil_sets=CoilSet[], verbose=false)
+    materialize_forcing_modes(ffs, forcing; preloaded_coil_sets=CoilSet[], psi=ffs.psilim, verbose=false)
         -> (modes::Vector{ForcingMode}, coil_sets::Vector{CoilSet})
 
 Pure computation of the control-surface forcing spectrum: turn a forcing description into
@@ -171,15 +171,17 @@ fresh `ForcingMode`s, for every toroidal mode of the solve and in the unit-norm 
 the response step consumes. Nothing is mutated — the caller owns where the result lands.
 
 Coil formats build the geometry (or reuse `preloaded_coil_sets` from the gpec.h5 replay
-path) and integrate the Biot-Savart field on the control surface; file formats read the
+path) and integrate the Biot-Savart field on the flux surface `psi`; file formats read the
 modes from `forcing_data_file` and convert their normalization onto the run's `mlow:mhigh`. Both branches evaluate on
-`ffs.psilim`, the integration limit. The second return value is the coil geometry actually
-used (empty for file formats), which the writer snapshots for replay.
+`ffs.psilim`, the integration limit, by default; only coil formats can evaluate inside it, giving the coils' vacuum
+field there. The second return value is the coil geometry actually used (empty for file formats), which the writer
+snapshots for replay.
 """
 function materialize_forcing_modes(
     ffs::ForceFreeStatesResult,
     forcing::ForcingTerms.ForcingTermsControl;
     preloaded_coil_sets::Vector{ForcingTerms.CoilSet}=ForcingTerms.CoilSet[],
+    psi::Float64=ffs.psilim,
     verbose::Bool=false
 )
     equil = ffs.equil
@@ -194,11 +196,12 @@ function materialize_forcing_modes(
             modes_n = ForcingMode[]
             ForcingTerms.compute_coil_forcing_modes!(
                 modes_n, coil_sets, equil, cfg, n, ffs.mlow, ffs.mhigh;
-                psi=ffs.psilim, verbose=verbose
+                psi, verbose=verbose
             )
             append!(modes, modes_n)
         end
     else
+        psi == ffs.psilim || throw(ArgumentError("a $(forcing.forcing_data_format) forcing is known only on the control surface"))
         file_modes = ForcingMode[]
         norm_tag = load_forcing_data!(file_modes, forcing.forcing_data_file, forcing.forcing_data_format, verbose)
         for n in ffs.nlow:ffs.nhigh
@@ -232,7 +235,8 @@ end
 Materialize a spectrum-literal leaf: fresh copies of its unit-norm modes, weighted. Nothing is read
 or integrated, and no coil geometry is produced.
 """
-function materialize_forcing_modes(::ForceFreeStatesResult, rmp::ForcingTerms.RMPSpectrum; kwargs...)
+function materialize_forcing_modes(ffs::ForceFreeStatesResult, rmp::ForcingTerms.RMPSpectrum; psi::Float64=ffs.psilim, kwargs...)
+    psi == ffs.psilim || throw(ArgumentError("a spectrum forcing is known only on the control surface"))
     return [ForcingMode(; n=mode.n, m=mode.m, amplitude=rmp.scale * mode.amplitude) for mode in rmp.modes], ForcingTerms.CoilSet[]
 end
 
@@ -245,11 +249,12 @@ every coil-format leaf is concatenated in the second return value; `preloaded_co
 """
 function materialize_forcing_modes(ffs::ForceFreeStatesResult, rmp::ForcingTerms.RMPFieldSum;
     preloaded_coil_sets::Vector{ForcingTerms.CoilSet}=ForcingTerms.CoilSet[],
+    psi::Float64=ffs.psilim,
     verbose::Bool=false)
     amplitudes = Dict{Tuple{Int,Int},ComplexF64}()
     coil_sets = ForcingTerms.CoilSet[]
     for term in rmp.terms
-        term_modes, term_coils = materialize_forcing_modes(ffs, term; verbose=verbose)
+        term_modes, term_coils = materialize_forcing_modes(ffs, term; psi, verbose=verbose)
         for mode in term_modes
             key = (mode.n, mode.m)
             amplitudes[key] = get(amplitudes, key, 0.0 + 0.0im) + mode.amplitude
