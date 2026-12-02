@@ -832,10 +832,10 @@ include("display_check.jl")
                 Hp = harmonics(δB.plasma, [1.45, 0.9], [0.0, 0.0])
                 h5open(joinpath(dir, "gpec.h5"), "r") do h5
                     @test read(h5["PerturbedFields/R"]) == grid.axes[1] && read(h5["PerturbedFields/Z"]) == grid.axes[2]
-                    @test vec(read(h5["PerturbedFields/plasma/B_R"])) ≈ H.B_R[:, 1] rtol = 1e-12
-                    @test vec(read(h5["PerturbedFields/plasma/B_phi"])) ≈ H.B_ϕ[:, 1] rtol = 1e-12
+                    @test vec(read(h5["PerturbedFields/Plasma/B_R"])) ≈ H.B_R[:, 1] rtol = 1e-12
+                    @test vec(read(h5["PerturbedFields/Plasma/B_phi"])) ≈ H.B_ϕ[:, 1] rtol = 1e-12
                     @test read(h5["PerturbedFields/Points/R"]) == [1.45, 0.9]
-                    @test read(h5["PerturbedFields/Points/plasma/B_R"]) ≈ Hp.B_R rtol = 1e-12
+                    @test read(h5["PerturbedFields/Points/Plasma/B_R"]) ≈ Hp.B_R rtol = 1e-12
                 end
                 @test harmonics(reference.perturbed_field.plasma, grid).B_R ≈ H.B_R rtol = 1e-12
             end

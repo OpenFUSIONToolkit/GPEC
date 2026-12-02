@@ -74,7 +74,7 @@ include("h5_metadata_check.jl")
         @testset "Parts, regions and grid" begin
             @test size(H.B_R) == (24 * 32, 1) && H.n_modes == [1] && δB.coil === nothing
             @test count(==(1), H.region) > 0 && count(==(0), H.region) > 0
-            @test all(iszero, H.B_R[H.region .== 0, :])
+            @test all(iszero, H.B_R[H.region.==0, :])
             # The default box pads the plasma: every edge point is vacuum
             region = reshape(H.region, 24, 32)
             @test all(==(1), vcat(region[[1, end], :][:], region[:, [1, end]][:]))
@@ -380,7 +380,7 @@ end
                 jump = χ[1:M] .- χ[(M+1):end]
                 θ = 2π .* (0:(M-1)) ./ M
                 proj = [sum(jump .* cis.(-(k .* θ) .- c.ν)) for k in ffs.mlow:ffs.mhigh] ./ M
-                @test maximum(abs, proj[(ffs.mlow:ffs.mhigh) .!= m]) / abs(proj[m-ffs.mlow+1]) < 1e-4
+                @test maximum(abs, proj[(ffs.mlow:ffs.mhigh).!=m]) / abs(proj[m-ffs.mlow+1]) < 1e-4
                 @test proj[m-ffs.mlow+1] ≈ μ₀ * pe.resonant_current[row] / (2π * resp.rational_n[row]) rtol = 1e-4
             end
         end
