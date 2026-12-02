@@ -92,3 +92,10 @@ nutype = "harmonic"                     # Collision operator
 f0type = "maxwellian"                   # Equilibrium distribution
 atol_pitch = 1e-9                       # Absolute tolerance for the pitch integration (median-normalized kernel)
 axis_validity_suppression = true        # Suppress kinetic terms inside the near-axis orbit-width validity limit
+
+# Uncomment to evaluate off-surface perturbed, coil, total, equilibrium, and resonant-sheet fields on an R–Z grid
+# [PerturbedFields]
+# parts = ["plasma", "coil", "total", "equilibrium"] # Field parts to write under PerturbedFields/{Plasma,Coil,Total,Equilibrium}
+# nR = 128                                           # Grid points in R
+# nZ = 128                                           # Grid points in Z
+# singular_surfaces = true                           # Also evaluate resonant shielding current sheets under PerturbedFields/Singular
