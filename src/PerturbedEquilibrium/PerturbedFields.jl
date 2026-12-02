@@ -93,11 +93,12 @@ struct _CoilSource <: _FieldSource
 end
 _CoilSource(pe::PerturbedEquilibriumState) = _CoilSource(pe, IdDict{Any,Any}())
 
-_harmonics(s::_CoilSource, R, Z, region) = map(_n_modes(s.pe)) do n
-    X = _coil_field(s.pe.response.ffs, s.pe.forcing, n, collect(Float64, R), collect(Float64, Z);
-        preloaded_coil_sets=s.pe.coil_sets, cache=s.cache)
-    n => (X.B_R, X.B_φ, X.B_Z)
-end
+_harmonics(s::_CoilSource, R, Z, region) =
+    map(_n_modes(s.pe)) do n
+        X = _coil_field(s.pe.response.ffs, s.pe.forcing, n, collect(Float64, R), collect(Float64, Z);
+            preloaded_coil_sets=s.pe.coil_sets, cache=s.cache)
+        n => (X.B_R, X.B_φ, X.B_Z)
+    end
 
 # Perturbed field b of the response at the plasma-region points
 struct _InteriorSource <: _FieldSource
@@ -112,7 +113,7 @@ function _harmonics(s::_InteriorSource, R, Z, region)
     isempty(inside) && return [n => (zeros(ComplexF64, length(R)), zeros(ComplexF64, length(R)), zeros(ComplexF64, length(R))) for n in ns]
     coords = _flux_coordinates(s.pe, R[inside], Z[inside]; seeds=s.seeds[])
     fields = _interior_fields(s.pe, coords, ns)
-    full(x) = (v=zeros(ComplexF64, length(R)); v[inside].=x; v)
+    full(x) = (v = zeros(ComplexF64, length(R)); v[inside] .= x; v)
     return [n => (full(X.B_R), full(X.B_φ), full(X.B_Z)) for (n, X) in zip(ns, fields)]
 end
 
@@ -190,7 +191,7 @@ field_grid(f::MagneticField; kwargs...) = field_grid(f.surface; kwargs...)
     harmonics(f, R, Z; cache=IdDict()) / harmonics(f, targets) -> (; n_modes, B_R, B_ϕ, B_Z, region)
 
 Complex amplitudes `[npoint × nn]` ∝ e^{i(mθ − nϕ)} on ϕ = 0, with ϕ = −helicity·φ JPEC's toroidal angle and `B_ϕ` along it
-(`n = 0` for the equilibrium). A probe at machine angle φ reads Re[X·e^{inhφ}] (h the helicity), and `B_φ = −h·B_ϕ`.
+(`n = 0` for the equilibrium). A probe at machine angle φ reads `Re[X·e^{inhφ}]` (`h` the helicity), and `B_φ = −h·B_ϕ`.
 Fields evaluated at the same points with one `cache` compute each shared source once.
 """
 function harmonics(f::MagneticField, R::AbstractVector, Z::AbstractVector; cache::IdDict=IdDict())
@@ -301,7 +302,7 @@ _helicity(ffs) = ffs.equil.params.bt_sign * ffs.equil.params.ip_sign
     perturbed_field(pe; mtheta=mtheta_vacuum) -> PerturbedField
 
 The perturbed field of `pe` off the flux surfaces, its parts and the equilibrium field ([`PerturbedField`](@ref)). No
-wall, as in the response. Inside the plasma `total` is `pe.b_modes` in m ∈ [mlow, mhigh] (Fortran `brzphi`), each point's
+wall, as in the response. Inside the plasma `total` is `pe.b_modes` in `m ∈ [mlow, mhigh]` (Fortran `brzphi`), each point's
 (ψ, θ) by Newton inversion of the equilibrium map; across the plasma surface its normal flux is continuous in those
 harmonics. The coil field is NaN within R/256 of a wire.
 """
@@ -465,7 +466,7 @@ function _flux_coordinates(pe::PerturbedEquilibriumState, R, Z; seeds=_flux_seed
     # so only misses outside the core (clamped onto the outer edge S_p) are warned.
     tol = 1e-6 * maximum(s -> hypot(s[3] - equil.ro, s[4] - equil.zo), seeds[end, :])
     off = [residual[k] for k in eachindex(residual) if residual[k] > tol && psi[k] > pe.psi_grid[1]]
-    !isempty(off) && @warn "$(length(off)) plasma-region points lie off the equilibrium map by up to $(maximum(off)) m" maxlog=1
+    !isempty(off) && @warn "$(length(off)) plasma-region points lie off the equilibrium map by up to $(maximum(off)) m" maxlog = 1
     return (; psi, theta, residual)
 end
 

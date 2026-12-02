@@ -218,7 +218,7 @@ angle (`helicity = bt_sign·ip_sign`; the machine angle when it is −1) and `B_
 `Re[X·e^{in·helicity·φ}]`, and `B_φ = −helicity·B_ϕ`. Fields add, and fields are in tesla.
 
 Each field is a sum of sources, each kept where it is physical: the vacuum solution of the control-surface flux
-(see [Off-Surface Vacuum Field (2D)](@ref) for the method and its accuracy), the coil field, the response's `b`
+(see [Off-Surface Vacuum Field Evaluation](@ref) for the method), the coil field, the response's `b`
 inside the plasma and the equilibrium. The control-surface vacuum solve
 ([`perturbed_field_operators`](@ref GeneralizedPerturbedEquilibrium.PerturbedEquilibrium.perturbed_field_operators), one
 no-wall solve per toroidal mode; a deck's wall enters only the stability energies) does not depend on the forcing: it is
