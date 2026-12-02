@@ -112,7 +112,7 @@ function _harmonics(s::_InteriorSource, R, Z, region)
     isempty(inside) && return [n => (zeros(ComplexF64, length(R)), zeros(ComplexF64, length(R)), zeros(ComplexF64, length(R))) for n in ns]
     coords = _flux_coordinates(s.pe, R[inside], Z[inside]; seeds=s.seeds[])
     fields = _interior_fields(s.pe, coords, ns)
-    full(x) = (v = zeros(ComplexF64, length(R)); v[inside] .= x; v)
+    full(x) = (v=zeros(ComplexF64, length(R)); v[inside].=x; v)
     return [n => (full(X.B_R), full(X.B_φ), full(X.B_Z)) for (n, X) in zip(ns, fields)]
 end
 
@@ -228,7 +228,7 @@ function (f::MagneticField)(T::FieldTargets)
     if T.axes === nothing
         ph = cis.(h .* T.φ .* H.n_modes')
         syn(X) = vec(sum(real.(X .* ph); dims=2))
-        return (; B_R=syn(H.B_R), B_φ=-h .* syn(H.B_ϕ), B_Z=syn(H.B_Z), region=H.region)
+        return (; B_R=syn(H.B_R), B_φ=(-h .* syn(H.B_ϕ)), B_Z=syn(H.B_Z), region=H.region)
     end
     nR, nZ = length.(T.axes)
     B_R, B_ϕ, B_Z = map((H.B_R, H.B_ϕ, H.B_Z)) do X
@@ -238,7 +238,7 @@ function (f::MagneticField)(T::FieldTargets)
         end
         A
     end
-    return (; B_R, B_φ=-h .* B_ϕ, B_Z, region=reshape(H.region, nR, nZ))
+    return (; B_R, B_φ=(-h .* B_ϕ), B_Z, region=reshape(H.region, nR, nZ))
 end
 
 """
@@ -287,7 +287,8 @@ for comparisons with Fortran `vbrzphi`/`vvbrzphi`, the response alone (`:surface
 function control_surface_flux(pe::PerturbedEquilibriumState, which::Symbol=:plasma)
     resp = pe.response
     isempty(pe.response_b_rootarea) && throw(ArgumentError("perturbed fields need the plasma response (a free-boundary solve)"))
-    b = which === :surface_total ? pe.response_b_rootarea :
+    b =
+        which === :surface_total ? pe.response_b_rootarea :
         which === :surface_external ? pe.forcing_b_rootarea :
         which === :plasma ? pe.response_b_rootarea .- pe.forcing_b_rootarea :
         throw(ArgumentError("unknown control-surface flux :$which (known: plasma, surface_total, surface_external)"))
@@ -560,7 +561,8 @@ function save_to_hdf5(parent::Union{HDF5.File,HDF5.Group}, δB::PerturbedField; 
             g["region"] = reshape(H.region[1:ng], nR, nZ)
             np > 0 && (pts["region"] = H.region[(ng+1):end])
         end
-        gp, pp = create_group(g, String(p)), np > 0 ? create_group(pts, String(p)) : nothing
+        grp = uppercasefirst(String(p))
+        gp, pp = create_group(g, grp), np > 0 ? create_group(pts, grp) : nothing
         for (name, X) in (("B_R", H.B_R), ("B_Z", H.B_Z), ("B_phi", H.B_ϕ))
             X = p === :equilibrium ? real.(X[:, 1]) : X
             gp[name] = p === :equilibrium ? reshape(X[1:ng], nR, nZ) : reshape(X[1:ng, :], nR, nZ, :)
@@ -642,17 +644,27 @@ const PERTURBED_FIELDS_H5_ANNOTATIONS = vcat(
         "PerturbedFields/Singular/n" => (; long_name="toroidal mode number of each row", units="1", dims=("row",)),
         "PerturbedFields/Singular/psi" => (; long_name="normalized flux ψ_s of each row's surface", units="1", dims=("row",)),
         "PerturbedFields/Singular/current" => (; long_name="resonant surface current of each row", units="A", dims=("row",)),
-        "PerturbedFields/Singular/flux" => (; long_name="normal-flux harmonics Φ_m of each row's sheet on ψ_s", units="Wb", dims=("m", "row")),
+        "PerturbedFields/Singular/flux" => (; long_name="normal-flux harmonics Φ_m of each row's sheet on ψ_s", units="Wb", dims=("m", "row"))
     ],
-    ["PerturbedFields/Singular/$c" => (; long_name="field $c of each row's resonant current sheet (outside and inside ψ_s), $_FRAME, n of the row",
-        units="T", dims=("R", "Z", "row"), _GRID.attach) for c in ("B_R", "B_Z", "B_phi")],
-    ["PerturbedFields/Singular/Points/$c" => (; long_name="field $c of each row's resonant current sheet at each point", units="T", dims=("point", "row"))
-     for c in ("B_R", "B_Z", "B_phi")],
-    ["PerturbedFields/$p/$c" => (; long_name="$p field $c, $_FRAME; B_phi along ϕ", units="T", _GRID...) for p in _PERTURBED_PARTS
-     for c in ("B_R", "B_Z", "B_phi")],
-    ["PerturbedFields/Points/$p/$c" => (; long_name="$p field $c at each point", units="T", dims=("point", "n")) for p in _PERTURBED_PARTS
-     for c in ("B_R", "B_Z", "B_phi")],
-    ["PerturbedFields/equilibrium/$c" => (; long_name="equilibrium field $c (n = 0); B_phi along ϕ = −helicity·φ_machine", units="T",
-        dims=("R", "Z"), _GRID.attach) for c in ("B_R", "B_Z", "B_phi")],
-    ["PerturbedFields/Points/equilibrium/$c" => (; long_name="equilibrium field $c at each point", units="T", dims=("point",))
+    [
+        "PerturbedFields/Singular/$c" => (; long_name="field $c of each row's resonant current sheet (outside and inside ψ_s), $_FRAME, n of the row",
+            units="T", dims=("R", "Z", "row"), _GRID.attach) for c in ("B_R", "B_Z", "B_phi")
+    ],
+    [
+        "PerturbedFields/Singular/Points/$c" => (; long_name="field $c of each row's resonant current sheet at each point", units="T", dims=("point", "row"))
+        for c in ("B_R", "B_Z", "B_phi")
+    ],
+    [
+        "PerturbedFields/$(uppercasefirst(p))/$c" => (; long_name="$p field $c, $_FRAME; B_phi along ϕ", units="T", _GRID...) for p in _PERTURBED_PARTS
+        for c in ("B_R", "B_Z", "B_phi")
+    ],
+    [
+        "PerturbedFields/Points/$(uppercasefirst(p))/$c" => (; long_name="$p field $c at each point", units="T", dims=("point", "n")) for p in _PERTURBED_PARTS
+        for c in ("B_R", "B_Z", "B_phi")
+    ],
+    [
+        "PerturbedFields/Equilibrium/$c" => (; long_name="equilibrium field $c (n = 0); B_phi along ϕ = −helicity·φ_machine", units="T",
+            dims=("R", "Z"), _GRID.attach) for c in ("B_R", "B_Z", "B_phi")
+    ],
+    ["PerturbedFields/Points/Equilibrium/$c" => (; long_name="equilibrium field $c at each point", units="T", dims=("point",))
      for c in ("B_R", "B_Z", "B_phi")])

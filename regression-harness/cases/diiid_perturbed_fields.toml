@@ -1,0 +1,63 @@
+# Regression case: DIII-D-like n=1 off-surface perturbed, coil, equilibrium, and resonant-sheet fields.
+# Reuses examples/DIIID-like_ideal_example via [overrides] with a 32×32 [PerturbedFields] grid and
+# singular_surfaces enabled, dropping the unrelated stability/torque stages to stay fast. Tracks field
+# norms across all PerturbedFields/ subgroups to guard against off-surface evaluation drift.
+[case]
+name = "diiid_perturbed_fields"
+description = "DIII-D-like equilibrium, n=1, off-surface perturbed, coil, total, equilibrium, and resonant fields"
+example_dir = "examples/DIIID-like_ideal_example"
+remove_sections = ["LocalStability", "Ballooning", "ErrorFields", "KineticForces"]
+
+[overrides]
+"PerturbedFields.nR" = 32
+"PerturbedFields.nZ" = 32
+"PerturbedFields.parts" = ["plasma", "coil", "total", "equilibrium"]
+"PerturbedFields.singular_surfaces" = true
+
+[quantities.plasma_BR_norm]
+h5path = "PerturbedFields/Plasma/B_R"
+type = "complex_vector"
+extract = "norm"
+label = "||PerturbedFields/Plasma/B_R|| [T]"
+noise_threshold = 1e-9
+order = 10
+
+[quantities.coil_BR_norm]
+h5path = "PerturbedFields/Coil/B_R"
+type = "complex_vector"
+extract = "norm"
+label = "||PerturbedFields/Coil/B_R|| [T]"
+noise_threshold = 1e-9
+order = 11
+
+[quantities.total_BR_norm]
+h5path = "PerturbedFields/Total/B_R"
+type = "complex_vector"
+extract = "norm"
+label = "||PerturbedFields/Total/B_R|| [T]"
+noise_threshold = 1e-9
+order = 12
+
+[quantities.equilibrium_BR_norm]
+h5path = "PerturbedFields/Equilibrium/B_R"
+type = "real_vector"
+extract = "norm"
+label = "||PerturbedFields/Equilibrium/B_R|| [T]"
+noise_threshold = 1e-9
+order = 13
+
+[quantities.singular_BR_norm]
+h5path = "PerturbedFields/Singular/B_R"
+type = "complex_vector"
+extract = "norm"
+label = "||PerturbedFields/Singular/B_R|| [T]"
+noise_threshold = 1e-9
+order = 14
+
+[quantities.runtime]
+h5path = ""
+type = "runtime"
+extract = "value"
+label = "Runtime (s)"
+noise_threshold = 1e10
+order = 99
