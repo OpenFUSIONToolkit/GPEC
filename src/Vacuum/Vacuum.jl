@@ -49,6 +49,64 @@ function _warn_and_symmetrize!(mat::AbstractMatrix, name::String)
 end
 
 """
+    _solve_vacuum_2d!(grre, grri, plasma_surf, wall, ft, n)
+
+Assemble the 2D kernel matrices for mode `n` and solve into `grre = -(2π)²χ^(vo)` (and `grri = -(2π)²χ^(vi)` when
+`grri !== nothing`).
+"""
+@with_pool pool function _solve_vacuum_2d!(
+    grre::AbstractMatrix{ComplexF64},
+    grri::Union{Nothing,AbstractMatrix{ComplexF64}},
+    plasma_surf::PlasmaGeometry,
+    wall::WallGeometry,
+    ft::FourierTransform,
+    n::Int
+)
+    num_points_surf = length(plasma_surf.x)
+    num_points_total = size(grre, 1)
+    grad_green = zeros!(pool, num_points_total, num_points_total)
+    green_temp = zeros!(pool, num_points_surf, num_points_surf)
+
+    # Plasma–Plasma block
+    compute_2D_kernel_matrices!(grad_green, green_temp, plasma_surf, plasma_surf, n)
+
+    # Project plasma observer onto source basis exp(i*(mθ - nζ))
+    mul!(view(grre, 1:num_points_surf, :), green_temp, ft.basis')
+
+    if !wall.nowall
+        # Plasma–Wall block
+        compute_2D_kernel_matrices!(grad_green, green_temp, plasma_surf, wall, n)
+        # Wall–Wall block
+        compute_2D_kernel_matrices!(grad_green, green_temp, wall, wall, n)
+        # Wall–Plasma block
+        compute_2D_kernel_matrices!(grad_green, green_temp, wall, plasma_surf, n)
+        # Project wall observer onto source basis exp(i*(mθ - nζ))
+        mul!(view(grre, (num_points_surf+1):num_points_total, :), green_temp, ft.basis')
+    end
+
+    if grri !== nothing
+        # Copy RHS before exterior solve overwrites grre; keep a kernel copy for interior
+        grri .= grre
+        grad_green_interior = similar!(pool, grad_green)
+        grad_green_interior .= grad_green
+
+        # Exterior operator D_ext = 2I + 𝒦 (Chance 1997 eq. 89), normals out of the vacuum so δB·n = -b. Green's identity has
+        # -𝒢·b on the right and the solve uses +𝒢·b, so grre = -(2π)²χ^(vo); (2π)² from GPEC's Jacobian in turns. Overwrites the block.
+        ldiv!(lu!(grad_green), grre)
+
+        # Interior: same 𝒦 and right-hand side, diagonal lowered by the double-layer jump 2I, so grri = -(2π)²χ^(vi).
+        for i in 1:num_points_total
+            grad_green_interior[i, i] -= 2.0
+        end
+        ldiv!(lu!(grad_green_interior), grri)
+    else
+        # Exterior operator D_ext = 2I + 𝒦 (Chance 1997 eq. 89), normals out of the vacuum so δB·n = -b. Green's identity has
+        # -𝒢·b on the right and the solve uses +𝒢·b, so grre = -(2π)²χ^(vo); (2π)² from GPEC's Jacobian in turns. Overwrites the block.
+        ldiv!(lu!(grad_green), grre)
+    end
+end
+
+"""
     _compute_vacuum_response_2d!(vac_data::VacuumResponse, inputs::VacuumInput, wall_settings::Union{Nothing,WallSettings}; compute_Iv=false)
 
 2D (axisymmetric) vacuum response. Each toroidal mode `n` decouples, so each is one exterior solve for its
@@ -80,53 +138,17 @@ end
 
         # Active rows for computation (plasma only if no wall, plasma+wall if wall present)
         num_points_total = wall.nowall ? num_points_surf : 2 * num_points_surf
-
-        grad_green = zeros!(pool, num_points_total, num_points_total)
-        green_temp = zeros!(pool, num_points_surf, num_points_surf)
         grre = zeros!(pool, ComplexF64, num_points_total, mpert)
-
-        # Plasma–Plasma block
-        compute_2D_kernel_matrices!(grad_green, green_temp, plasma_surf, plasma_surf, n)
-
-        # Project plasma observer onto source basis exp(i*(mθ - nζ))
-        mul!(view(grre, 1:num_points_surf, :), green_temp, ft.basis')
-
-        if !wall.nowall
-            # Plasma–Wall block
-            compute_2D_kernel_matrices!(grad_green, green_temp, plasma_surf, wall, n)
-            # Wall–Wall block
-            compute_2D_kernel_matrices!(grad_green, green_temp, wall, wall, n)
-            # Wall–Plasma block
-            compute_2D_kernel_matrices!(grad_green, green_temp, wall, plasma_surf, n)
-            # Project wall observer onto source basis exp(i*(mθ - nζ))
-            mul!(view(grre, (num_points_surf+1):num_points_total, :), green_temp, ft.basis')
-        end
+        grri = compute_Iv ? zeros!(pool, ComplexF64, num_points_total, mpert) : nothing
+        _solve_vacuum_2d!(grre, grri, plasma_surf, wall, ft, n)
 
         if compute_Iv
-            # Copy RHS before exterior solve overwrites grre; keep a kernel copy for interior
-            grri = similar!(pool, grre)
-            grri .= grre
-            grad_green_interior = similar!(pool, grad_green)
-            grad_green_interior .= grad_green
-
-            # Exterior operator D_ext = 2I + 𝒦 (Chance 1997 eq. 89), normals out of the vacuum so δB·n = -b. Green's identity has
-            # -𝒢·b on the right and the solve uses +𝒢·b, so grre = -(2π)²χ^(vo); (2π)² from GPEC's Jacobian in turns. Overwrites the block.
-            ldiv!(lu!(grad_green), grre)
-
-            # Interior: same 𝒦 and right-hand side, diagonal lowered by the double-layer jump 2I, so grri = -(2π)²χ^(vi).
-            for i in 1:num_points_total
-                grad_green_interior[i, i] -= 2.0
-            end
-            ldiv!(lu!(grad_green_interior), grri)
-
             # Surface-current matrix, Park 2007 eq. 21b: μ₀I^v = χ^(vi) - χ^(vo), so grre - grri = (2π)²μ₀I^v
             g_diff = @view grri[1:num_points_surf, :]
             g_diff .= @view(grre[1:num_points_surf, :]) .- g_diff
             I_v_block = @view vac_data.I_v[block_idx, block_idx]
             mul!(I_v_block, ft.basis, g_diff)
             I_v_block ./= num_points_surf
-        else
-            ldiv!(lu!(grad_green), grre)
         end
 
         # Project exterior kernel onto observer basis exp(-i*(mθ - nζ)) and scale to get the response matrix
