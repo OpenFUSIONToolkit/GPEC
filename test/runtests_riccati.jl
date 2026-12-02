@@ -71,6 +71,29 @@ end
         @test u[:, :, 1] ≈ S rtol = 1e-12
     end
 
+    @testset "zero crossings between stored states" begin
+        # U₁ = sin ψ, U₂ = cos ψ (U₁' = U₂, U₂' = -U₁): W⁻¹ = tan ψ rises through 0 at π and 2π; its poles at π/2 and
+        # 3π/2 are passages through ∞, not crossings.
+        osc(ψ) = cat(fill(ComplexF64(sin(ψ)), 1, 1), fill(ComplexF64(cos(ψ)), 1, 1); dims=3)
+        steps = osc.(0.1:0.1:7.0)
+        @test sum(k -> FFS.count_negative_wp_inverse(steps[k]) == FFS.count_negative_wp_inverse(steps[k-1]) ? 0 :
+                       FFS.crossings_through_zero(steps[k-1], steps[k]), 2:length(steps)) == 2
+        # W⁻¹ = diag(-0.1 → 0.05, 1e-5): a crossing while another eigenvalue stays nearer 0 (the smallest-|e| sign
+        # does not change); W⁻¹ = diag(1e4 → -1e4, 1e8): a passage through ∞ beside a larger eigenvalue
+        wp(d) = cat(diagm(ComplexF64.(d)), Matrix{ComplexF64}(I, 2, 2); dims=3)
+        @test FFS.crossings_through_zero(wp([-0.1, 1e-5]), wp([0.05, 1e-5])) == 1
+        @test FFS.crossings_through_zero(wp([1e4, 1e8]), wp([-1e4, 1e8])) == 0
+        # A 2×2 Bunch–Kaufman pivot block holds one negative eigenvalue
+        @test FFS.count_negative_eigenvalues!(Hermitian(ComplexF64[0 1; 1 0])) == 1
+
+        # Per chunk, from its propagator: the fundamental matrix from (I, 0) and (0, I) is [cos sin; -sin cos]. Each
+        # crossing of U₁ = sin ψ shares a solver step with a pole (π/2 → π, 3π/2 → 2π), which the stored states miss;
+        # a step's principal solution needs a full π to cross.
+        Φ(ψ) = cat(ComplexF64[cos(ψ) sin(ψ)], ComplexF64[-sin(ψ) cos(ψ)]; dims=3)
+        ψs = [0.0, 1.2, 3.3, 4.0, 6.5, 7.0]
+        @test FFS.chunk_zero_crossings(FFS.ChunkPropagator(Φ(ψs[end]), ψs, Φ.(ψs)), reshape(ComplexF64[0, 1], 2, 1), 1) == 2
+    end
+
     # ── Shared Solovev setup ──────────────────────────────────────────────────
     #
     # equil (Grad-Shafranov solve) and mats (metric matrices) are expensive and
@@ -102,6 +125,12 @@ end
         # The least-stable multi-n eigenvalue is near marginal, so its relative tolerances are looser.
         @test isapprox(et_far[1], et_near[1]; rtol=1e-4)
         @test isapprox(et_far[1], et_forward[1]; rtol=1e-4)
+    end
+
+    @testset "fixed-boundary verdict" begin
+        # The example is fixed-boundary unstable. Only the verdict is compared: it is Mercier unstable at q = 2, where
+        # the crossings accumulate log-periodically into the surface, so their number depends on resolution.
+        @test odet_ric.nzero > 0
     end
 
     @testset "stored solution" begin

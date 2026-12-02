@@ -101,6 +101,23 @@ function crossings_through_zero(u_prev::AbstractArray{ComplexF64,3}, u::Abstract
 end
 
 """
+    crossings_beyond_principal(P12, u_s, u_e, direction) -> Int
+
+Zero crossings of a solution over an interval beyond those of the interval's principal solution (U₁ = 0 at its start):
+the negative eigenvalues of `direction`·herm(X_sᴴ P₁₂⁻¹ X_e), a Morse index split exact for F̄ > 0. `u_s` and `u_e` hold
+the solution at the interval's integration start and end in one column basis, X are their U₁ blocks, and `P12` is the
+U₁ block of the principal solution at the end. Each column is first divided by the norm of its `u_s` column, as their
+spread near the axis would otherwise turn the small eigenvalues into sign noise. The split is Eq. (5.19) of
+arXiv:2107.01928 [Elyseeva, Šepitka & Šimon Hilscher, J. Dyn. Differ. Equ. 35, 2589 (2023)].
+"""
+function crossings_beyond_principal(P12::AbstractMatrix{ComplexF64}, u_s::AbstractArray{ComplexF64,3}, u_e::AbstractArray{ComplexF64,3}, direction::Int)
+    colnorms = [norm(view(u_s, :, j, :)) for j in axes(u_s, 2)]'
+    X_s = u_s[:, :, 1] ./ colnorms
+    X_e = u_e[:, :, 1] ./ colnorms
+    return count_negative_eigenvalues!(hermitianpart!(direction .* (X_s' * (P12 \ X_e))))
+end
+
+"""
     count_negative_wp_inverse(u) -> Int
 
 Number of negative eigenvalues of W⁻¹ = U₁U₂⁻¹, from the congruent U₂ᴴU₁.

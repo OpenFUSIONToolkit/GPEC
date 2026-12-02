@@ -52,6 +52,29 @@ function chunk_propagator(chunk::IntegrationChunk, u0::Array{ComplexF64,3}, rtol
 end
 
 """
+    chunk_zero_crossings(prop, start, direction) -> Int
+
+Zero crossings of the solution `prop.steps[k] · start` over the chunk, summed over its solver steps: those of each
+step's principal solution, none as a step is too short for it to pass through ∞, plus `crossings_beyond_principal`
+with the step's own propagator. Unlike a test on the stored states, this does not miss a crossing that shares a
+step with a passage through ∞.
+"""
+function chunk_zero_crossings(prop::ChunkPropagator, start::AbstractMatrix{ComplexF64}, direction::Int)
+    N = size(prop.u, 1)
+    fundamental(Φ) = [Φ[:, :, 1]; Φ[:, :, 2]]
+    u_s, u_e = zeros(ComplexF64, N, N, 2), zeros(ComplexF64, N, N, 2)
+    state_from_basis!(u_s, prop.steps[1], start)
+    ncross = 0
+    for k in 2:length(prop.steps)
+        state_from_basis!(u_e, prop.steps[k], start)
+        P12 = (fundamental(prop.steps[k]) / fundamental(prop.steps[k-1]))[1:N, (N+1):(2N)]
+        ncross += crossings_beyond_principal(P12, u_s, u_e, direction)
+        u_s, u_e = u_e, u_s
+    end
+    return ncross
+end
+
+"""
     apply_propagator!(odet, prop)
 
 Multiply `odet.u` by the chunk propagator `prop` [Glasser, Kolemen & Glasser 2018, Phys. Plasmas 25, 032507, Eq. 29].
