@@ -71,32 +71,45 @@ With `[ForceFreeStates] nzeta_vacuum > 1` the response is evaluated on a toroida
 ## Off-Surface Vacuum Field Evaluation
 
 `vacuum_field` and `vacuum_field_grid` evaluate the off-surface vacuum field ``\mathbf{B} = \nabla\chi`` at arbitrary
-targets from Green's representation formula on the plasma boundary, using analytic kernel gradients (`green_gradients`)
-rather than finite differences of ``\chi``.
+targets from Green's representation formula on the plasma boundary, using analytic kernel gradients
+(`green_gradients` in 2D, `laplace_kernel_gradients` in 3D) rather than finite differences of ``\chi``.
 
-The quadrature adapts to the target's distance from the boundary: far targets use the periodic trapezoidal rule on the
-boundary nodes, nearer targets use sinh-graded Gauss quadrature around the closest boundary point, and targets very
-close to the surface use normal-line interpolation anchored at the exact one-sided surface limit.
+In both 2D and 3D, the quadrature adapts to the target's distance from the boundary: far targets use the periodic
+trapezoidal rule on the boundary nodes, nearer targets use sinh-graded quadrature around the closest boundary point,
+and targets very close to the surface use normal-line interpolation anchored at the exact one-sided surface limit.
 
 Two entry points are supported:
 
-- From a no-wall vacuum solve: build a `VacuumFieldOperator(inputs)` and pass normal-flux spectra ``\Phi_m`` (`mpert × k`).
-- From nodal densities: pass a `PlasmaGeometry` together with ``\chi`` and ``\tilde b = R|\partial_\theta\mathbf{x}|\,\mathbf{B}\cdot\hat n`` on its nodes.
+- From a no-wall vacuum solve: build a `VacuumFieldOperator(inputs)` (which reuses `_solve_vacuum_2d!` or
+  `_solve_vacuum_3d!`) and pass normal-flux spectra ``\Phi`` (`num_modes × k`).
+- From nodal densities: pass a `PlasmaGeometry` or `PlasmaGeometry3D` together with ``\chi`` and the area-weighted
+  normal flux ``\tilde b`` on its nodes.
 
-The operator solves without a wall, matching the free-space perturbed-equilibrium model. Passing `(R, Z)` returns
-complex harmonics carrying ``e^{i(m\theta - n\phi)}`` on ``\phi = 0`` (with ``B_\phi = -in\chi/R``); passing
-`(R, φ, Z)` or using `vacuum_field_grid` returns the real cylindrical field. The returned `region` flag is `0` inside
-the plasma and `1` outside, with targets outside the evaluated region set to zero; evaluating the interior field
-(`interior=true`) requires `compute_Iv=true`.
+The operator solves without a wall, matching the free-space perturbed-equilibrium model. The returned `region` flag is
+`0` inside the plasma and `1` outside, with targets outside the evaluated region set to zero; evaluating the interior
+field (`interior=true`) requires `compute_Iv=true`.
 
 ```julia
 using GeneralizedPerturbedEquilibrium.Vacuum
 
-op = VacuumFieldOperator(inputs)
-f_2d = vacuum_field(op, Φ, R, Z)          # complex harmonics on φ = 0
-f = vacuum_field(op, Φ, R, φ, Z)          # real cylindrical field at points (R, φ, Z)
-g = vacuum_field_grid(op, Φ, Rs, φs, Zs)  # real cylindrical field on R × φ × Z
+op = VacuumFieldOperator(inputs)                  # 2D (nzeta == 1) or 3D (nzeta > 1)
+f_2d = vacuum_field(op, Φ, R, Z)                  # 2D complex harmonics on φ = 0
+f = vacuum_field(op, Φ, R, φ, Z)                  # real cylindrical field (2D or 3D)
+g = vacuum_field_grid(op, Φ, Rs, φs, Zs)          # real cylindrical field on R × φ × Z
 ```
+
+### 2D vs. 3D differences
+
+- **2D (`nzeta == 1`):** Solves a single toroidal mode ``n`` with ``\tilde b = R|\partial_\theta\mathbf{x}|\,\mathbf{B}\cdot\hat n``.
+  Passing `(R, Z)` returns complex harmonics carrying ``e^{i(m\theta - n\phi)}`` on ``\phi = 0`` (with ``B_\phi = -in\chi/R``);
+  passing `(R, φ, Z)` or using `vacuum_field_grid` returns the real cylindrical field. Near targets integrate over
+  ``\pm`` `NEAR_WINDOW` boundary intervals using sinh-graded Gauss nodes.
+- **3D (`nzeta > 1`):** Solves every mode in `inputs.n_modes` by residue class ``k = n \bmod n_\mathrm{fp}`` with
+  ``\tilde b = \mathbf{B}\cdot\mathbf{N}`` (``\mathbf{N} = \partial_\theta\mathbf{r}\times\partial_\zeta\mathbf{r}`` outward).
+  Far targets use the trapezoidal solid angle to classify `region`; near targets use the solve's `SourceQuadrature`
+  polar patch on 2× trigonometrically upsampled densities. Because each residue class is Bloch-periodic with phase
+  ``e^{-2\pi i k d/n_\mathrm{fp}}`` across field periods ``d``, `vacuum_field_grid` evaluates each ``\phi`` plane once
+  per field period and rotates the result.
 
 ## API reference
 
