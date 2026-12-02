@@ -16,11 +16,13 @@ include("Symmetry3D.jl")
 include("PnQuadCache.jl")
 include("Kernel2D.jl")
 include("Kernel3D.jl")
+include("Fields2D.jl")
 
 export VacuumInput, VacuumResponse, WallSettings
 export compute_vacuum_response, compute_vacuum_response!
 export extract_plasma_surface_at_psi
 export PlasmaGeometry
+export VacuumFieldOperator, vacuum_field, vacuum_field_grid
 
 # Relative anti-Hermitian residual above which we warn that the vacuum grid should be refined.
 const _HERMITICITY_WARN_TOL = 1e-4
@@ -434,5 +436,114 @@ function compute_vacuum_response!(vac_data::VacuumResponse, inputs::VacuumInput,
     else
         _compute_vacuum_response_3d!(vac_data, inputs, wall_settings; compute_Iv)
     end
+end
+
+"""
+    VacuumFieldOperator(inputs; n=nothing, compute_Iv=false)
+
+Solve the no-wall boundary integral system for mode `n` (defaults to `only(inputs.n_modes)`) and store the surface
+potentials per unit flux mode (`compute_Iv=true` also solves the interior potential).
+"""
+function VacuumFieldOperator(inputs::VacuumInput; n::Union{Nothing,Int}=nothing, compute_Iv::Bool=false)
+    if inputs.nzeta == 1
+        return _vacuum_field_operator_2d(inputs; n=(n === nothing ? only(inputs.n_modes) : n), compute_Iv)
+    else
+        throw(ArgumentError("3D VacuumFieldOperator is not supported yet (needs nzeta == 1)"))
+    end
+end
+
+"""
+    vacuum_field(op::VacuumFieldOperator, flux, R, Z; interior=false) -> (; χ, B_R, B_Z, B_φ, region)
+    vacuum_field(op::VacuumFieldOperator, flux, R, φ, Z; interior=false) -> (; χ, B_R, B_φ, B_Z, region)
+
+Vacuum field of the normal-flux spectra `flux` (`mpert × k`, the Φ_m of `op`). `(R, Z)` evaluates complex harmonics
+on φ = 0; `(R, φ, Z)` evaluates the real physical field at geometric toroidal angle φ. Outputs are `length(R) × k`;
+`region` is 0 in the plasma, 1 outside. Targets outside the evaluated region (`interior=true` needs `compute_Iv=true`)
+are zero.
+"""
+function vacuum_field(
+    op::VacuumFieldOperator{<:PlasmaGeometry},
+    flux::AbstractVecOrMat,
+    R::AbstractArray,
+    Z::AbstractArray;
+    interior::Bool=false,
+    both::Bool=false,
+    targets=nothing
+)
+    Φ = reshape(flux, size(flux, 1), :)
+    (interior || both) && isempty(op.chi_int) && throw(ArgumentError("interior field needs compute_Iv=true"))
+    b_nodal = op.flux_basis * Φ
+    ext_source = (!interior || both) ? _FieldSource2D(op.plasma, 1, op.chi_ext * Φ, b_nodal) : nothing
+    int_source = (interior || both) ? _FieldSource2D(op.plasma, -1, op.chi_int * Φ, b_nodal) : nothing
+    return _vacuum_field_2d(ext_source, int_source, only(op.n_modes), R, Z; targets)
+end
+
+function vacuum_field(
+    op::VacuumFieldOperator{<:PlasmaGeometry},
+    flux::AbstractVecOrMat,
+    R::AbstractArray,
+    φ::AbstractArray,
+    Z::AbstractArray;
+    interior::Bool=false
+)
+    size(R) == size(φ) == size(Z) || throw(DimensionMismatch("R, φ and Z differ in size"))
+    harmonics = vacuum_field(op, flux, R, Z; interior)
+    phase = cis.(-only(op.n_modes) .* vec(φ))
+    return (;
+        χ=real.(harmonics.χ .* phase),
+        B_R=real.(harmonics.B_R .* phase),
+        B_φ=real.(harmonics.B_φ .* phase),
+        B_Z=real.(harmonics.B_Z .* phase),
+        region=harmonics.region
+    )
+end
+
+"""
+    vacuum_field(plasma::PlasmaGeometry, n, χ, b, R, Z; interior=false)
+
+Same, from nodal densities (`mtheta × k`): surface potential `χ` and `b = R|∂_θx|B·n̂`.
+"""
+function vacuum_field(
+    plasma::PlasmaGeometry,
+    n::Int,
+    χ::AbstractVecOrMat,
+    b::AbstractVecOrMat,
+    R::AbstractArray,
+    Z::AbstractArray;
+    interior::Bool=false
+)
+    chi_mat = reshape(χ, size(χ, 1), :)
+    b_mat = reshape(b, size(b, 1), :)
+    source = _FieldSource2D(plasma, interior ? -1 : 1, chi_mat, b_mat)
+    return _vacuum_field_2d(interior ? nothing : source, interior ? source : nothing, n, R, Z)
+end
+
+"""
+    vacuum_field_grid(op::VacuumFieldOperator, flux, R, φ, Z; interior=false) -> (; χ, B_R, B_φ, B_Z, region)
+
+[`vacuum_field`](@ref) on the tensor grid `R × φ × Z` (outputs `nR × nφ × nZ × k`).
+"""
+function vacuum_field_grid(
+    op::VacuumFieldOperator{<:PlasmaGeometry},
+    flux::AbstractVecOrMat,
+    R::AbstractVector,
+    φ::AbstractVector,
+    Z::AbstractVector;
+    interior::Bool=false
+)
+    nR, nφ, nZ = length(R), length(φ), length(Z)
+    num_rhs = size(flux, 2)
+    R_plane = vec([r for r in R, _ in Z])
+    Z_plane = vec([z for _ in R, z in Z])
+    harmonics = vacuum_field(op, flux, R_plane, Z_plane; interior)
+    phase = reshape(cis.(-only(op.n_modes) .* φ), 1, nφ, 1, 1)
+
+    return (;
+        χ=real.(reshape(harmonics.χ, nR, 1, nZ, num_rhs) .* phase),
+        B_R=real.(reshape(harmonics.B_R, nR, 1, nZ, num_rhs) .* phase),
+        B_φ=real.(reshape(harmonics.B_φ, nR, 1, nZ, num_rhs) .* phase),
+        B_Z=real.(reshape(harmonics.B_Z, nR, 1, nZ, num_rhs) .* phase),
+        region=repeat(reshape(harmonics.region, nR, 1, nZ), 1, nφ, 1)
+    )
 end
 end
