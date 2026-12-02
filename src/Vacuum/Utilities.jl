@@ -20,6 +20,25 @@ Lagrange cardinal weights at `ξ` on the uniform nodes `0:(N - 1)`: wᵢ = cᵢ 
     return SVector(ntuple(i -> foldl(*, ntuple(j -> j == i ? 1.0 : ξ - (j - 1), Val(N)); init=c[i]), Val(N)))
 end
 
+"""
+    lagrange_derivative_weights(ξ, Val(N)) -> SVector{N,Float64}
+
+d/dξ of [`lagrange_weights`](@ref) on the nodes `0:N-1`.
+"""
+@inline function lagrange_derivative_weights(ξ, ::Val{N}) where {N}
+    c = LAGRANGE_DENOMINATORS[N]
+    return SVector(ntuple(Val(N)) do i
+        val, dval = c[i], 0.0
+        for j in 1:N
+            j == i && continue
+            f = ξ - (j - 1)
+            dval = dval * f + val
+            val *= f
+        end
+        dval
+    end)
+end
+
 # Beyond NEAR_GAP source node spacings h (in 2D and 3D), the kernel integrand is smooth enough for the periodic
 # trapezoidal rule alone; nearer observers integrate about the closest source point (down to MIN_WALL_GAP_CELLS cells).
 const NEAR_GAP = 4.0
@@ -312,13 +331,13 @@ function trig_interp_matrix(n_in::Int, n_out::Int)
 end
 
 """
-    trig_upsample(a, Uθ, Uζ, mtheta, nzeta) -> Matrix{Float64}
+    trig_upsample(a, Uθ, Uζ, mtheta, nzeta) -> Matrix
 
 Columns of the `(mtheta * nzeta, k)` grid samples `a` on the 2× finer grid; `Uθ`, `Uζ` from [`trig_interp_matrix`](@ref).
 """
-function trig_upsample(a::AbstractMatrix{Float64}, Uθ::Matrix{Float64}, Uζ::Matrix{Float64}, mtheta::Int, nzeta::Int)
+function trig_upsample(a::AbstractMatrix{T}, Uθ::Matrix{Float64}, Uζ::Matrix{Float64}, mtheta::Int, nzeta::Int) where {T<:Number}
     # 2× in θ and 2× in ζ → 4× the nodes, still θ-fastest
-    a_up = Matrix{Float64}(undef, 4 * mtheta * nzeta, size(a, 2))
+    a_up = Matrix{T}(undef, 4 * mtheta * nzeta, size(a, 2))
     for k in axes(a, 2)
         a_up[:, k] = vec(Uθ * reshape(a[:, k], mtheta, nzeta) * transpose(Uζ))
     end
