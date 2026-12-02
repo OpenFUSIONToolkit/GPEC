@@ -68,6 +68,36 @@ With `[ForceFreeStates] nzeta_vacuum > 1` the response is evaluated on a toroida
 - For n = 0 with a closed wall the kernel is regularized automatically.
 - Close walls: plasma–wall rows are integrated about the closest point of the source surface, so the wall's node placement (`equal_arc_wall`, wall files, a revolved wall with ν ≠ 0) does not matter. Both use Gauss nodes on the sinh map of [Johnston & Elliott, Int. J. Numer. Meth. Engng 62 (2005) 564], which follows the kernel peak over the gap: in 2D on ±6 node intervals about the closest point, in 3D radially in the polar patch centred at the closest point. Rows more than 4 source node spacings from the source take the plain trapezoidal rule. ``W^v`` keeps its far-wall convergence down to gaps of a few hundredths of a node spacing; a wall touching the plasma is rejected. Each observer uses its single closest point, so a wall close to two separate parts of the plasma is treated only at the nearer one.
 
+## Off-Surface Vacuum Field Evaluation
+
+`vacuum_field` and `vacuum_field_grid` evaluate the off-surface vacuum field ``\mathbf{B} = \nabla\chi`` at arbitrary
+targets from Green's representation formula on the plasma boundary, using analytic kernel gradients (`green_gradients`)
+rather than finite differences of ``\chi``.
+
+The quadrature adapts to the target's distance from the boundary: far targets use the periodic trapezoidal rule on the
+boundary nodes, nearer targets use sinh-graded Gauss quadrature around the closest boundary point, and targets very
+close to the surface use normal-line interpolation anchored at the exact one-sided surface limit.
+
+Two entry points are supported:
+
+- From a no-wall vacuum solve: build a `VacuumFieldOperator(inputs)` and pass normal-flux spectra ``\Phi_m`` (`mpert × k`).
+- From nodal densities: pass a `PlasmaGeometry` together with ``\chi`` and ``\tilde b = R|\partial_\theta\mathbf{x}|\,\mathbf{B}\cdot\hat n`` on its nodes.
+
+The operator solves without a wall, matching the free-space perturbed-equilibrium model. Passing `(R, Z)` returns
+complex harmonics carrying ``e^{i(m\theta - n\phi)}`` on ``\phi = 0`` (with ``B_\phi = -in\chi/R``); passing
+`(R, φ, Z)` or using `vacuum_field_grid` returns the real cylindrical field. The returned `region` flag is `0` inside
+the plasma and `1` outside, with targets outside the evaluated region set to zero; evaluating the interior field
+(`interior=true`) requires `compute_Iv=true`.
+
+```julia
+using GeneralizedPerturbedEquilibrium.Vacuum
+
+op = VacuumFieldOperator(inputs)
+f_2d = vacuum_field(op, Φ, R, Z)          # complex harmonics on φ = 0
+f = vacuum_field(op, Φ, R, φ, Z)          # real cylindrical field at points (R, φ, Z)
+g = vacuum_field_grid(op, Φ, Rs, φs, Zs)  # real cylindrical field on R × φ × Z
+```
+
 ## API reference
 
 ```@autodocs
