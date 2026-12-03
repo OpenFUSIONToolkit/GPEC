@@ -222,6 +222,16 @@ The toroidal (Eq. 59) and large-aspect-ratio (Eq. 61) critical-Δ offsets from f
 
 ---
 
+## ForcingTerms
+
+> F. Mao, N. Wang, Z. Huang, Z. Ren, S. Zhou, C. Shen, X. Zhang, Y. He, Q. Zhang, R. Jia, C. Zhao, Y. Li, B. Hu, D. Li, A. A. Bala, Zhipeng Chen, Zhongyong Chen, Z. Yang, Y. Liang, Y. Ding, Y. Pan, and the J-TEXT Team, "Study of the spectrum effect on the threshold of resonant magnetic perturbation penetration on J-TEXT,"
+> *Plasma Science and Technology* **24**, 124002 (2022).
+> DOI: [10.1088/2058-6272/ac9f2e](https://doi.org/10.1088/2058-6272/ac9f2e)
+
+Studies RMP penetration with the upgraded in-vessel RMP coils on J-TEXT, varying the poloidal spectrum through the phase difference between the upper and lower coil rows. The bundled `jtext_2022_{u,m,l}` coil geometries in `src/ForcingTerms/coil_geometries/` are these upgraded coils; cite this paper when using them.
+
+---
+
 ## ErrorFields
 
 > N. C. Logan et al., "Robustness of the tokamak error field correction tolerance scaling,"
