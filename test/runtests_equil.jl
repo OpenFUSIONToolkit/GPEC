@@ -230,6 +230,8 @@ using TOML
         @test_throws r"unknown section \[Galerkn\]" GPEC.parse_deck(with(d -> d["Galerkn"] = Dict{String,Any}()), template)
         @test_throws r"`nn_low` \(set nn = n" GPEC.parse_deck(with(d -> d["ForceFreeStates"]["nn_low"] = 1), template)
         @test_throws r"`gal_nx` \(moved to \[Galerkin\] as nx\)" GPEC.parse_deck(with(d -> d["ForceFreeStates"]["gal_nx"] = 32), template)
+        @test_throws r"`rpec_flag` \(renamed to error_field_response\)" GPEC.parse_deck(with(d -> d["Galerkin"] = Dict{String,Any}("rpec_flag" => true)), template)
+        @test_throws r"\[Match\] sets keys that moved: `ideal`" GPEC.parse_deck(with(d -> d["Match"] = Dict{String,Any}("ideal" => true)), template)
         @test_throws r"\[DEBUG\] is retired" GPEC.parse_deck(with(d -> d["DEBUG"] = Dict{String,Any}()), template)
         @test_throws r"\[Riccati\] is set but \[ForceFreeStates\] integrator = \"Forward\"" GPEC.parse_deck(with(d -> d["Riccati"] = Dict{String,Any}()), template)
         @test_throws r"\[GGJ\] is set but neither" GPEC.parse_deck(with(d -> d["GGJ"] = Dict{String,Any}()), template)

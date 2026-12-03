@@ -50,10 +50,11 @@ their dominant modes (Park, Phys. Plasmas 16, 056115 (2009)), and with `compute_
 ψ-resolved torque response `T_xe` of a single-`n` forward kinetic solve. Apply it to an external field
 with `perturbed_equilibrium(resp, rmp)` as many times as needed.
 
-Products the producing integrator could not supply (free-boundary energies, a ξ solution) leave the
-corresponding operators empty: the step warns and is skipped. Galerkin and `:matched` results publish
-no free-boundary δW yet, so building a response from one is an error. So is a solve with a wall: the
-surface inductance is free-space, and the response needs Λ from the same no-wall vacuum.
+A result without a ξ solution leaves the operators empty: the step warns and is skipped. A result without
+the free-boundary δW is an error (it needs `vac_flag`, and for Galerkin also `error_field_response`), and so is
+a solve with a wall: the surface inductance is free-space, and the response needs Λ from the same no-wall vacuum.
+A `:matched` result gets only the `_asymptotic` singular-coupling metrics and the penetrated field. A result whose least
+stable free-boundary eigenvalue is negative (ideal-unstable without a wall) warns that the response is not physical.
 """
 function plasma_response(ffs::ForceFreeStatesResult; compute_singular_coupling::Bool=true, compute_torque_response::Bool=false,
     verbose::Bool=false)::PlasmaResponse
@@ -62,24 +63,25 @@ function plasma_response(ffs::ForceFreeStatesResult; compute_singular_coupling::
             "plasma_response needs a force-free-states solve without a wall: its surface inductance L is free-space, " *
             "so Λ from a wall run would mix two vacuum models. Solve with wall=nothing (no [Wall] section)."
         )
-    # Galerkin and matched results publish no plasma edge response wp, so no operator could be built.
-    if ffs.free_boundary === nothing && (ffs.integrator === :galerkin || ffs.closure === :matched)
-        error("plasma_response needs the free-boundary δW, which a $(ffs.integrator) result with $(ffs.closure) closure " *
-              "does not publish yet; use a forward solve")
-    end
+    ffs.free_boundary === nothing &&
+        error(
+            "plasma_response needs the free-boundary δW, which this $(ffs.closure === :matched ? "matched " : "")$(ffs.integrator) result " *
+            "does not carry: solve with vac_flag=true (and Galerkin(; error_field_response=true) for a Galerkin solve)" *
+            (ffs.closure === :matched ? ", then match that result" : "")
+        )
+    e1 = real(first(ffs.free_boundary.et))
+    e1 < 0 &&
+        @warn "The least stable free-boundary eigenvalue is $(@sprintf("%.3g", e1)) < 0: the plasma is ideal-unstable without a wall, " *
+              "so it has no perturbed equilibrium and the response is not physical. Move the edge (truncate_at_dW_peak) or change the equilibrium."
 
     m_modes, n_modes = mode_arrays(ffs)
     # A run has at most one ξ solution, already closed at the rationals and carrying populated
-    # Ξ′ / Ξ_s stores. A matched solution's stored Ξ′ is used as is downstream.
+    # Ξ′ / Ξ_s stores. A unit-edge solution's stored Ξ′ is used as is downstream.
     solution = ffs.solution
     resp = PlasmaResponse(; ffs, m_modes, n_modes, compute_singular_coupling, compute_torque_response,
         unit_edge_basis=solution !== nothing && solution.basis === :unit_edge)
 
-    # A Riccati result carries ξ profiles, but the response operators are not validated on them yet.
-    riccati = ffs.integrator === :riccati
-    riccati && @warn "Skipping plasma response calculation: a Riccati result is not accepted yet; use the Forward integrator"
-    if !riccati && ForceFreeStates.require(ffs, :free_boundary, "plasma response calculation") &&
-       ForceFreeStates.require_solution(ffs, "plasma response calculation")
+    if ForceFreeStates.require_solution(ffs, "plasma response calculation")
         build_response_operators!(resp; verbose)
         if compute_singular_coupling
             build_coupling_operators!(resp; verbose)
@@ -161,7 +163,7 @@ function compute_perturbed_equilibrium(
 end
 
 """
-    materialize_forcing_modes(ffs, forcing; preloaded_coil_sets=CoilSet[], verbose=false)
+    materialize_forcing_modes(ffs, forcing; preloaded_coil_sets=CoilSet[], psi=ffs.psilim, verbose=false)
         -> (modes::Vector{ForcingMode}, coil_sets::Vector{CoilSet})
 
 Pure computation of the control-surface forcing spectrum: turn a forcing description into
@@ -169,15 +171,17 @@ fresh `ForcingMode`s, for every toroidal mode of the solve and in the unit-norm 
 the response step consumes. Nothing is mutated — the caller owns where the result lands.
 
 Coil formats build the geometry (or reuse `preloaded_coil_sets` from the gpec.h5 replay
-path) and integrate the Biot-Savart field on the control surface; file formats read the
+path) and integrate the Biot-Savart field on the flux surface `psi`; file formats read the
 modes from `forcing_data_file` and convert their normalization onto the run's `mlow:mhigh`. Both branches evaluate on
-`ffs.psilim`, the integration limit. The second return value is the coil geometry actually
-used (empty for file formats), which the writer snapshots for replay.
+`ffs.psilim`, the integration limit, by default; only coil formats can evaluate inside it, giving the coils' vacuum
+field there. The second return value is the coil geometry actually used (empty for file formats), which the writer
+snapshots for replay.
 """
 function materialize_forcing_modes(
     ffs::ForceFreeStatesResult,
     forcing::ForcingTerms.ForcingTermsControl;
     preloaded_coil_sets::Vector{ForcingTerms.CoilSet}=ForcingTerms.CoilSet[],
+    psi::Float64=ffs.psilim,
     verbose::Bool=false
 )
     equil = ffs.equil
@@ -192,11 +196,12 @@ function materialize_forcing_modes(
             modes_n = ForcingMode[]
             ForcingTerms.compute_coil_forcing_modes!(
                 modes_n, coil_sets, equil, cfg, n, ffs.mlow, ffs.mhigh;
-                psi=ffs.psilim, verbose=verbose
+                psi, verbose=verbose
             )
             append!(modes, modes_n)
         end
     else
+        psi == ffs.psilim || throw(ArgumentError("a $(forcing.forcing_data_format) forcing is known only on the control surface"))
         file_modes = ForcingMode[]
         norm_tag = load_forcing_data!(file_modes, forcing.forcing_data_file, forcing.forcing_data_format, verbose)
         for n in ffs.nlow:ffs.nhigh
@@ -230,7 +235,8 @@ end
 Materialize a spectrum-literal leaf: fresh copies of its unit-norm modes, weighted. Nothing is read
 or integrated, and no coil geometry is produced.
 """
-function materialize_forcing_modes(::ForceFreeStatesResult, rmp::ForcingTerms.RMPSpectrum; kwargs...)
+function materialize_forcing_modes(ffs::ForceFreeStatesResult, rmp::ForcingTerms.RMPSpectrum; psi::Float64=ffs.psilim, kwargs...)
+    psi == ffs.psilim || throw(ArgumentError("a spectrum forcing is known only on the control surface"))
     return [ForcingMode(; n=mode.n, m=mode.m, amplitude=rmp.scale * mode.amplitude) for mode in rmp.modes], ForcingTerms.CoilSet[]
 end
 
@@ -243,11 +249,12 @@ every coil-format leaf is concatenated in the second return value; `preloaded_co
 """
 function materialize_forcing_modes(ffs::ForceFreeStatesResult, rmp::ForcingTerms.RMPFieldSum;
     preloaded_coil_sets::Vector{ForcingTerms.CoilSet}=ForcingTerms.CoilSet[],
+    psi::Float64=ffs.psilim,
     verbose::Bool=false)
     amplitudes = Dict{Tuple{Int,Int},ComplexF64}()
     coil_sets = ForcingTerms.CoilSet[]
     for term in rmp.terms
-        term_modes, term_coils = materialize_forcing_modes(ffs, term; verbose=verbose)
+        term_modes, term_coils = materialize_forcing_modes(ffs, term; psi, verbose=verbose)
         for mode in term_modes
             key = (mode.n, mode.m)
             amplitudes[key] = get(amplitudes, key, 0.0 + 0.0im) + mode.amplitude
