@@ -359,11 +359,12 @@ function build_coupling_operators!(resp::PlasmaResponse; verbose::Bool=false)
             end
 
             # Δ_mn is the ∂b^ψ/∂ψ jump, stored over 2π·χ₁; j_c carries the surface Jacobian weighting of the current;
-            # resonant flux/area is a coordinate-invariant field in T [Park 2008; Pharr 2026]. Matches Fortran gpout_resp:
-            # singflx = L·fkaxmn, resonant area-weighted field = singflx/area, islandhwids = 4·singflx/(2π·shear·q·chi1).
+            # resonant flux/area is a coordinate-invariant field in T [Park 2008; Pharr 2026]. Fortran gpout_resp, except the
+            # flux is the applied one the shielding current cancels, −L·fkaxmn, not the current's own flux:
+            # resonant area-weighted field = singflx/area, islandhwids = 4·singflx/(2π·shear·q·chi1).
             function coupling_rows(jump)
                 resonant_current = jump .* (-j_c / (twopi * m_res))
-                singflx = (L_mm / (twopi * nn)) .* resonant_current
+                singflx = (-L_mm / (twopi * nn)) .* resonant_current
                 island_width_sq = abs(shear) > 1e-10 ? (4.0 / (twopi * shear * sing_surf.q * chi1)) .* singflx : zero(singflx)
                 return (; delta_mn=jump ./ (twopi * chi1), resonant_current, resonant_area_weighted_field=singflx ./ area, island_width_sq)
             end

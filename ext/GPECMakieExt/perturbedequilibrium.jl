@@ -330,29 +330,33 @@ function PE._plot_islands(d, name; effective=nothing, vacuum=nothing)
         palette = Makie.resample_cmap(:viridis, length(labels) + 2)
         color(c) = palette[findfirst(==(c.label), labels)+1]
         fill = effective === nothing ? 0.6 : 0.75
+        shifted(c) = circshift(1:length(c.theta), length(c.theta) ÷ 2)
         fig = _figure((1250, 640))
-        # (mθ − nζ, ψ_N): each chain against its own helical angle, its O-point at minus its field's phase.
+        # (θ, ψ_N): the chains in flux coordinates, the outboard midplane central.
         bottom = max(0.0, minimum(c.psis - 1.5c.w for c in every) - 0.03)
-        a = Axis(fig[1, 1]; xlabel="helical angle mθ − nζ (deg)", ylabel=PSIN, xticks=-180:90:180, limits=((-180, 180), (bottom, 1.02)),
-            title=name)
+        a = Axis(fig[1, 1]; xlabel="poloidal angle θ (deg)", ylabel=PSIN, xticks=-180:90:180, limits=((-180, 180), (bottom, 1.02)),
+            title="$name at φ = $(_num(rad2deg(d.phi)))°")
         for c in under
-            band!(a, c.helical, c.lo, c.hi; color=(color(c), 0.12))
-            lines!(a, c.helical, c.lo; color=color(c), linewidth=1.2, linestyle=:dash)
-            lines!(a, c.helical, c.hi; color=color(c), linewidth=1.2, linestyle=:dash)
+            θ, k = sort(c.theta), shifted(c)
+            band!(a, θ, c.lo[k], c.hi[k]; color=(color(c), 0.12))
+            lines!(a, θ, c.lo[k]; color=color(c), linewidth=1.2, linestyle=:dash)
+            lines!(a, θ, c.hi[k]; color=color(c), linewidth=1.2, linestyle=:dash)
         end
         for c in chains
-            band!(a, c.helical, c.lo, c.hi; color=(color(c), fill))
+            k = shifted(c)
+            band!(a, sort(c.theta), c.lo[k], c.hi[k]; color=(color(c), fill))
         end
         for c in vac
-            lines!(a, c.helical, c.lo; color=color(c), linewidth=1.6, linestyle=:dot)
-            lines!(a, c.helical, c.hi; color=color(c), linewidth=1.6, linestyle=:dot)
+            θ, k = sort(c.theta), shifted(c)
+            lines!(a, θ, c.lo[k]; color=color(c), linewidth=1.6, linestyle=:dot)
+            lines!(a, θ, c.hi[k]; color=color(c), linewidth=1.6, linestyle=:dot)
         end
         for c in unique(c -> c.label, every)
             hlines!(a, c.psis; color=(color(c), 0.9), linewidth=0.8, linestyle=:dot)
             text!(a, -178, c.psis; text=c.label, align=(:left, :center), fontsize=11)
         end
         # (R, Z): the same chains on the poloidal plane.
-        b = Axis(fig[1, 2]; aspect=DataAspect(), xlabel="R (m)", ylabel="Z (m)", title="On the poloidal plane at φ = $(_num(rad2deg(d.phi)))°", xticks=LinearTicks(3))
+        b = Axis(fig[1, 2]; aspect=DataAspect(), xlabel="R (m)", ylabel="Z (m)", title="On the poloidal plane", xticks=LinearTicks(3))
         for s in d.surfaces[1:(end-1)]
             lines!(b, s...; color=(:black, 0.15), linewidth=0.8)
         end

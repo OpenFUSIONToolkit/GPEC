@@ -325,26 +325,24 @@ function _boundary_displacement(pe::PerturbedEquilibriumState; phi=0.0, ntheta=7
     return (; R=first.(pts), Z=last.(pts), xi)
 end
 
-# Island chains between ψ_s ∓ (w/2)|cos(ξ/2)|, ξ = mθ − nζ + α with α the phase of `field` on that surface: against the
-# helical angle mθ − nζ (O-point at −α), and as (R, Z) polygons at toroidal angle φ; ψ is clipped to the last flux surface.
+# Island chains at toroidal angle φ between ψ_s ∓ (w/2)|cos(ξ/2)|, ξ = 2π m θ + n (ν − φ) + α with α the phase of `field`
+# on that surface, in (θ, ψ_N) and as (R, Z) polygons; ψ is clipped to the last flux surface.
 function _island_chains(pe::PerturbedEquilibriumState, halfwidth, field; phi=0.0, ntheta=1440)
     resp = pe.response
     equil = resp.ffs.equil
     psimax = pe.psi_grid[end]
     hint = (Ref(1), Ref(1))
     θs = collect(range(0, 1; length=ntheta + 1))
-    helical = collect(range(-180, 180; length=721))
     chains = NamedTuple[]
     for row in eachindex(resp.rational_psi)
         psis, m, n, w = resp.rational_psi[row], resp.rational_m_res[row], resp.rational_n[row], halfwidth[row]
         w > 0 || continue
         α = angle(field[row])
-        band(half) = (clamp.(psis .- half, 0.0, psimax), clamp.(psis .+ half, 0.0, psimax))
-        lo, hi = band([w * abs(cos((deg2rad(h) + α) / 2)) for h in helical])
-        rlo, rhi = band([w * abs(cos((2π * m * θ + n * (equil.rzphi_nu((psis, θ); hint) - phi) + α) / 2)) for θ in θs])
-        outer = [_rz(equil, p, θ, hint) for (p, θ) in zip(rhi, θs)]
-        inner = [_rz(equil, p, θ, hint) for (p, θ) in zip(rlo, θs)]
-        push!(chains, (; label="$m/$n", psis, w, helical, lo, hi, polygon=vcat(outer, reverse(inner))))
+        half = [w * abs(cos((2π * m * θ + n * (equil.rzphi_nu((psis, θ); hint) - phi) + α) / 2)) for θ in θs]
+        lo, hi = clamp.(psis .- half, 0.0, psimax), clamp.(psis .+ half, 0.0, psimax)
+        outer = [_rz(equil, p, θ, hint) for (p, θ) in zip(hi, θs)]
+        inner = [_rz(equil, p, θ, hint) for (p, θ) in zip(lo, θs)]
+        push!(chains, (; label="$m/$n", psis, w, theta=360 .* θs .- 180, lo, hi, polygon=vcat(outer, reverse(inner))))
     end
     return (; chains, phi, surfaces=[_outline(equil, p * psimax) for p in range(0.1, 1; length=10)])
 end
@@ -387,8 +385,8 @@ end
 """
     plot_effective_islands(pe; asymptotic=nothing, vacuum=false, phi=0.0, save_path=nothing)
 
-Plot the island chains the effective resonant flux would open, against the helical angle mθ − nζ and on the poloidal
-plane at toroidal angle φ, with each chain's half-width w/2 (in ψ_N) listed. The chains take the phase of the stored effective field.
+Plot the island chains the effective resonant flux would open, in (θ, ψ_N) and on the poloidal plane at toroidal angle
+φ, with each chain's half-width w/2 (in ψ_N) listed. The chains take the phase of the stored effective field.
 
 ### Arguments
 
@@ -424,8 +422,7 @@ end
 """
     plot_islands(pe; asymptotic=nothing, vacuum=false, phi=0.0, save_path=nothing)
 
-Plot the island chains of the penetrated field over those the effective resonant flux would open, against the helical
-angle mθ − nζ and on the
+Plot the island chains of the penetrated field over those the effective resonant flux would open, in (θ, ψ_N) and on the
 poloidal plane at toroidal angle φ. The penetrated half-width scales from the effective one as w² ∝ |b̄|:
 w_pen = w_eff √(|b̄_pen| / |b̄_res|). Each chain takes the phase of its own field.
 

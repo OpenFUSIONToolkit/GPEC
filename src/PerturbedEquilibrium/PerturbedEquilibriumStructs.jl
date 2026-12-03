@@ -72,7 +72,8 @@ Coupling matrices [n_rational × numpert_total] — one row per resonant (surfac
 applied root-area-weighted field b̃_x to the resonant response at that surface. Matches Fortran
 `C_f_x_out`, `C_i_x_out`, etc. (shape [mode_C, m_out]).
 
-  - `C_resonant_area_weighted_field`   - Φ_r/A^r coupling (resonant area-weighted field b^r in tesla; singcoup row 1) [Pharr 2026]
+  - `C_resonant_area_weighted_field`   - Φ_r/A^r coupling (resonant area-weighted field b^r in tesla; singcoup row 1) [Pharr 2026]:
+    the applied resonant field the shielding current cancels, the negative of Fortran's (the current's own flux)
   - `C_resonant_current` - Resonant current coupling (singcoup row 2)
   - `C_island_width_sq`  - (w/2)² coupling (singcoup row 3)
   - `C_penetrated_area_weighted_field` - Penetrated area-weighted field coupling (singcoup row 4)
@@ -183,7 +184,7 @@ Response fields (mode space):
   - `xi_n_modes::Union{Nothing, Matrix{ComplexF64}}` - Physical normal displacement xi_n [npsi, numpert_total]
 
 Applied resonant vectors [n_rational] = C · forcing, on the rows of `response`.
-Matches Fortran `Phi_res`, `w_isl`, `K_isl`, `Delta`.
+Matches Fortran `Phi_res` (with the opposite sign, as for its coupling matrix), `w_isl`, `K_isl`, `Delta`.
 
   - `resonant_area_weighted_field`, `resonant_current`, `island_width_sq`, `penetrated_area_weighted_field`, `delta_mn`
   - `forcing_solution_weights` - `C_coeffs`·Φ_x, the forcing's weights on the edge-driven solutions
