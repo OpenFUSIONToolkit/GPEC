@@ -228,7 +228,7 @@ The toroidal (Eq. 59) and large-aspect-ratio (Eq. 61) critical-Δ offsets from f
 > *Plasma Science and Technology* **24**, 124002 (2022).
 > DOI: [10.1088/2058-6272/ac9f2e](https://doi.org/10.1088/2058-6272/ac9f2e)
 
-Studies RMP penetration with the upgraded in-vessel RMP coils on J-TEXT, varying the poloidal spectrum through the phase difference between the upper and lower coil rows. The bundled `jtext_2022_{u,m,l}` coil geometries in `src/ForcingTerms/coil_geometries/` are these upgraded coils; cite this paper when using them.
+Studies RMP penetration with the upgraded in-vessel RMP coils on J-TEXT, varying the poloidal spectrum through the phase difference between the upper and lower coil rows. The bundled `jtext_{u,m,l}` coil geometries in `src/ForcingTerms/coil_geometries/` are these upgraded coils; cite this paper when using them.
 
 ---
 

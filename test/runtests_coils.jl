@@ -32,12 +32,11 @@ end
 
 # ---------------------------------------------------------------------------
 @testset "CoilGeometry: J-TEXT coil library" begin
-    # pre2022: original 4-coil rows; 2022: upgraded in-vessel RMP coils, 8 coils per row
-    # (Mao et al., Plasma Sci. Technol. 24, 124002 (2022))
-    for (era, ncoil, nsec) in (("pre2022", 4, 20), ("2022", 8, 51)), row in ("u", "m", "l")
-        cs = ForcingTerms.read_coil_dat(joinpath(COIL_DIR, "jtext_$(era)_$(row).dat"))
-        @test cs.name == "jtext_$(era)_$(row)"
-        @test size(cs.x) == (ncoil, 1, nsec)
+    # J-TEXT in-vessel RMP coils, 8 coils per row (Mao et al., Plasma Sci. Technol. 24, 124002 (2022))
+    for row in ("u", "m", "l")
+        cs = ForcingTerms.read_coil_dat(joinpath(COIL_DIR, "jtext_$(row).dat"))
+        @test cs.name == "jtext_$(row)"
+        @test size(cs.x) == (8, 1, 51)
         @test cs.nw ≈ 1.0
         R_vals = sqrt.(cs.x .^ 2 .+ cs.y .^ 2)
         @test all(0.5 .< R_vals .< 1.5)
