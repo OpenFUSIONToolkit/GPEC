@@ -157,6 +157,15 @@ end
         balanced_few = @test_logs (:warn,) match_mode = :any GeneralizedPerturbedEquilibrium.ForceFreeStates.balance_integration_chunks(base_chunks, ctrl_few, intr)
         @test length(balanced_few) == min_chunks
         @test all(i > 1 && !balanced_few[i-1].needs_crossing for i in eachindex(balanced_few) if balanced_few[i].needs_crossing)
+
+        # With harmonics up to m = 200 the chunks near the axis exceed GROWTH_BREAK: every chunk is then within
+        # GROWTH_TARGET, and the crossings stay where they were.
+        intr.mhigh = 200
+        respaced = GeneralizedPerturbedEquilibrium.ForceFreeStates.balance_integration_chunks(base_chunks, ctrl, intr)
+        @test all(c -> 100 * log(c.psi_end / c.psi_start) <= log(GeneralizedPerturbedEquilibrium.ForceFreeStates.GROWTH_TARGET) + 1e-9, respaced)
+        @test [(c.psi_end, c.ising, c.direction) for c in respaced if c.needs_crossing] ==
+              [(c.psi_end, c.ising, c.direction) for c in balanced if c.needs_crossing]
+        @test length(respaced) > length(balanced)
     end
 
     @testset "chunk_el_integration_bounds direction field — bidirectional mode" begin

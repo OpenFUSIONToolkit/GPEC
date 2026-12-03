@@ -155,6 +155,12 @@ const ODE_COST_AXIS = (a=39695.0, b=212830.0)
 const ODE_COST_RAT = (a=17147.0, b=470710.0)
 const ODE_COST_EDGE = (a=1646.0, b=4683.0)
 
+# Across a chunk the highest harmonic outgrows the lowest by its ψ ratio to the |m|/2. Beyond GROWTH_BREAK round-off
+# swamps the low harmonics in the chunk's propagator; GROWTH_TARGET is what a split restores (STRIDE's growthBreak,
+# growthTarget).
+const GROWTH_BREAK = 1e7
+const GROWTH_TARGET = 1e4
+
 """
     ode_itime_cost(psi1, psi2, intr) -> Float64
 
@@ -178,6 +184,8 @@ end
 
 Split every crossing chunk once, then the costliest chunk (`ode_itime_cost`) until there are
 `ctrl.algorithm.nchunks` (`0` = auto). Splits are at the equal-cost point; the upper part keeps the crossing.
+Once a chunk but the first (from U₁ = 0 at the axis) exceeds `GROWTH_BREAK`, every chunk beyond `GROWTH_TARGET` is
+split into the fewest of equal ψ ratio within it.
 """
 function balance_integration_chunks(chunks::Vector{IntegrationChunk}, ctrl::ForceFreeStatesControl, intr::ForceFreeStatesInternal)
     function split(chunk::IntegrationChunk)
@@ -217,6 +225,16 @@ function balance_integration_chunks(chunks::Vector{IntegrationChunk}, ctrl::Forc
         cost, costliest = findmax(costs)
         isfinite(cost) || break  # nothing left wide enough to split
         splice!(result, costliest, split(result[costliest]))
+    end
+
+    growth(c) = max(-intr.mlow, intr.mhigh) / 2 * log(c.psi_end / c.psi_start)
+    if maximum(growth, result[2:end]; init=0.0) > log(GROWTH_BREAK)
+        result = mapreduce(vcat, result) do c
+            k = max(1, ceil(Int, growth(c) / log(GROWTH_TARGET)))
+            edges = [c.psi_start .* (c.psi_end / c.psi_start) .^ ((0:(k-1)) ./ k); c.psi_end]
+            [IntegrationChunk(; psi_start=edges[i], psi_end=edges[i+1], needs_crossing=i == k && c.needs_crossing,
+                ising=i == k ? c.ising : 0, direction=i == k ? c.direction : 1) for i in 1:k]
+        end
     end
 
     return result
