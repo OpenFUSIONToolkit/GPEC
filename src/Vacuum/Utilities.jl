@@ -20,11 +20,15 @@ Lagrange cardinal weights at `ξ` on the uniform nodes `0:(N - 1)`: wᵢ = cᵢ 
     return SVector(ntuple(i -> foldl(*, ntuple(j -> j == i ? 1.0 : ξ - (j - 1), Val(N)); init=c[i]), Val(N)))
 end
 
-# Plasma–wall rows whose observer is more than NEAR_GAP source node spacings h from the source surface take the periodic
-# trapezoidal rule alone, in 2D and 3D: its error ∝ exp(-2πd/h) is ~1e-11 there. Nearer rows are integrated about the
-# closest source point, which stays accurate down to MIN_WALL_GAP_CELLS cells of the coarser grid
+# Beyond NEAR_GAP source node spacings h (in 2D and 3D), the kernel integrand is smooth enough for the periodic
+# trapezoidal rule alone; nearer observers integrate about the closest source point (down to MIN_WALL_GAP_CELLS cells).
 const NEAR_GAP = 4.0
 const MIN_WALL_GAP_CELLS = 0.1
+
+# Off-surface field targets within _NEAR_ZONE node spacings of the boundary use degree-_LINE_ORDER Lagrange
+# interpolation along the surface normal anchored at the exact surface limit (direct quadrature loses ~ε·(h/d)²).
+const _NEAR_ZONE = 0.25
+const _LINE_ORDER = 4
 
 """
     sinh_rule(Q, nmax, step) -> (; rules, step)
@@ -164,10 +168,11 @@ Point and tangent of a 2D geometry's spline at any angle `θ`.
 end
 
 """
-    closest_point(curve, x, z) -> (; θ, d, h)
+    closest_point(curve, x, z) -> (; θ, d, h, R_foot, Z_foot, normal_R, normal_Z)
 
 Point of a counter-clockwise 2D geometry closest to `(x, z)`, by Newton on its spline from the nearest node: its angle `θ`,
-the signed distance `d` along the outward normal, and the local node spacing `h`.
+signed distance `d` along the outward unit normal `(normal_R, normal_Z)`, local node spacing `h`, and foot point
+`(R_foot, Z_foot)`.
 """
 function closest_point(curve, x, z)
     M = length(curve.x)
@@ -183,10 +188,70 @@ function closest_point(curve, x, z)
     X, Z, Xθ, Zθ = curve_point(curve, θ)
     J = hypot(Xθ, Zθ)
     # Outward unit normal of a counter-clockwise (R, Z) contour is (Zθ, -Xθ) / J, so d > 0 outside and d < 0 inside
-    return (; θ=mod(θ, 2π), d=((x - X) * Zθ - (z - Z) * Xθ) / J, h=J * 2π / M)
+    normal_R, normal_Z = Zθ / J, -Xθ / J
+    return (; θ=mod(θ, 2π), d=(x - X) * normal_R + (z - Z) * normal_Z, h=J * 2π / M, R_foot=X, Z_foot=Z, normal_R, normal_Z)
 end
 
-# 3D spectral grid and singular-patch utilities
+# Periodic trigonometric interpolation and derivative utilities
+
+"""
+    TrigInterp
+
+1D periodic trigonometric interpolant of complex nodal columns on a uniform `[0, 2π)` grid, for evaluation at
+arbitrary off-grid angles `θ`. Coefficients are stored transposed (`num_cols × length(m_modes)`) for contiguous
+column accumulation; the even-`mtheta` Nyquist mode is dropped because its derivative is ill-defined.
+"""
+struct TrigInterp
+    m_modes::UnitRange{Int}
+    coeffs::Matrix{ComplexF64}
+end
+
+function TrigInterp(nodal_values::AbstractMatrix)
+    mtheta = size(nodal_values, 1)
+    m_max = (mtheta - 1) ÷ 2
+    m_modes = (-m_max):m_max
+    ft = FourierTransform(mtheta, length(m_modes), first(m_modes))
+    return TrigInterp(m_modes, Matrix{ComplexF64}(transpose(ft(nodal_values))))
+end
+
+"""
+    trig_eval!(vals, interp::TrigInterp, θ)
+
+Evaluate every column of `interp` at angle `θ` into `vals`.
+"""
+function trig_eval!(vals::AbstractVector{ComplexF64}, interp::TrigInterp, θ::Real)
+    fill!(vals, 0)
+    phase_step = cis(θ)
+    phase = phase_step^first(interp.m_modes)
+    @inbounds for mode_idx in eachindex(interp.m_modes)
+        for col in eachindex(vals)
+            vals[col] += interp.coeffs[col, mode_idx] * phase
+        end
+        phase *= phase_step
+    end
+    return vals
+end
+
+"""
+    trig_eval_with_deriv!(vals, dvals, interp::TrigInterp, θ)
+
+Evaluate every column of `interp` and its `∂/∂θ` derivative at angle `θ` into `vals` and `dvals`.
+"""
+function trig_eval_with_deriv!(vals::AbstractVector{ComplexF64}, dvals::AbstractVector{ComplexF64}, interp::TrigInterp, θ::Real)
+    fill!(vals, 0)
+    fill!(dvals, 0)
+    phase_step = cis(θ)
+    phase = phase_step^first(interp.m_modes)
+    @inbounds for (mode_idx, m) in enumerate(interp.m_modes)
+        for col in eachindex(vals)
+            term = interp.coeffs[col, mode_idx] * phase
+            vals[col] += term
+            dvals[col] += im * m * term
+        end
+        phase *= phase_step
+    end
+    return vals, dvals
+end
 
 """
     trig_derivative_matrix(n) -> Matrix{Float64}
