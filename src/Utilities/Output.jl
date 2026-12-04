@@ -39,3 +39,17 @@ function record_inputs!(target::Union{HDF5.File,HDF5.Group}, result)
     target[path] = sprint(TOML.print, deck)
     return nothing
 end
+
+"""
+    amend_inputs!(target, section, kv...)
+
+Set keys `kv` of `section` in the run record of `target`, keeping its other keys.
+"""
+function amend_inputs!(target::Union{HDF5.File,HDF5.Group}, section::AbstractString, kv::Pair...)
+    path = "Input/gpec_toml_raw"
+    deck = haskey(target, path) ? TOML.parse(read(target[path])) : Dict{String,Any}()
+    merge!(get!(deck, section, Dict{String,Any}()), Dict{String,Any}(kv...))
+    haskey(target, path) && HDF5.delete_object(target, path)
+    target[path] = sprint(TOML.print, deck)
+    return nothing
+end
