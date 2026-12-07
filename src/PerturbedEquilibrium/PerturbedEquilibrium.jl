@@ -27,14 +27,17 @@ include("Response.jl")
 include("SingularCoupling.jl")
 include("ResonantCoupling.jl")
 include("Utils.jl")
+include("PerturbedFields.jl")
 
 # Export main types
 export PlasmaResponse
 export PerturbedEquilibriumState
 export ForcingMode
+export PerturbedField, MagneticField, FieldTargets
 
 # Export main functions
 export plasma_response, perturbed_equilibrium
+export perturbed_field, resonant_fields, equilibrium_field, harmonics, field_points, field_grid, perturbed_field_operators, control_surface_flux, read_perturbed_field
 export compute_perturbed_equilibrium
 export save_to_hdf5
 export ResonantCoupling, DominantCoupling, dominant_coupling, rootarea_field, coupling_overlap, check_mode_basis, CORE_PSI_LOW, CORE_PSI_HIGH
