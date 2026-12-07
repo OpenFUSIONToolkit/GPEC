@@ -253,3 +253,20 @@ function transform_mode_basis!(
         col.q != col.p && (@views out .+= col.cq .* maybe_conj.(E[:, col.q]))
     end
 end
+
+"""
+    add_grid_solution!(x, y, sym_basis, block)
+
+Accumulate `x += U_b·y`: block `block`'s solution `y` (rows = its basis slots) mapped back to grid points.
+"""
+function add_grid_solution!(x::AbstractMatrix, y::AbstractMatrix, sym_basis::Union{Nothing,StellSymBasis}, block::Int)
+    if sym_basis === nothing
+        x .+= y
+        return
+    end
+    for col in sym_basis.columns
+        col.block == block || continue
+        @views x[col.p, :] .+= col.cp .* y[col.slot, :]
+        col.q != col.p && (@views x[col.q, :] .+= col.cq .* y[col.slot, :])
+    end
+end

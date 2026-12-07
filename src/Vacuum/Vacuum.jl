@@ -17,6 +17,7 @@ include("PnQuadCache.jl")
 include("Kernel2D.jl")
 include("Kernel3D.jl")
 include("Fields2D.jl")
+include("Fields3D.jl")
 
 export VacuumInput, VacuumResponse, WallSettings
 export compute_vacuum_response, compute_vacuum_response!
@@ -228,34 +229,28 @@ function _solve_projected_rhs!(
 end
 
 """
-    _compute_vacuum_response_3d!(vac_data, inputs, wall_settings; compute_Iv=false)
+    _solve_vacuum_3d!(f, inputs, plasma_surf, wall; compute_Iv=false)
 
-3D (`inputs.nzeta > 1`) vacuum response via block-circulant field-period reduction.
+Solve the 3D boundary integral system class by class, the 3D counterpart of `_solve_vacuum_2d!`.
 
 The `nfp`-periodic boundary makes the layer operators block-circulant in the field-period index, so
 the problem block-diagonalizes by toroidal residue class `k = mod(n, nfp)`:
 
     D̂ₖ = Σ_d D_d ω^{k d},   Ŝₖ = Σ_d S_d ω^{k d},   ω = exp(-2πi/nfp),
 
-with `D_d`, `S_d` coupling observers in field period 0 to sources in period `d`. Each class is one
-solve `wv[k] = (4π²/M)·Ẽᴴ·(D̂ₖ \\ Ŝₖ)|_plasma·Ẽ`, the 3D analogue of the 2D loop over decoupled `n`.
-The phase sum is folded into the kernel write, so only the reduced operator is stored.
+with `D_d`, `S_d` coupling observers in field period 0 to sources in period `d`. The phase sum is folded into
+the kernel write, so only the reduced operator is stored. Real `D_d`, `S_d` give `D̂₋ₖ = conj(D̂ₖ)`, so class
+`mod(nfp - k, nfp)` reuses this factorization with a conjugated mode basis. A stellarator-symmetric boundary
+gets a [`StellSymBasis`](@ref), making the class operator real and splitting a self-conjugate class into two
+half-size blocks.
 
-Real `D_d`, `S_d` give `D̂₋ₖ = conj(D̂ₖ)`, so class `mod(nfp - k, nfp)` reuses this factorization with
-a conjugated mode basis. A stellarator-symmetric boundary gets a [`StellSymBasis`](@ref), making the
-class operator real and splitting a self-conjugate class into two half-size blocks.
+For each class, `f(mode_cols, partner, blocks)` receives the class's mode columns, whether it is a conjugate
+partner (its results are conjugated), and per basis block `(; Ẽ, ext, int, sym_basis, b)`: the transformed mode
+basis `Ẽ = conj?(E)·U` and the plasma rows of `-(2π)²χ^(vo)` and `-(2π)²χ^(vi)` in that basis. Valid only during the call.
 """
-@with_pool pool function _compute_vacuum_response_3d!(vac_data::VacuumResponse, inputs::VacuumInput, wall_settings::Union{Nothing,WallSettings}; compute_Iv::Bool=false)
+@with_pool pool function _solve_vacuum_3d!(f, inputs::VacuumInput, plasma_surf::PlasmaGeometry3D, wall::WallGeometry3D; compute_Iv::Bool=false)
 
     (; mtheta, nzeta, nfp, m_modes, n_modes) = inputs
-    fill!(vac_data.wv, 0)
-    fill!(vac_data.I_v, 0)
-
-    # Full-torus geometry for sources; observers are one field period
-    full = expand_field_periods(inputs)
-    plasma_surf = PlasmaGeometry3D(full)
-    wall = WallGeometry3D(full, plasma_surf, wall_settings)
-
     num_points_per_fp = mtheta * nzeta
     mpert = length(m_modes)
     nb = wall.nowall ? 1 : 2  # plasma, or [plasma; wall]
@@ -283,9 +278,6 @@ class operator real and splitting a self-conjugate class into two half-size bloc
     grri = zeros!(pool, ComplexF64, n_obs, num_modes)
     # Holds this class's mode basis, symmetry-transformed and/or conjugated as the class requires
     basis_buffer = zeros!(pool, ComplexF64, num_modes, num_points_per_fp)
-    # Dense per-class accumulators for the wv / I_v projections
-    wv_acc = zeros!(pool, ComplexF64, num_modes, num_modes)
-    Iv_acc = zeros!(pool, ComplexF64, num_modes, num_modes)
     # Split [Re Im] scratch; zero-sized (unallocated) when no class operator is real
     rhs_real = zeros!(pool, Float64, any_real ? n_obs : 0, 2 * num_modes)
     rhs_real_int = zeros!(pool, Float64, any_real ? n_obs : 0, 2 * num_modes)
@@ -359,49 +351,73 @@ class operator real and splitting a self-conjugate class into two half-size bloc
             E_out = [view(basis_buffer, 1:length(mode_cols), r) for r in block_cols]
             transform_mode_basis!(E_out, E, sym_basis; conjugate=partner)
 
-            # Dense scratch: a non-contiguous class would make the vac_data view non-strided and drop these projections off BLAS.
             ncols = length(mode_cols)
-            wv_block = @view wv_acc[1:ncols, 1:ncols]
-            Iv_block = @view Iv_acc[1:ncols, 1:ncols]
-            fill!(wv_block, 0)
-            compute_Iv && fill!(Iv_block, 0)
-
             row_offset = 0
-            for (b, sz) in enumerate(sizes)
-                nrow = nb * sz
-                rows = (row_offset+1):(row_offset+nrow)
-                row_offset += nrow
-                Ẽ = E_out[b]
+            blocks = map(enumerate(sizes)) do (b, sz)
+                rows = (row_offset+1):(row_offset+nb*sz)
+                row_offset += nb * sz
                 grre_k = @view grre[rows, 1:ncols]
                 grri_k = @view grri[rows, 1:ncols]
-
                 # Project S onto Ẽ before the solve: (D⁻¹S)Ẽᴴ = D⁻¹(SẼᴴ), so the RHS is this class's modes, not one column per point
                 op = (; green=green_blocks[b], lu_ext=lu_ext[b], lu_int=compute_Iv ? lu_int[b] : nothing)
-                _solve_projected_rhs!(grre_k, grri_k, Ẽ, op, real_scratch)
-
-                if compute_Iv
-                    # μ₀Iᵛ = χ^(vi) - χ^(vo) (Park 2007 eq. 21b), so grre - grri = (2π)²μ₀Iᵛ as in the 2D path; accumulated over the blocks
-                    g_diff = @view grri_k[1:sz, :]
-                    g_diff .= @view(grre_k[1:sz, :]) .- g_diff
-                    mul!(Iv_block, Ẽ, g_diff, 1, 1)
-                end
-
-                # Project the exterior kernel onto the observer basis exp(-i(mθ-nζ)), summed over the blocks
-                mul!(wv_block, Ẽ, @view(grre_k[1:sz, :]), 1, 1)
+                _solve_projected_rhs!(grre_k, grri_k, E_out[b], op, real_scratch)
+                return (; Ẽ=E_out[b], ext=@view(grre_k[1:sz, :]), int=@view(grri_k[1:sz, :]), sym_basis, b)
             end
-
-            wv_block .*= 4π^2 / num_points_per_fp
-            # Partner solved the conjugated system: conjugate wv and I_v back
-            partner && conj!(wv_block)
-            @views vac_data.wv[mode_cols, mode_cols] .= wv_block
-
-            if compute_Iv
-                partner && conj!(Iv_block)
-                Iv_block ./= num_points_per_fp
-                @views vac_data.I_v[mode_cols, mode_cols] .= Iv_block
-            end
+            f(mode_cols, partner, blocks)
         end
         rewind!(pool)
+    end
+end
+
+"""
+    _compute_vacuum_response_3d!(vac_data, inputs, wall_settings; compute_Iv=false)
+
+3D (`inputs.nzeta > 1`) vacuum response: each class of [`_solve_vacuum_3d!`](@ref) gives
+`wv[k] = (4π²/M)·Ẽᴴ·(D̂ₖ \\ Ŝₖ)|_plasma·Ẽ`, the 3D analogue of the 2D loop over decoupled `n`.
+"""
+@with_pool pool function _compute_vacuum_response_3d!(vac_data::VacuumResponse, inputs::VacuumInput, wall_settings::Union{Nothing,WallSettings}; compute_Iv::Bool=false)
+
+    fill!(vac_data.wv, 0)
+    fill!(vac_data.I_v, 0)
+
+    # Full-torus geometry for sources; observers are one field period
+    full = expand_field_periods(inputs)
+    plasma_surf = PlasmaGeometry3D(full)
+    wall = WallGeometry3D(full, plasma_surf, wall_settings)
+    num_points_per_fp = inputs.mtheta * inputs.nzeta
+    num_modes = length(inputs.m_modes) * length(inputs.n_modes)
+
+    # Dense per-class accumulators: a non-contiguous class would make the vac_data view non-strided and drop the projections off BLAS
+    wv_acc = zeros!(pool, ComplexF64, num_modes, num_modes)
+    Iv_acc = zeros!(pool, ComplexF64, num_modes, num_modes)
+
+    _solve_vacuum_3d!(inputs, plasma_surf, wall; compute_Iv) do mode_cols, partner, blocks
+        ncols = length(mode_cols)
+        wv_block = @view wv_acc[1:ncols, 1:ncols]
+        Iv_block = @view Iv_acc[1:ncols, 1:ncols]
+        fill!(wv_block, 0)
+        compute_Iv && fill!(Iv_block, 0)
+
+        for (; Ẽ, ext, int) in blocks
+            if compute_Iv
+                # μ₀Iᵛ = χ^(vi) - χ^(vo) (Park 2007 eq. 21b), so grre - grri = (2π)²μ₀Iᵛ as in the 2D path; accumulated over the blocks
+                int .= ext .- int
+                mul!(Iv_block, Ẽ, int, 1, 1)
+            end
+            # Project the exterior kernel onto the observer basis exp(-i(mθ-nζ)), summed over the blocks
+            mul!(wv_block, Ẽ, ext, 1, 1)
+        end
+
+        wv_block .*= 4π^2 / num_points_per_fp
+        # Partner solved the conjugated system: conjugate wv and I_v back
+        partner && conj!(wv_block)
+        @views vac_data.wv[mode_cols, mode_cols] .= wv_block
+
+        if compute_Iv
+            partner && conj!(Iv_block)
+            Iv_block ./= num_points_per_fp
+            @views vac_data.I_v[mode_cols, mode_cols] .= Iv_block
+        end
     end
 
     # Remove any non-Hermitian residual from Hermitian matrices due to discretization
@@ -441,14 +457,16 @@ end
 """
     VacuumFieldOperator(inputs; n=nothing, compute_Iv=false)
 
-Solve the no-wall boundary integral system for mode `n` (defaults to `only(inputs.n_modes)`) and store the surface
-potentials per unit flux mode (`compute_Iv=true` also solves the interior potential).
+Solve the no-wall boundary integral system (for mode `n` in 2D, defaulting to `only(inputs.n_modes)`, or all
+`inputs.n_modes` in 3D) and store the surface potentials per unit flux mode (`compute_Iv=true` also solves the
+interior potential).
 """
 function VacuumFieldOperator(inputs::VacuumInput; n::Union{Nothing,Int}=nothing, compute_Iv::Bool=false)
     if inputs.nzeta == 1
         return _vacuum_field_operator_2d(inputs; n=(n === nothing ? only(inputs.n_modes) : n), compute_Iv)
     else
-        throw(ArgumentError("3D VacuumFieldOperator is not supported yet (needs nzeta == 1)"))
+        n === nothing || throw(ArgumentError("3D VacuumFieldOperator solves every mode in inputs.n_modes; omit n"))
+        return _vacuum_field_operator_3d(inputs; compute_Iv)
     end
 end
 
@@ -456,8 +474,8 @@ end
     vacuum_field(op::VacuumFieldOperator, flux, R, Z; interior=false) -> (; χ, B_R, B_Z, B_φ, region)
     vacuum_field(op::VacuumFieldOperator, flux, R, φ, Z; interior=false) -> (; χ, B_R, B_φ, B_Z, region)
 
-Vacuum field of the normal-flux spectra `flux` (`mpert × k`, the Φ_m of `op`). `(R, Z)` evaluates complex harmonics
-on φ = 0; `(R, φ, Z)` evaluates the real physical field at geometric toroidal angle φ. Outputs are `length(R) × k`;
+Vacuum field of the normal-flux spectra `flux` (`num_modes × k`, columns ordered as `wv`). In 2D, `(R, Z)` evaluates
+complex harmonics on φ = 0; `(R, φ, Z)` evaluates the real cylindrical field in 2D and 3D. Outputs are `length(R) × k`;
 `region` is 0 in the plasma, 1 outside. Targets outside the evaluated region (`interior=true` needs `compute_Iv=true`)
 are zero.
 """
@@ -498,10 +516,25 @@ function vacuum_field(
     )
 end
 
+function vacuum_field(
+    op::VacuumFieldOperator{PlasmaGeometry3D},
+    flux::AbstractVecOrMat,
+    R::AbstractArray,
+    φ::AbstractArray,
+    Z::AbstractArray;
+    interior::Bool=false
+)
+    flux_mat = reshape(flux, size(flux, 1), :)
+    source = _FieldSource3D(op, flux_mat, interior)
+    return _vacuum_field_3d_points(source, R, φ, Z)
+end
+
 """
     vacuum_field(plasma::PlasmaGeometry, n, χ, b, R, Z; interior=false)
+    vacuum_field(plasma::PlasmaGeometry3D, χ, b, R, φ, Z; interior=false)
 
-Same, from nodal densities (`mtheta × k`): surface potential `χ` and `b = R|∂_θx|B·n̂`.
+Same, from nodal densities: surface potential `χ` and area-weighted normal flux `b` (`R|∂_θx|B·n̂` in 2D,
+`B·(∂_θr × ∂_ζr)` outward in 3D).
 """
 function vacuum_field(
     plasma::PlasmaGeometry,
@@ -518,10 +551,27 @@ function vacuum_field(
     return _vacuum_field_2d(interior ? nothing : source, interior ? source : nothing, n, R, Z)
 end
 
+function vacuum_field(
+    plasma::PlasmaGeometry3D,
+    χ::AbstractVecOrMat,
+    b::AbstractVecOrMat,
+    R::AbstractArray,
+    φ::AbstractArray,
+    Z::AbstractArray;
+    interior::Bool=false
+)
+    chi_mat = reshape(χ, size(χ, 1), :)
+    b_mat = reshape(b, size(b, 1), :)
+    part = (eltype(χ) <: Real && eltype(b) <: Real) ? real : identity
+    source = _FieldSource3D(plasma, interior ? -1 : 1, chi_mat, b_mat)
+    return _vacuum_field_3d_points(source, R, φ, Z; part)
+end
+
 """
     vacuum_field_grid(op::VacuumFieldOperator, flux, R, φ, Z; interior=false) -> (; χ, B_R, B_φ, B_Z, region)
 
-[`vacuum_field`](@ref) on the tensor grid `R × φ × Z` (outputs `nR × nφ × nZ × k`).
+[`vacuum_field`](@ref) on the tensor grid `R × φ × Z` (outputs `nR × nφ × nZ × k`). In 3D, each φ plane is evaluated
+once per field period and Bloch-rotated into the remaining periods.
 """
 function vacuum_field_grid(
     op::VacuumFieldOperator{<:PlasmaGeometry},
@@ -545,5 +595,16 @@ function vacuum_field_grid(
         B_Z=real.(reshape(harmonics.B_Z, nR, 1, nZ, num_rhs) .* phase),
         region=repeat(reshape(harmonics.region, nR, 1, nZ), 1, nφ, 1)
     )
+end
+
+function vacuum_field_grid(
+    op::VacuumFieldOperator{PlasmaGeometry3D},
+    flux::AbstractVecOrMat,
+    R::AbstractVector,
+    φ::AbstractVector,
+    Z::AbstractVector;
+    interior::Bool=false
+)
+    return _vacuum_field_3d_grid(op, flux, R, φ, Z; interior)
 end
 end
