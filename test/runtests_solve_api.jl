@@ -542,6 +542,20 @@ include("display_check.jl")
             @test matched.wp ≈ ric.wp + ric.delta_prime.edge_response * matched.match.cout / ψ₀² rtol = 1e-12
             @test norm(matched.wp - matched.wp') > 1e-8 * norm(matched.wp)
             @test matched.free_boundary.wt0 ≈ matched.wp + ric.free_boundary.wv rtol = 1e-12
+            # Its anti-Hermitian part is the dissipation in the layers. With the per-surface energy weight w read off Δ′, W·Δ′ᵀ is
+            # Hermitian and the edge momenta are κ·(W·Δ_EF)ᴴ, so Im(xᴴ·wp·x)·ψ₀² = −κ·Σ_s 2w_s·Im(Δ₊|d₊|² + Δ₋|d₋|²) for any edge x.
+            dp = ric.delta_prime
+            D = dp.raw_fixedboundary
+            ns = length(ric.surfaces)
+            W = Diagonal(repeat([real(D[2s, 1] / conj(D[1, 2s])) for s in 1:ns]; inner=2))
+            @test W * transpose(D) ≈ (W * transpose(D))' rtol = 1e-6
+            adjoint_ef = Matrix((W * dp.ef)')
+            κ = real(dot(adjoint_ef, dp.edge_response) / dot(adjoint_ef, adjoint_ef))
+            @test dp.edge_response ≈ κ * adjoint_ef rtol = 1e-6
+            x = ComplexF64[(1 + k % 3) * cis(0.7k) for k in 1:matched.numpert_total]
+            d, Δ = matched.match.cin * x, matched.match.deltar
+            layers = sum(2W[2s, 2s] * (Δ[s, 1] * abs2(d[2s-1]) + Δ[s, 2] * abs2(d[2s])) for s in 1:ns)
+            @test imag(dot(x, matched.wp * x)) * ψ₀² ≈ -κ * imag(layers) rtol = 1e-6
             # The matched small coefficients are the inner layers' response Δ₊d₊ ∓ Δ₋d₋ (Wang et al. 2020 Eqs. 11c–d).
             m = matched.match
             for i in eachindex(ric.surfaces)

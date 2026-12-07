@@ -11,7 +11,7 @@ On the control surface at `psilim` the two are joined by requiring continuity of
 `compute_perturbed_equilibrium` is the lower-level form of the same call.
 
 The resonant part of the response is reported at every rational surface as the singular coupling: the pitch-resonant field and current, the island half-width and the Chirikov overlap parameter.
-In an ideal solve the plasma shields every rational surface perfectly, so the stored resonant field is the effective one, the field the ideal response would deliver to the surface before shielding; a kinetic solve (`kinetic = "KineticForces"`) gives a finite penetrated field. See the [Conventions Reference](conventions.md).
+In an ideal solve the plasma shields every rational surface perfectly, so the stored resonant field is the effective one, the field the ideal response would deliver to the surface before shielding; a kinetic solve (`kinetic = "KineticForces"`) gives a finite penetrated field. Its phase is that of the applied resonant field the shielding current cancels, the negative of Fortran GPEC's `Phi_res`, and the island widths from it share that phase; the resonant current keeps the sign of the shielding current. See the [Conventions Reference](conventions.md).
 
 ### Dominant resonant-coupling mode
 
@@ -148,7 +148,7 @@ with the `RMPField` built from coils or a file as on the [Scripting API](api.md)
 | `PerturbedEquilibrium/SingularCoupling/*_asymptotic` | the resonant field, current, island widths, Chirikov parameter, ``\Delta_{mn}`` and their `C_*` matrices from the jump of the asymptotic small solution | as above |
 | `PerturbedEquilibrium/SingularCoupling/DominantMode/singular_values`, `right_singular_vectors`, `left_singular_vectors`, `rational_index`, `forcing_overlap` | the core-window SVD of the resonant-field coupling | |
 | `PerturbedEquilibrium/Energies/plasma_energy`, `vacuum_energy`, `surface_energy` | the perturbed energies | J |
-| `PerturbedEquilibrium/Energies/toroidal_torque` | the boundary-response torque ``T_\phi`` | N·m |
+| `PerturbedEquilibrium/Energies/toroidal_torque` | the boundary-response torque ``T_\phi``; for a matched result, the torque absorbed in the resistive layers, the sum over surfaces of each layer's dissipation ``\propto \operatorname{Im}\Delta_\pm \lvert d_\pm\rvert^2`` | N·m |
 | `PerturbedEquilibrium/TorqueResponse/psi`, `m`, `n`, `T_xe`, `T_source`, `T_applied`, `total_torque` | the torque response matrices of a kinetic forward solve and their contraction with the run's forcing | N·m/T², N·m |
 
 The `Analysis` module plots these; see [Analysis](analysis.md).
