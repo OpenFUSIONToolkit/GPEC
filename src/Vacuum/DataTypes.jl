@@ -885,3 +885,18 @@ function WallGeometry3D(inputs::VacuumInput, plasma_surf::PlasmaGeometry3D, wall
         normal_orient
     )
 end
+
+"""
+    VacuumFieldOperator
+
+No-wall vacuum field operator: the solve's plasma surface (`PlasmaGeometry` in 2D, `PlasmaGeometry3D` in 3D) and the
+surface potentials per unit flux mode (on field period 0 in 3D, columns ordered as `wv`).
+"""
+struct VacuumFieldOperator{P<:Union{PlasmaGeometry,PlasmaGeometry3D}}
+    n_modes::Vector{Int}
+    nfp::Int
+    plasma::P
+    flux_basis::Matrix{ComplexF64}
+    chi_ext::Matrix{ComplexF64}
+    chi_int::Matrix{ComplexF64}
+end
