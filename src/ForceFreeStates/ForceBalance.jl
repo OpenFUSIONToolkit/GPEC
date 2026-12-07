@@ -92,9 +92,12 @@ ffs = solve(prob, Riccati())
 ffs = solve(eq, Riccati(); nn=1, vac_flag=true)   # equivalent one-line form
 ```
 """
-function CommonSolve.solve(prob::ForceBalanceProblem, alg::AbstractIntegrator; verbose::Bool=false)
+CommonSolve.solve(prob::ForceBalanceProblem, alg::AbstractIntegrator; verbose::Bool=false) = _solve_force_balance(prob, alg; verbose)
+
+# `solve` with the internal switch for the exact conjugate-point count, which growth_rate turns on for its solves.
+function _solve_force_balance(prob::ForceBalanceProblem, alg::AbstractIntegrator; verbose::Bool=false, count_conjugate_points::Bool=false, setup_cache=nothing)
     total_start = time()
-    ctrl, intr, equil, metric, mats, layer_overlap = _prepare_solve(prob, alg; verbose)
+    ctrl, intr, equil, metric, mats, layer_overlap = _prepare_solve(prob, alg; verbose, count_conjugate_points, setup_cache)
     result = run_force_free_states(ctrl, equil, mats, intr, metric; cut_solution=alg isa Galerkin && alg.cut_solution)
     result = _with(result; problem=prob, algorithm=alg, layer_overlap=layer_overlap)
 
@@ -115,15 +118,18 @@ km = kinetic_matrices(ForceBalanceProblem(eq; nn=1, kinetic=KineticForcesControl
 scan = [solve(ForceBalanceProblem(eq; nn=1, kinetic=km, kinetic_factor=f), Forward()) for f in (0.5, 1.0, 2.0)]
 ```
 """
-function kinetic_matrices(prob::ForceBalanceProblem, alg::Forward=Forward(); verbose::Bool=false)
+function kinetic_matrices(prob::ForceBalanceProblem, alg::Union{Forward,Riccati}=Forward(); verbose::Bool=false, setup_cache=nothing)
     get(prob.ctrl_kwargs, :kinetic, nothing) === nothing &&
         error("kinetic_matrices: the problem has no kinetic source; pass kinetic=KineticForcesControl(...) or TestKineticMatrices(; scale)")
-    return last(_prepare_solve(prob, alg; verbose))
+    return last(_prepare_solve(prob, alg; verbose, setup_cache))
 end
 
 # Everything solve does before the integration: the control, the mode space, the (re-formed) equilibrium, the metric,
 # the matrices, the layer-overlap scan and the kinetic matrices.
-function _prepare_solve(prob::ForceBalanceProblem, alg::AbstractIntegrator; verbose::Bool=false)
+# `setup_cache` holds the re-formed equilibrium, metric and ideal matrices, which do not depend on the kinetic factor.
+_cached(f, cache, key) = cache === nothing ? f() : get!(f, cache, key)
+
+function _prepare_solve(prob::ForceBalanceProblem, alg::AbstractIntegrator; verbose::Bool=false, count_conjugate_points::Bool=false, setup_cache=nothing)
     equil = prob.equil
     ctrl_kwargs = copy(prob.ctrl_kwargs)
     ctrl = ForceFreeStatesControl(; algorithm=alg, ctrl_kwargs...)
@@ -132,12 +138,14 @@ function _prepare_solve(prob::ForceBalanceProblem, alg::AbstractIntegrator; verb
     ctrl.kinetic === nothing && ctrl.kinetic_factor != 1 &&
         error("kinetic_factor scales the kinetic matrices, but no kinetic source is set: pass kinetic=... " *
               "([ForceFreeStates] kinetic = \"KineticForces\")")
+    ctrl.kinetic isa PerpendicularInertia && !(ctrl.kinetic_factor > 0) &&
+        throw(ArgumentError("kinetic_factor is γ² for PerpendicularInertia and must be positive, got $(ctrl.kinetic_factor)"))
     # A kinetic model (not supplied or synthetic matrices) is evaluated on the equilibrium's kinetic profiles.
-    ctrl.kinetic === nothing || ctrl.kinetic isa Union{KineticMatrices,TestKineticMatrices} || equil.kinetic !== nothing ||
+    ctrl.kinetic === nothing || ctrl.kinetic isa Union{KineticMatrices,TestKineticMatrices,PerpendicularInertia} || equil.kinetic !== nothing ||
         error("the KineticForces kinetic source needs kinetic profiles on the equilibrium: set kinetic_file or call attach_kinetic_profiles!")
-    ctrl.kinetic isa Union{Nothing,KineticMatrices,TestKineticMatrices} || Equilibrium.has_ntv_fields(equil.kinetic) ||
+    ctrl.kinetic isa Union{Nothing,KineticMatrices,TestKineticMatrices,PerpendicularInertia} || Equilibrium.has_ntv_fields(equil.kinetic) ||
         error("the KineticForces kinetic source needs n_e, T_i, T_e and omega_E in the kinetic profiles; the kinetic file lacks at least one")
-    ctrl.kinetic !== nothing && !(alg isa Forward) &&
+    ctrl.kinetic !== nothing && !(alg isa Forward) && !(alg isa Riccati && kinetic_source(ctrl.kinetic) isa PerpendicularInertia) &&
         error("$(nameof(typeof(alg)))() does not support kinetic runs; use Forward().")
 
     # GPEC differentiates the spline of F, so single-precision FPOL rounding becomes noise in Δ′.
@@ -148,14 +156,14 @@ function _prepare_solve(prob::ForceBalanceProblem, alg::AbstractIntegrator; verb
               "nodes; regenerate the file in double precision for converged Δ′." file = eq_config.eq_filename
     end
 
-    intr = ForceFreeStatesInternal(; verbose)
+    intr = ForceFreeStatesInternal(; verbose, count_conjugate_points)
     intr.wall_settings = prob.wall
 
     resolve_mode_space!(intr, ctrl)
 
-    equil = maybe_reform_equilibrium(equil, intr, ctrl)
+    equil = _cached(() -> maybe_reform_equilibrium(equil, intr, ctrl), setup_cache, :equil)
 
-    metric, mats, layer_overlap, km = prepare_force_free_states!(intr, ctrl, equil)
+    metric, mats, layer_overlap, km = prepare_force_free_states!(intr, ctrl, equil; setup_cache)
     return ctrl, intr, equil, metric, mats, layer_overlap, km
 end
 
@@ -199,8 +207,13 @@ function maybe_reform_equilibrium(
     equil = Equilibrium.reform(equil, psi_nodes)
     implied = Equilibrium.implied_knot_count(equil; tau=eq_config.psi_accuracy, kin=kinetic_profiles)
     if implied > 1.5 * (length(psi_nodes) - 1)
-        @warn "Two-pass psi grid: refined equilibrium implies $implied knots vs $(length(psi_nodes) - 1) used — " *
-              "pass 1 may have under-sampled a feature; consider tightening psi_accuracy"
+        remedy = "pass 1 may have under-sampled a feature; consider tightening psi_accuracy"
+        if implied > Equilibrium.REFINED_N_CAP
+            remedy =
+                "the grid is capped at $(Equilibrium.REFINED_N_CAP) knots, so psi_accuracy cannot refine it further and results may be under-resolved; " *
+                "a poloidal angle with smoother metric harmonics (jac_type = \"hamada\") needs fewer knots"
+        end
+        @warn "Two-pass psi grid: refined equilibrium implies $implied knots vs $(length(psi_nodes) - 1) used — " * remedy
     end
     @info "Two-pass psi grid: $(length(psi_nodes)) knots, $(length(mandatory)) rational surfaces pinned (n=$(_mode_range_label(intr)))"
 
@@ -217,7 +230,8 @@ Euler-Lagrange (and, when requested, kinetic) matrices. `km` is the run's [`Kine
 function prepare_force_free_states!(
     intr::ForceFreeStatesInternal,
     ctrl::ForceFreeStatesControl,
-    equil::Equilibrium.PlasmaEquilibrium
+    equil::Equilibrium.PlasmaEquilibrium;
+    setup_cache=nothing
 )
     # Resistive-layer overlap: where adjacent rational surfaces' layers run into each other bounds the domain, when asked.
     cap = ctrl.psilim_from_layer_overlap
@@ -268,13 +282,13 @@ function prepare_force_free_states!(
               "   nlow = $(@sprintf("%4i", intr.nlow)), nhigh = $(@sprintf("%4i", intr.nhigh)), npert = $(@sprintf("%4i", intr.npert))"
     end
 
-    metric = make_metric(equil, intr.mpert)
+    metric = _cached(() -> make_metric(equil, intr.mpert), setup_cache, :metric)
 
     if intr.verbose
         @info "Computing F, G, and K matrices"
     end
 
-    mats = build_matrix_splines(equil, intr, metric)
+    mats = _cached(() -> build_matrix_splines(equil, intr, metric), setup_cache, :mats)
 
     km = nothing
     if ctrl.kinetic isa KineticMatrices
@@ -282,6 +296,9 @@ function prepare_force_free_states!(
         km = ctrl.kinetic
     elseif ctrl.kinetic isa TestKineticMatrices
         intr.verbose && @info "Computing kinetic matrices (synthetic test matrices, scale $(ctrl.kinetic.scale))"
+        km = evaluate_kinetic_matrices(ctrl, equil, mats, intr, metric)
+    elseif ctrl.kinetic isa PerpendicularInertia
+        intr.verbose && @info "Computing perpendicular-inertia matrices (γ² = $(ctrl.kinetic_factor) s⁻²)"
         km = evaluate_kinetic_matrices(ctrl, equil, mats, intr, metric)
     elseif ctrl.kinetic !== nothing
         intr.verbose && @info "Computing kinetic matrices (KineticForces model)"
