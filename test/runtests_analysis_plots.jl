@@ -95,6 +95,20 @@ using TOML
 
             # Field views that take more than the result: any control-surface spectrum, the displaced boundary, the 3D surface.
             CF = A.CoilForcing
+            # The forcing spectrum reconstructs to the coil's own outward normal field in tesla: its n = 1 part, evaluated
+            # by Biot-Savart on the same (θ, machine φ) points.
+            mθ, nφ, ψc = 128, 32, ret.ffs.psilim
+            grid = GPEC.ForcingTerms.sample_boundary_grid(ret.equil, mθ, 1; psi=ψc)
+            φs = [2π * (k - 1) / nφ for k in 1:nφ]
+            obs_R, obs_Z, obs_φ = repeat(grid.R, nφ), repeat(grid.Z, nφ), repeat(φs; inner=mθ)
+            BR, Bφ, BZ = zeros(mθ * nφ), zeros(mθ * nφ), zeros(mθ * nφ)
+            GPEC.ForcingTerms.compute_biot_savart_boundary!(BR, Bφ, BZ, obs_R, obs_φ, obs_Z, ret.pe.coil_sets)
+            bn = [(BR[i+(k-1)*mθ] * grid.dZ_dtheta[i] - BZ[i+(k-1)*mθ] * grid.dR_dtheta[i]) / hypot(grid.dR_dtheta[i], grid.dZ_dtheta[i])
+                  for i in 1:mθ, k in 1:nφ]
+            direct = [2real(sum(bn[i, k′] * cis(-φs[k′]) for k′ in 1:nφ) / nφ * cis(φs[k])) for i in 1:mθ, k in 1:nφ]
+            recon = CF.control_surface_scalar(ret.equil, (ret.resp.m_modes, ret.pe.forcing_b), 1; mtheta=mθ, nphi=nφ, psi=ψc)
+            @test dot(recon, direct) / dot(recon, recon) ≈ 1 rtol = 1e-2
+            @test norm(direct - recon) < 0.05 * norm(direct)
             @test CF.plot_control_surface(ret.pe, ret.pe.forcing_b_rootarea; label="the applied forcing", coils=true) isa Figure
             @test CF.plot_control_surface(ret.pe, ret.pe.forcing_b_rootarea ./ maximum(abs, ret.pe.forcing_b_rootarea); arb=true) isa Figure
             @test_throws ArgumentError CF.plot_control_surface(ret.pe, ret.pe.forcing_b; weighting=:flux)
