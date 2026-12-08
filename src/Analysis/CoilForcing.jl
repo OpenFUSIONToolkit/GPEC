@@ -175,12 +175,11 @@ end
 
 const _WEIGHTINGS = (:root_area, :area, :bare)
 
-# A control-surface spectrum in any weighting, converted to the bare normal field b (T): b = (S·√A)⁻¹·b̃, b̃ = S⁻¹·b̄.
+# A control-surface spectrum in any weighting, converted to the bare normal field b (T): b = S⁻¹·b̃, b̃ = S⁻¹·b̄.
 function _to_bare(resp, v, weighting)
     weighting in _WEIGHTINGS || throw(ArgumentError("weighting must be :root_area, :area or :bare"))
-    S, A = resp.rootarea_to_area_weight, resp.surface_area
-    btilde = weighting === :root_area ? v : weighting === :area ? S \ v : (S .* sqrt(A)) * v
-    return (S .* sqrt(A)) \ btilde
+    S = resp.rootarea_to_area_weight
+    return weighting === :root_area ? S \ v : weighting === :area ? S \ (S \ v) : v
 end
 
 # The bare normal field of spectrum `v` on the control surface for toroidal mode `n`, mapped to (φ, θ), with the

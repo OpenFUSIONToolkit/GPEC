@@ -201,7 +201,7 @@ Diagnostics [n_rational]:
 Control-surface forcing/response spectra [numpert_total], in the three Pharr (2026) field
 representations (all tesla; no flux/weber is stored):
 
-  - `forcing_b`/`response_b` - bare normal field b (Σ⁻¹·b̃)
+  - `forcing_b`/`response_b` - bare normal field b (S⁻¹·b̃ = √A·Σ⁻¹·b̃)
   - `forcing_b_rootarea`/`response_b_rootarea` - root-area-weighted field b̃ (coordinate-invariant)
   - `forcing_b_area`/`response_b_area` - area-weighted field b̄ (= S·b̃; flux is Φ = A·b̄)
 

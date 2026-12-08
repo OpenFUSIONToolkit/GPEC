@@ -251,6 +251,16 @@ include("display_check.jl")
             @test pe.resonant_area_weighted_field ≈ reference.resonant_area_weighted_field rtol = 1e-10
             @test pe.forcing_b ≈ reference.forcing_b rtol = 1e-10
 
+            # Every control-surface field is in tesla with its weight only inside the Fourier integral, so a bare normal-field
+            # spectrum given in tesla comes back as forcing_b, through the flux and b̃ and back.
+            bare = ComplexF64[1e-4 * exp(-((m - 2) / 2)^2) * cis(0.3m) for m in resp.m_modes]
+            flux = GPEC.PerturbedEquilibrium.convert_forcing_normalization(
+                [GPEC.ForcingTerms.ForcingMode(; n=1, m, amplitude=b) for (m, b) in zip(resp.m_modes, bare)], "normal_field_T", equil, 1,
+                ffs.mlow:ffs.mhigh; psi=ffs.psilim)
+            tesla = perturbed_equilibrium(resp, RMPField(flux); pe_kw...)
+            @test tesla.forcing_b ≈ bare rtol = 1e-3
+            @test tesla.forcing_b_area ≈ resp.rootarea_to_area_weight * tesla.forcing_b_rootarea rtol = 1e-10
+
             # One response serves any number of fields: forcing it again reproduces the result.
             again = perturbed_equilibrium(resp, RMPField(forcing); pe_kw...)
             @test again.forcing_b == pe.forcing_b
