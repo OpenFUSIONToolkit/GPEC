@@ -359,11 +359,12 @@ function build_coupling_operators!(resp::PlasmaResponse; verbose::Bool=false)
             end
 
             # Δ_mn is the ∂b^ψ/∂ψ jump, stored over 2π·χ₁; j_c carries the surface Jacobian weighting of the current;
-            # resonant flux/area is a coordinate-invariant field in T [Park 2008; Pharr 2026]. Matches Fortran gpout_resp:
-            # singflx = L·fkaxmn, resonant area-weighted field = singflx/area, islandhwids = 4·singflx/(2π·shear·q·chi1).
+            # resonant flux/area is a coordinate-invariant field in T [Park 2008; Pharr 2026]. Fortran gpout_resp, except the
+            # flux is the applied one the shielding current cancels, −L·fkaxmn, not the current's own flux:
+            # resonant area-weighted field = singflx/area, islandhwids = 4·singflx/(2π·shear·q·chi1).
             function coupling_rows(jump)
                 resonant_current = jump .* (-j_c / (twopi * m_res))
-                singflx = (L_mm / (twopi * nn)) .* resonant_current
+                singflx = (-L_mm / (twopi * nn)) .* resonant_current
                 island_width_sq = abs(shear) > 1e-10 ? (4.0 / (twopi * shear * sing_surf.q * chi1)) .* singflx : zero(singflx)
                 return (; delta_mn=jump ./ (twopi * chi1), resonant_current, resonant_area_weighted_field=singflx ./ area, island_width_sq)
             end
@@ -609,4 +610,36 @@ function island_diagnostics(island_width_sq::AbstractVector, rational_psi::Abstr
         chirikov_parameter[row] = min_dist > 1e-10 ? island_half_width[row] / (min_dist / 2.0) : Inf
     end
     return island_half_width, chirikov_parameter
+end
+
+"""
+    vacuum_resonant_field(pe) -> (; field, island_half_width)
+
+The forcing's own resonant field on each rational row, with no plasma response (Fortran `gpout_vsingfld`).
+
+  - `field[row]` - the resonant harmonic of the coils' area-weighted normal field on that surface, in T
+  - `island_half_width[row]` - w/2 in ψ_N of the island that field would open
+
+Needs a forcing with geometry (coils, magnetic material, ThinCurr): a spectrum or file forcing is known only on the control surface.
+"""
+function vacuum_resonant_field(pe::PerturbedEquilibriumState)
+    resp = pe.response
+    ffs = resp.ffs
+    equil = ffs.equil
+    pe.forcing === nothing && throw(ArgumentError("the vacuum resonant field needs the run's forcing"))
+    chi1 = 2π * equil.psio
+    by_surface = Dict{Int,Vector{ForcingMode}}()
+    field = zeros(ComplexF64, length(resp.rational_psi))
+    island_half_width = zeros(length(resp.rational_psi))
+    for row in eachindex(resp.rational_psi)
+        s = resp.rational_surface_idx[row]
+        surf = ffs.surfaces[s]
+        modes = get!(() -> _total_forcing(first(materialize_forcing_modes(ffs, pe.forcing; preloaded_coil_sets=pe.coil_sets, psi=surf.psifac))), by_surface, s)
+        m, n = resp.rational_m_res[row], resp.rational_n[row]
+        k = findfirst(mode -> mode.m == m && mode.n == n, modes)
+        flux = k === nothing ? zero(ComplexF64) : modes[k].amplitude
+        field[row] = flux / compute_surface_area(equil, surf.psifac)
+        island_half_width[row] = sqrt(abs(4 * flux / (2π * abs(n) * surf.q1 * chi1)))
+    end
+    return (; field, island_half_width)
 end

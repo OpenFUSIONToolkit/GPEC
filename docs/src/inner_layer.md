@@ -81,6 +81,7 @@ P_perp_model = "D_perp"           # how the perpendicular Prandtl number is buil
 
 In a script, `solve(TearingProblem(ffs; critical_resonant_field=CriticalResonantFieldControl()), SLAYERModel(); config=TearingConfig(...))` runs the same stage, and `solve_inner(GGJModel(), p, γ)` evaluates one GGJ layer at a growth rate ``\gamma``.
 GGJ's η and ρ default from the kinetic data (η by the resistivity closure SLAYER uses, ρ = μ·m_p·n_e); pass `eta` and `rho` to `TearingProblem` to override them.
+Every model matches to the free-boundary Δ′; `[Tearing] fixed_boundary = true` (`TearingProblem(ffs; fixed_boundary=true)`) uses the fixed-boundary one instead, a conformal wall on the plasma, which a `"Riccati"` solve gives without `vac_flag`.
 
 ### SLAYER inputs: perpendicular diffusivities
 

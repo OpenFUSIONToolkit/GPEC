@@ -195,11 +195,13 @@ const _SourceReplay = @NamedTuple{kind::String, modes::Vector{ForcingMode}, norm
 _replay_as(kind::String, sources) = _SourceReplay[(; kind, modes, normalization="unit_flux") for (_, modes) in sources]
 
 """
-    materialize_forcing_modes(ffs, field; preloaded_coil_sets=CoilSet[], verbose=false)
+    materialize_forcing_modes(ffs, field; preloaded_coil_sets=CoilSet[], psi=ffs.psilim, verbose=false)
         -> (sources::Vector{Pair{String,Vector{ForcingMode}}}, coil_sets::Vector{CoilSet}, replay)
 
 The control-surface spectrum of each forcing source of `field`, in the unit-norm Φ_x convention the response consumes,
-on the control surface `ffs.psilim` for every toroidal mode of the solve, with each leaf's weight applied. A source is a
+on the control surface `ffs.psilim` for every toroidal mode of the solve, with each leaf's weight applied. Sources with
+geometry (coils, magnetic material, ThinCurr) can be evaluated on another flux surface `psi`, giving their vacuum field
+there; a file or spectrum is known only on the control surface. A source is a
 coil set, a source of a forcing file (a single-source file is named after it), a spectrum literal (named by it), a
 magnetic material set or a ThinCurr source; sets sharing a `group` are one source named by it. A sum concatenates its leaves' sources. The
 second return value is the coil geometry used, which the writer snapshots for replay (`preloaded_coil_sets` replaces it
@@ -209,6 +211,7 @@ function materialize_forcing_modes(
     ffs::ForceFreeStatesResult,
     field::ForcingTerms.ForcingCoils;
     preloaded_coil_sets::Vector{ForcingTerms.CoilSet}=ForcingTerms.CoilSet[],
+    psi::Float64=ffs.psilim,
     verbose::Bool=false
 )
     equil, cfg = ffs.equil, field.config
@@ -217,7 +220,7 @@ function materialize_forcing_modes(
              [isempty(sc.group) ? cs.name : sc.group for (sc, cs) in zip(cfg.coil_sets, coil_sets)] : [cs.name for cs in coil_sets]
     per_set = [ForcingMode[] for _ in coil_sets]
     for n in ffs.nlow:ffs.nhigh
-        grid = ForcingTerms.CoilForcingGrid(equil, cfg, n; psi=ffs.psilim)
+        grid = ForcingTerms.CoilForcingGrid(equil, cfg, n; psi)
         verbose && @info "Computing coil forcing modes: mtheta=$(grid.grid.mtheta), nzeta=$(grid.grid.nzeta), n=$n, $(length(coil_sets)) coil sets"
         for (k, cs) in enumerate(coil_sets)
             append!(per_set[k], ForcingTerms.coil_forcing_modes(cs, grid, n, ffs.mlow, ffs.mhigh))
@@ -227,7 +230,8 @@ function materialize_forcing_modes(
     return sources, coil_sets, _replay_as(field.scale == 1 ? "coils" : "modes", sources)
 end
 
-function materialize_forcing_modes(ffs::ForceFreeStatesResult, field::ForcingTerms.ForcingFile; verbose::Bool=false, kwargs...)
+function materialize_forcing_modes(ffs::ForceFreeStatesResult, field::ForcingTerms.ForcingFile; psi::Float64=ffs.psilim, verbose::Bool=false, kwargs...)
+    psi == ffs.psilim || throw(ArgumentError("a forcing file is known only on the control surface"))
     file_sources = ForcingTerms.load_forcing_sources(field.path, field.format)
     verbose && @info "Loaded $(length(file_sources)) forcing source(s) from $(field.path)"
     per_source = map(file_sources) do src
@@ -248,7 +252,7 @@ function materialize_forcing_modes(ffs::ForceFreeStatesResult, field::ForcingTer
     return sources, ForcingTerms.CoilSet[], replay
 end
 
-function materialize_forcing_modes(ffs::ForceFreeStatesResult, field::ForcingTerms.ForcingMagneticMaterial; verbose::Bool=false, kwargs...)
+function materialize_forcing_modes(ffs::ForceFreeStatesResult, field::ForcingTerms.ForcingMagneticMaterial; psi::Float64=ffs.psilim, verbose::Bool=false, kwargs...)
     equil = ffs.equil
     labels = [isempty(g) ? m.name : g for (m, g) in zip(field.materials, field.groups)]
     magnetizations = [ForcingTerms.saturated_magnetization(material, equil) for material in field.materials]
@@ -257,14 +261,14 @@ function materialize_forcing_modes(ffs::ForceFreeStatesResult, field::ForcingTer
     for n in ffs.nlow:ffs.nhigh
         verbose && @info "Computing magnetic material forcing modes for n = $n"
         for k in eachindex(field.materials)
-            append!(per_set[k], ForcingTerms.material_forcing_modes(field.materials[k:k], magnetizations[k:k], equil, cfg, n, ffs.mlow, ffs.mhigh; psi=ffs.psilim))
+            append!(per_set[k], ForcingTerms.material_forcing_modes(field.materials[k:k], magnetizations[k:k], equil, cfg, n, ffs.mlow, ffs.mhigh; psi))
         end
     end
     sources = _grouped_sources(labels, per_set, field.scale)
     return sources, ForcingTerms.CoilSet[], _replay_as("modes", sources)
 end
 
-function materialize_forcing_modes(ffs::ForceFreeStatesResult, field::ForcingTerms.ForcingThinCurr; verbose::Bool=false, kwargs...)
+function materialize_forcing_modes(ffs::ForceFreeStatesResult, field::ForcingTerms.ForcingThinCurr; psi::Float64=ffs.psilim, verbose::Bool=false, kwargs...)
     equil = ffs.equil
     labels = [isempty(g) ? c.name : g for (c, g) in zip(field.sources, field.groups)]
     # Currents solved with the plasma current the other way round are reversed with it.
@@ -274,26 +278,28 @@ function materialize_forcing_modes(ffs::ForceFreeStatesResult, field::ForcingTer
     for n in ffs.nlow:ffs.nhigh
         verbose && @info "Computing ThinCurr forcing modes for n = $n"
         for k in eachindex(field.sources)
-            append!(per_source[k], ForcingTerms.thincurr_forcing_modes(field.sources[k], signs[k], equil, cfg, n, ffs.mlow, ffs.mhigh; psi=ffs.psilim))
+            append!(per_source[k], ForcingTerms.thincurr_forcing_modes(field.sources[k], signs[k], equil, cfg, n, ffs.mlow, ffs.mhigh; psi))
         end
     end
     sources = _grouped_sources(labels, per_source, field.scale)
     return sources, ForcingTerms.CoilSet[], _replay_as("modes", sources)
 end
 
-function materialize_forcing_modes(::ForceFreeStatesResult, field::ForcingTerms.ForcingSpectrum; kwargs...)
+function materialize_forcing_modes(ffs::ForceFreeStatesResult, field::ForcingTerms.ForcingSpectrum; psi::Float64=ffs.psilim, kwargs...)
+    psi == ffs.psilim || throw(ArgumentError("a spectrum forcing is known only on the control surface"))
     sources = _grouped_sources([field.name], [field.modes], field.scale)
     return sources, ForcingTerms.CoilSet[], _replay_as("modes", sources)
 end
 
 function materialize_forcing_modes(ffs::ForceFreeStatesResult, field::ForcingTerms.ForcingFieldSum;
     preloaded_coil_sets::Vector{ForcingTerms.CoilSet}=ForcingTerms.CoilSet[],
+    psi::Float64=ffs.psilim,
     verbose::Bool=false)
     sources = Pair{String,Vector{ForcingMode}}[]
     coil_sets = ForcingTerms.CoilSet[]
     replay = _SourceReplay[]
     for term in field.terms
-        term_sources, term_coils, term_replay = materialize_forcing_modes(ffs, term; preloaded_coil_sets, verbose)
+        term_sources, term_coils, term_replay = materialize_forcing_modes(ffs, term; preloaded_coil_sets, psi, verbose)
         append!(sources, term_sources)
         append!(coil_sets, term_coils)
         append!(replay, term_replay)

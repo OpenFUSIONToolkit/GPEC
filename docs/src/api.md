@@ -7,7 +7,7 @@ Every stage is a `solve` of a problem type with an algorithm, or a function on t
 using GeneralizedPerturbedEquilibrium
 
 eq   = PlasmaEquilibrium("input.geqdsk"; jac_type="hamada", kinetic_file="kinetic.h5")
-ffs  = solve(eq, Forward(); nn=1, delta_mlow=8, delta_mhigh=8, vac_flag=true)           # [ForceFreeStates]: Forward, no wall, for the response below
+ffs  = solve(eq, Riccati(); nn=1, delta_mlow=8, delta_mhigh=8, vac_flag=true)           # [ForceFreeStates]: Riccati, no wall, for the response below
 ls   = solve(LocalStabilityProblem(eq; alpha_boundary_scan=true), Ballooning())          # [LocalStability]
 resp = plasma_response(ffs; compute_singular_coupling=true)                               # [PerturbedEquilibrium]
 pe   = perturbed_equilibrium(resp, ForcingField("coils.dat"))                             #   with the [ForcingTerms] drive
@@ -27,12 +27,12 @@ foreach(r -> save_to_hdf5("gpec.h5", r), (pe, kf, ef, tear))
 | Equilibrium | `[Equilibrium]` (or `[Solovev]`, `[LargeAspectRatio]`, `[TJAnalytic]`) | `PlasmaEquilibrium(file; kwargs...)`, `PlasmaEquilibrium(config)`, `PlasmaEquilibrium(dd)` | `PlasmaEquilibrium` |
 | ForceFreeStates | `[ForceFreeStates]` + `[Forward]`, `[Riccati]` or `[Galerkin]` | `solve(ForceBalanceProblem(eq; ...), Forward() \| Riccati() \| Galerkin())` | `ForceFreeStatesResult` |
 | LocalStability | `[LocalStability]` + `[Ballooning]` | `solve(LocalStabilityProblem(eq; ...), Ballooning(; ...))` | `LocalStabilityResult` |
-| Match | `[Match]` + `[GGJ]` | `solve(MatchProblem(ffs; ...), GGJModel())` | `ForceFreeStatesResult` with `closure == :matched` |
+| Match | `[Match]` + `[GGJ]` or `[CCC]` | `solve(MatchProblem(ffs; ...), GGJModel() \| CCCModel())` | `ForceFreeStatesResult` with `closure == :matched` |
 | Drive | `[ForcingTerms]` | `ForcingField(ft_ctrl)` (a `ForcingTermsControl`), `ForcingField(file)`, `ForcingField(modes)` | `ForcingField` |
 | PerturbedEquilibrium | `[PerturbedEquilibrium]` | `plasma_response(ffs; ...)`, then `perturbed_equilibrium(resp, field; ...)` | `PlasmaResponse`, `PerturbedEquilibriumState` |
 | KineticForces | `[KineticForces]` | `kinetic_torque(pe, KineticForcesControl(; ...))` | `KineticForcesResult` |
 | ErrorFields | `[ErrorFields]` | `error_fields(pe; ...)` | `ErrorFieldsResult` |
-| Tearing | `[Tearing]` + `[SLAYER]` or `[GGJ]` | `solve(TearingProblem(ffs; ...), SLAYERModel() \| GGJModel(); config=TearingConfig(...))` | `TearingResult` |
+| Tearing | `[Tearing]` + `[SLAYER]`, `[GGJ]` or `[CCC]` | `solve(TearingProblem(ffs; ...), SLAYERModel() \| GGJModel() \| CCCModel(); config=TearingConfig(...))` | `TearingResult` |
 
 The [Workflow](workflow.md) page describes what each stage computes; the module pages document the keywords, which are the deck keys of the matching section.
 
@@ -142,9 +142,20 @@ matched = solve(MatchProblem(ffs; eta=1e-6, rho=1e-7, rotation=0.0), GGJModel())
 penetrated_fields = [solve(MatchProblem(ffs; eta=1e-6, rho=1e-7, rotation=f), GGJModel()).penetrated_area_weighted_field for f in 0.0:50.0:500.0]
 ```
 
+A matched result drives a perturbed equilibrium like an ideal one, provided the solve had `vac_flag=true`:
+
+```julia
+ffs = solve(eq, Riccati(); nn=1, vac_flag=true)
+matched = solve(MatchProblem(ffs), CCCModel())        # layer inputs (η, ρ, rotation, Q*) from the equilibrium's kinetic profiles
+pe = perturbed_equilibrium(plasma_response(matched), ForcingField("coils.dat"))
+pe.penetrated_area_weighted_field, pe.island_half_width_asymptotic, pe.toroidal_torque
+```
+
+Its response carries the penetrated field, the resonant metrics from the asymptotic small solution (`*_asymptotic`) and, as `toroidal_torque`, the torque absorbed in the layers.
+
 A scalar applies to every surface and a vector gives one value per entry of `ffs.surfaces`, core to edge.
 The problem needs a Δ′ payload with error-field (EF) columns, so it accepts Galerkin and Riccati results with `error_field_response=true` (the default); without `vac_flag` they still give Δ_EF and the fixed-boundary Δ′, so they match, but the matched result has no free-boundary energies and cannot drive `plasma_response`. Both publish the outer solutions the match combines in `ffs.basis`, so either gives the matched `solution` and `wp`; the composite inner-region profiles need Galerkin's `cut_solution=true`, and a Riccati basis always carries its cut solution.
-`GGJModel()` is the closure-capable model; `SLAYERModel()` is slab-only and drives the tearing solve instead.
+`GGJModel()` and `CCCModel()` (GGJ with electron diamagnetic drift and perpendicular transport) are the closure-capable models; `SLAYERModel()` is slab-only and drives the tearing solve instead.
 
 ## Tearing stability
 

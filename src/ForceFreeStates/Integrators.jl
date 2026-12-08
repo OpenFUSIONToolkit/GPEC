@@ -38,7 +38,7 @@ Chunked Riccati integration and the singular-surface boundary-value solve.
   - `save_interval::Int` - Store every Nth solver step of each chunk; chunk ends and the edge-dW scan band are always stored.
   - `nchunks::Int` - Target chunk count; zero derives the count from the singular surfaces.
   - `extended_precision_bvp::Bool` - Solve the Delta-prime BVP in Complex{Double64} instead of ComplexF64; far slower, and needed only beyond about 150 poloidal harmonics.
-  - `error_field_response::Bool` - Compute `Delta_EF`, the response to a unit edge displacement per mode (needs `vac_flag`).
+  - `error_field_response::Bool` - Compute `Delta_EF`, the response to a unit edge displacement per mode (with or without `vac_flag`).
     Required by `MatchProblem`.
 """
 @kwdef struct Riccati <: AbstractIntegrator
