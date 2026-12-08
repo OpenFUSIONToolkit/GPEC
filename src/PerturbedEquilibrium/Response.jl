@@ -67,18 +67,17 @@ function apply_response!(state::PerturbedEquilibriumState; verbose::Bool=false)
     forcing_flux = map_forcing_to_eigenmodes(state.forcing_modes, ffs)
     response_flux = compute_plasma_response_vector(permeability, forcing_flux)
 
-    # Output forcing/response in the three Pharr field representations (all tesla):
-    #   b̃ (root-area-weighted) = R⁻¹·Φ,  b (bare) = Σ⁻¹·b̃,  b̄ (area-weighted) = S·b̃.
+    # Output forcing/response in the three Pharr field representations, all tesla with the weight only inside the
+    # Fourier integral (b̃ = A^(-1/2)·Σ·b, b̄ = A⁻¹·Σ²·b):  b̃ = R⁻¹·Φ,  b (bare) = S⁻¹·b̃,  b̄ = S·b̃.
     flux_conform = rootarea_to_area_weight .* surface_area          # R = Σ·√A  (b̃ → flux)
-    bare_to_rootarea = rootarea_to_area_weight .* sqrt(surface_area)    # Σ        (bare → b̃)
     forcing_b_rootarea = flux_conform \ forcing_flux
     response_b_rootarea = flux_conform \ response_flux
     state.forcing_b_rootarea = forcing_b_rootarea
     isempty(state.source_modes) ||
         (state.source_b_rootarea = flux_conform \ reduce(hcat, [map_forcing_to_eigenmodes(modes, ffs) for modes in state.source_modes]))
     state.response_b_rootarea = response_b_rootarea
-    state.forcing_b = bare_to_rootarea \ forcing_b_rootarea
-    state.response_b = bare_to_rootarea \ response_b_rootarea
+    state.forcing_b = rootarea_to_area_weight \ forcing_b_rootarea
+    state.response_b = rootarea_to_area_weight \ response_b_rootarea
     state.forcing_b_area = rootarea_to_area_weight * forcing_b_rootarea
     state.response_b_area = rootarea_to_area_weight * response_b_rootarea
 
