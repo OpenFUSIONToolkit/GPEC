@@ -196,8 +196,8 @@ include("display_check.jl")
             @test api.integrator === :galerkin
             @test api.control.algorithm.nx == 32
             @test api.galerkin !== nothing
-            # By default the EF columns and the vacuum give the ideal solution and its free-boundary energies.
-            @test api.control.algorithm.error_field_response && api.free_boundary !== nothing
+            # The EF columns, always solved, and the vacuum give Δ_EF, the ideal solution and its free-boundary energies.
+            @test !isempty(api.delta_prime.ef) && api.solution !== nothing && api.free_boundary !== nothing
             dp = api.delta_prime
             @test dp !== nothing
             msing = api.galerkin.msing
@@ -212,11 +212,6 @@ include("display_check.jl")
             @test reference.galerkin.msing == msing
             @test dp.raw_fixedboundary ≈ reference.delta_prime.raw_fixedboundary rtol = 1e-12
             @test dp.raw_freeboundary ≈ reference.delta_prime.raw_freeboundary rtol = 1e-12
-            # Without the EF columns there is no free-boundary δW to build a plasma response from.
-            noef = solve(equil, Galerkin(; nx=32, error_field_response=false); nn=1, wall=wall, ffs_kwargs...)
-            @test noef.free_boundary === nothing && noef.solution === nothing && isempty(noef.delta_prime.ef)
-            @test noef.delta_prime.raw_freeboundary == dp.raw_freeboundary
-            @test_throws ErrorException plasma_response(noef)
         end
     end
 
@@ -401,7 +396,7 @@ include("display_check.jl")
     @testset "solves leave their inputs untouched" begin
         snap = deepcopy(equil)
         mktempdir() do dir
-            gal = solve(equil, Galerkin(; nx=32, error_field_response=true, cut_solution=true); nn=1, ffs_kwargs...)
+            gal = solve(equil, Galerkin(; nx=32, cut_solution=true); nn=1, ffs_kwargs...)
             @test first_diff(equil, snap) === nothing
             # Matching reuses the outer solve: repeated match solves must not alter it.
             gal_snap = deepcopy(gal)
@@ -416,7 +411,7 @@ include("display_check.jl")
     end
 
     @testset "MatchProblem defaults its layer inputs from the kinetic data" begin
-        gal = solve(equil, Galerkin(; nx=32, error_field_response=true, cut_solution=true); nn=1, ffs_kwargs...)
+        gal = solve(equil, Galerkin(; nx=32, cut_solution=true); nn=1, ffs_kwargs...)
         # Without kinetic data the error names exactly the inputs still to give.
         @test_throws "MatchProblem: give eta, rho and rotation, or load kinetic profiles" MatchProblem(gal)
         @test_throws "MatchProblem: give rho, or load kinetic profiles" MatchProblem(gal; eta=1e-7, rotation=1.0)
@@ -513,7 +508,7 @@ include("display_check.jl")
 
     @testset "matched inner profiles: opt-in, and parity columns agree across inner models" begin
         mktempdir() do dir
-            gal = solve(equil, Galerkin(; nx=32, error_field_response=true, cut_solution=true); nn=1, ffs_kwargs...)
+            gal = solve(equil, Galerkin(; nx=32, cut_solution=true); nn=1, ffs_kwargs...)
             prob = MatchProblem(gal; eta=1e-7, rho=1e-7, rotation=1.0)
             center = solve(prob, GGJModel()).match
             ray = solve(prob, GGJModel(; real_profiles=true)).match
@@ -592,7 +587,7 @@ include("display_check.jl")
             fwd = solve(equil, forward; nn=1, ffs_kwargs...)
             @test_throws ErrorException MatchProblem(fwd; eta=1e-7, rho=1e-7, rotation=1.0)
             # A slab model can never close a matched solution.
-            gal = solve(equil, Galerkin(; nx=32, error_field_response=true); nn=1, ffs_kwargs...)
+            gal = solve(equil, Galerkin(; nx=32); nn=1, ffs_kwargs...)
             prob = MatchProblem(gal; eta=1e-7, rho=1e-7, rotation=1.0)
             @test_throws ErrorException solve(prob, SLAYERModel())
             # A resistive match needs every layer input.
@@ -616,14 +611,10 @@ include("display_check.jl")
             # Its free-boundary energies use the matched response with the solve's own vacuum.
             @test matched.free_boundary.wt0 ≈ matched.wp + gal.free_boundary.wv rtol = 1e-12
             @test isempty(plasma_response(matched).C_delta_mn)
-            # The EF columns do not change either Δ′: both equal those of a solve without them.
-            plain = solve(equil, Galerkin(; nx=32, error_field_response=false); nn=1, ffs_kwargs...)
-            @test gal.delta_prime.raw_freeboundary == plain.delta_prime.raw_freeboundary
-            @test gal.delta_prime.raw_fixedboundary == plain.delta_prime.raw_fixedboundary
             @test gal.delta_prime.raw_fixedboundary != gal.delta_prime.raw_freeboundary
             # Skipping the free-boundary solve leaves only the fixed-boundary Δ′: matching is unchanged, and tearing
             # runs on the fixed boundary only when asked to.
-            nofree = solve(equil, Galerkin(; nx=32, error_field_response=true, free_boundary_delta_prime=false); nn=1, ffs_kwargs...)
+            nofree = solve(equil, Galerkin(; nx=32, free_boundary_delta_prime=false); nn=1, ffs_kwargs...)
             @test isempty(nofree.delta_prime.raw_freeboundary) && nofree.delta_prime.freeboundary === nothing
             @test nofree.delta_prime.raw_fixedboundary == gal.delta_prime.raw_fixedboundary && nofree.delta_prime.ef == gal.delta_prime.ef
             @test solve(MatchProblem(nofree; eta=1e-7, rho=1e-7, rotation=1.0), GGJModel()).match.cout == matched.match.cout
@@ -634,7 +625,7 @@ include("display_check.jl")
     @testset "a Galerkin solve drives the plasma response like a forward solve" begin
         mktempdir() do dir
             fwd = solve(equil, forward; nn=1, ffs_kwargs...)
-            gal = solve(equil, Galerkin(; nx=32, error_field_response=true); nn=1, ffs_kwargs...)
+            gal = solve(equil, Galerkin(; nx=32); nn=1, ffs_kwargs...)
             @test gal.psilim == fwd.psilim
             @test gal.wp ≈ fwd.wp rtol = 1e-5
             @test gal.free_boundary.wt0 ≈ gal.wp + gal.free_boundary.wv rtol = 1e-12
@@ -642,7 +633,7 @@ include("display_check.jl")
             # The edge permeability P = Λ·L⁻¹ does not depend on the solution basis.
             @test plasma_response(gal).permeability_flux ≈ plasma_response(fwd).permeability_flux rtol = 5e-4
             # Without the vacuum there is no free-boundary δW to build Λ from.
-            novac = solve(equil, Galerkin(; nx=32, error_field_response=true); nn=1, merge(ffs_kwargs, Dict{Symbol,Any}(:vac_flag => false))...)
+            novac = solve(equil, Galerkin(; nx=32); nn=1, merge(ffs_kwargs, Dict{Symbol,Any}(:vac_flag => false))...)
             @test novac.wp !== nothing && novac.free_boundary === nothing
             @test_throws "vac_flag=true" plasma_response(novac)
             # The same holds for every integrator.
@@ -735,11 +726,11 @@ include("display_check.jl")
                 "Match" => Dict{String,Any}("eta" => fill(layer.eta, n), "rho" => fill(layer.rho, n), "rotation" => fill(layer.rotation, n)))
 
             mktempdir() do dir
-                gal = solve(equil, Galerkin(; nx=32, error_field_response=true); nn=1, wall=wall, ffs_kwargs...)
+                gal = solve(equil, Galerkin(; nx=32); nn=1, wall=wall, ffs_kwargs...)
                 # The galerkin inner model returns real-ψ profiles, so the inner profiles are compared too.
                 api = solve(MatchProblem(gal; layer...), GGJModel(; solver=:galerkin))
                 n = length(gal.surfaces)
-                sections = merge(Dict{String,Any}("Galerkin" => Dict{String,Any}("nx" => 32, "error_field_response" => true)), match_sections(n, "galerkin"))
+                sections = merge(Dict{String,Any}("Galerkin" => Dict{String,Any}("nx" => 32)), match_sections(n, "galerkin"))
                 reference = GPEC.main([_stage_deck(dir; ffs_overrides=Dict{String,Any}("integrator" => "Galerkin"), extra_sections=sections)]).ffs
 
                 @test reference.closure === api.closure === :matched
@@ -748,7 +739,7 @@ include("display_check.jl")
                 @test api.match.xi ≈ reference.match.xi rtol = 1e-12
                 # The composite inner profiles need the cut solution, which Galerkin keeps only on request.
                 @test isempty(reference.match.inner_xi) && isempty(api.match.inner_xi)
-                cut = solve(equil, Galerkin(; nx=32, error_field_response=true, cut_solution=true); nn=1, wall=wall, ffs_kwargs...)
+                cut = solve(equil, Galerkin(; nx=32, cut_solution=true); nn=1, wall=wall, ffs_kwargs...)
                 @test length(solve(MatchProblem(cut; layer...), GGJModel(; solver=:galerkin)).match.inner_xi) == n
             end
 

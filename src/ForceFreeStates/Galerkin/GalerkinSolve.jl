@@ -147,9 +147,9 @@ function galerkin_solve(ctrl::ForceFreeStatesControl, equil, mats::MatrixSplines
     kl = mpert * (np + 1)
     ku = kl
     ldab = 2kl + ku + 1
-    # error_field_response (RDCON rpec_flag, gal.f): append mpert error-field (EF) columns, each a unit edge displacement in one
-    # poloidal mode with no big-solution drive; their small coefficients are the Δ_EF block.
-    nef = ctrl.algorithm.error_field_response ? mpert : 0
+    # Append mpert error-field (EF) columns (RDCON rpec_flag, gal.f), each a unit edge displacement in one poloidal mode with
+    # no big-solution drive; their small coefficients are the Δ_EF block.
+    nef = mpert
     nsol = 2 * msing + nef
     intvl = [GalInterval(zeros(Float64, nx + 1), zeros(Float64, nx + 1), [GalCell(mpert) for _ in 1:nx])
              for _ in 0:msing]
@@ -201,7 +201,7 @@ function galerkin_solve(ctrl::ForceFreeStatesControl, equil, mats::MatrixSplines
     # The fixed-edge solve gives the fixed-boundary D′ and, in the (surface-side × edge mode) orientation, Δ_EF.
     # The free-boundary D′ comes from re-solving the big-solution columns with the vacuum edge.
     raw_fixed = delta[1:(2msing), :]
-    ef = nef > 0 ? permutedims(delta[(2msing+1):end, :]) : Matrix{ComplexF64}(undef, 0, 0)
+    ef = permutedims(delta[(2msing+1):end, :])
     raw_free = Matrix{ComplexF64}(undef, 0, 0)
     if ctrl.vac_flag && wv !== nothing && ctrl.algorithm.free_boundary_delta_prime
         # wv is singfac-scaled at qlim; the Galerkin edge term is wv·ψ₀².

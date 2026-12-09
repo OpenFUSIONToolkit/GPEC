@@ -415,7 +415,7 @@ Apply the axis (`u(0)=0` identity) and edge boundary conditions to the boundary 
 error-field (EF) source RHS injection, before global assembly. Port of `gal_set_boundary` (gal.f). The edge
 branch is one of:
 
-  - EF columns (`nef > 0`, `error_field_response`): identity edge and a unit source at the edge value DOF of EF
+  - EF columns (`nef > 0`): identity edge and a unit source at the edge value DOF of EF
     column `2*msing+ipert` for each poloidal mode `ipert`. `gal_assemble_rhs!` only fills columns
     `1:2*msing`, so the injection is not clobbered.
   - free boundary (`wv_edge !== nothing`): add the vacuum block `wvac·psio²` at the edge value DOF.

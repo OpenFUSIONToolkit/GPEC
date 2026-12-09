@@ -43,7 +43,7 @@ The run writes up to five coupling matrices under `PerturbedEquilibrium/Singular
 | `C_penetrated_area_weighted_field` | the penetrated field, when the run computes it | dimensionless |
 | `C_Delta_mn` | the forcing-driven ``\Delta_{mn}`` | 1/T |
 
-All but the penetrated field are built from the jump of ``\partial b^\psi/\partial\psi`` across ``|m - nq| = 5\times10^{-4}``. That jump depends on the width it is taken across wherever the Mercier index ``D_I \ne -1/4``, so a single-n run on a `"Riccati"` or `error_field_response` `"Galerkin"` solve also writes each of them with the suffix `_asymptotic`, built from the jump of the asymptotic small solution, which no width enters; the applied quantities carry the same suffix, and `ResonantCoupling(src; matrix=:resonant_area_weighted_field_asymptotic)` wraps that resonant-field matrix.
+All but the penetrated field are built from the jump of ``\partial b^\psi/\partial\psi`` across ``|m - nq| = 5\times10^{-4}``. That jump depends on the width it is taken across wherever the Mercier index ``D_I \ne -1/4``, so a single-n run on a `"Riccati"` or `"Galerkin"` solve also writes each of them with the suffix `_asymptotic`, built from the jump of the asymptotic small solution, which no width enters; the applied quantities carry the same suffix, and `ResonantCoupling(src; matrix=:resonant_area_weighted_field_asymptotic)` wraps that resonant-field matrix.
 
 `ResonantCoupling` wraps the first; any of the others decomposes over any window of surfaces through the bare-matrix form of `dominant_coupling`, with the ``\tilde b`` conform taken from a `ResonantCoupling` of the same file, since the bare matrix carries no (m, n) labels for `check_mode_basis` to guard the projection:
 
@@ -94,7 +94,7 @@ The coupling matrices `C_*` map the applied ``\tilde b`` to each of these quanti
 ## Running it
 
 The response needs a force-free-states solve with `vac_flag = true` and no `[Wall]`.
-The operators are built from a dense ``\xi`` solution with its free-boundary δW, which a `"Riccati"` solve (the deck default), a `"Forward"` solve and a `"Galerkin"` solve with `error_field_response = true` all provide when `vac_flag = true`: a `"Galerkin"` solve without those flags is an error. A `[Match]`ed solve gives the penetrated field and only the asymptotic resonant metrics, since its big solution is singular at each surface. The ψ-resolved torque response (`compute_torque_response`) needs a `"Forward"` kinetic solve.
+The operators are built from a dense ``\xi`` solution with its free-boundary δW, which a `"Riccati"` solve (the deck default), a `"Forward"` solve and a `"Galerkin"` solve all provide when `vac_flag = true`. A `[Match]`ed solve gives the penetrated field and only the asymptotic resonant metrics, since its big solution is singular at each surface. The ψ-resolved torque response (`compute_torque_response`) needs a `"Forward"` kinetic solve.
 A solve with a wall is an error too, because the surface inductance is the free-space one and ``\Lambda`` from a wall run would mix two vacuum models; the wall case of a stability study is therefore a separate deck.
 
 From `examples/DIIID-like_ideal_example/gpec.toml`, after the `[ForceFreeStates]` solve and a `[ForcingTerms]` drive:

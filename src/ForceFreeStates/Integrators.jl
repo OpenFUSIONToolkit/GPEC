@@ -38,15 +38,12 @@ Chunked Riccati integration and the singular-surface boundary-value solve.
   - `save_interval::Int` - Store every Nth solver step of each chunk; chunk ends and the edge-dW scan band are always stored.
   - `nchunks::Int` - Target chunk count; zero derives the count from the singular surfaces.
   - `extended_precision_bvp::Bool` - Solve the Delta-prime BVP in Complex{Double64} instead of ComplexF64; far slower, and needed only beyond about 150 poloidal harmonics.
-  - `error_field_response::Bool` - Compute `Delta_EF`, the response to a unit edge displacement per mode (with or without `vac_flag`).
-    Required by `MatchProblem`.
 """
 @kwdef struct Riccati <: AbstractIntegrator
     eulerlagrange_tolerance::Float64 = 1e-10
     save_interval::Int = 1
     nchunks::Int = 0
     extended_precision_bvp::Bool = false
-    error_field_response::Bool = true
 end
 
 """
@@ -70,9 +67,7 @@ corresponding discretization setting. Factorization is selected automatically.
   - `gnstep::Int` - Maximum resonant-quadrature evaluations.
   - `dx1dx2_flag::Bool` - Enable the special dx1/dx2 treatment of resonant and extension elements.
   - `frobenius_order_ceiling::Bool` - Auto-raise the order per surface for a high Mercier index.
-  - `error_field_response::Bool` - Add the error-field (EF) columns, a unit edge displacement per mode: gives `Delta_EF`, the ideal solution
-    and `wp`. Required by `MatchProblem`.
-  - `free_boundary_delta_prime::Bool` - With `error_field_response` and `vac_flag`, compute the free-boundary (tearing) Δ′ by a second solve
+  - `free_boundary_delta_prime::Bool` - With `vac_flag`, compute the free-boundary (tearing) Δ′ by a second solve
     (about a quarter of the solve time). Off: no tearing Δ′.
   - `edge_onesided::Bool` - Pack the two end intervals one-sided toward their single rational end instead of the Fortran symmetric pack.
   - `basis_output::Bool` - Save the raw Galerkin basis for development diagnostics.
@@ -90,7 +85,6 @@ corresponding discretization setting. Factorization is selected automatically.
     gnstep::Int = 20000
     dx1dx2_flag::Bool = true
     frobenius_order_ceiling::Bool = true
-    error_field_response::Bool = true
     free_boundary_delta_prime::Bool = true
     edge_onesided::Bool = false
     cut_solution::Bool = false

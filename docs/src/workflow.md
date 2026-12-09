@@ -29,7 +29,7 @@ Every stage after `Equilibrium` reads the force-free states, and `KineticForces`
 | What are the tearing growth rate and critical resonant field? | `[Tearing]` (+ `[SLAYER]` or `[GGJ]`) | `Tearing/Roots/gamma`, `Tearing/Roots/omega`, `Tearing/CriticalResonantField/` |
 | What does a resistive inner layer do to the response? | `[Match]` (+ `[GGJ]`) | `SingularSurfaces/Match/` |
 
-`[PerturbedEquilibrium]` and the stages built on it need a `[ForceFreeStates]` solve with `vac_flag = true` and `integrator = "Riccati"` or `"Forward"`, or `"Galerkin"` with `error_field_response = true`, and no `[Wall]`, while the Δ′ matrix, `[Tearing]` and wall stability need `"Riccati"` or `"Galerkin"` or a `[Wall]`. A `"Riccati"` or `"Galerkin"` deck without a `[Wall]` does both; the wall case is a separate deck.
+`[PerturbedEquilibrium]` and the stages built on it need a `[ForceFreeStates]` solve with `vac_flag = true` and `integrator = "Riccati"`, `"Forward"` or `"Galerkin"`, and no `[Wall]`, while the Δ′ matrix, `[Tearing]` and wall stability need `"Riccati"` or `"Galerkin"` or a `[Wall]`. A `"Riccati"` or `"Galerkin"` deck without a `[Wall]` does both; the wall case is a separate deck.
 
 ### Headline outputs
 
@@ -76,7 +76,7 @@ Page: [Tearing](inner_layer.md).
 
 Computes the plasma response to an external non-axisymmetric field: `plasma_response` builds the permeability, inductance and reluctance operators on the control surface from the force-free states and the vacuum matrices, and `perturbed_equilibrium` applies them to the drive that `ForcingTerms` supplies, either a normal-field spectrum from a file or the Biot–Savart field of `[[ForcingTerms.coil_set]]` coils.
 The resonant fields, island half-widths and Chirikov parameter at each rational surface follow from the singular coupling (`compute_singular_coupling`), and `regularization_width` controls the regularization of the ideal response there.
-The response is built from a `"Riccati"` (the default) or `"Forward"` solve with `vac_flag = true`, or a `"Galerkin"` solve with `error_field_response = true` and `vac_flag = true`, without a wall, or from a matched Riccati or Galerkin result: any other `"Galerkin"` result or a wall is an error.
+The response is built from a `"Riccati"` (the default), `"Forward"` or `"Galerkin"` solve with `vac_flag = true`, without a wall, or from a matched Riccati or Galerkin result: a wall is an error.
 Outputs: `PerturbedEquilibrium/ForcingModes/`, `Response/`, `ResponseMatrices/`, `SingularCoupling/`, `Energies/`.
 Key references: [Park et al. (2007a)](citations.md#PerturbedEquilibrium), [Park et al. (2009)](citations.md#PerturbedEquilibrium).
 Pages: [Forcing Terms](forcing_terms.md), [Perturbed Equilibrium](perturbed_equilibrium.md).
