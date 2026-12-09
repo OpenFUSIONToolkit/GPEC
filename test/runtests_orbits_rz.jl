@@ -29,23 +29,40 @@ using Roots
             @test b.energy_error < 1e-8
             @test b.pphi_error < 1e-8
         end
+        # With a sheared E×B rotation R₀ω_E ~ v_t, including orbits trapped by it (θ̇ reverses, v∥ does not).
+        T = 1.0 * keV
+        vt = sqrt(2T / mass)
+        gE = KF.guiding_center_field(equil; omegaE=ψ -> vt / g.ro * (0.5 + ψ))
+        cE = KF.cylindrical_orbit_field(equil, gE)
+        for (ψ0, lam, σ) in ((0.5, 0.2, -1), (0.5, 0.2, 1), (0.7, 0.9 * gE.bo / gE.B((0.7, 0.0)), 1))
+            a = KF.guiding_center_orbit(gE, ψ0, lam, T, σ; mass, chrg)
+            b = KF.guiding_center_orbit_rz(cE, gE.R((ψ0, 0.0)), gE.Z((ψ0, 0.0)), lam, T, σ; mass, chrg)
+            @test a.status == b.status
+            @test b.tau ≈ a.tau rtol = 1e-5
+            @test b.wphi ≈ a.wphi rtol = 1e-5
+            @test b.energy_error < 1e-8
+        end
     end
 
     # Past ψ_N = 1 the Solov'ev ψ is the same closed-form polynomial, so the orbit is checked against that polynomial:
     # the P_φ contour by root finding, its period by ∮dϑ/ϑ̇, its banana tips by v∥ = 0, and wall strikes by the contour.
     deck, equil = solovev()
     g = KF.guiding_center_field(equil)
-    c = KF.cylindrical_orbit_field(equil, g)
+    c0 = KF.cylindrical_orbit_field(equil, g)
+    # The same field with a sheared potential, continued linearly past the last flux surface.
+    gE = KF.guiding_center_field(equil; omegaE=ψ -> 2e5 * (0.5 + ψ))
+    cE = KF.cylindrical_orbit_field(equil, gE)
+    C, G = Ref(c0), Ref(g)
     sv = deck["Solovev"]
     e, a, r0 = sv["elongation"], sv["a"], sv["r0"]
     psio = e * r0 * a^2 / (2 * sv["q0"] * r0)
     psifac, efac = psio / (a * r0)^2, 1 / e^2
-    @test psio ≈ c.psio rtol = 1e-12
+    @test psio ≈ C[].psio rtol = 1e-12
     function exact(R, Z)
         ψ = psio - psifac * (efac * R^2 * Z^2 + (R^2 - r0^2)^2 / 4)
         ψr, ψz = -psifac * (2efac * R * Z^2 + R * (R^2 - r0^2)), -psifac * 2efac * R^2 * Z
         ψrr, ψrz, ψzz = -psifac * (2efac * Z^2 + 3R^2 - r0^2), -psifac * 4efac * R * Z, -psifac * 2efac * R^2
-        s, F = c.s, c.F_edge
+        s, F = C[].s, C[].F_edge
         BR, BZ, Bφ = -s * ψz / R, s * ψr / R, F / R
         BR_r, BR_z, BZ_r, Bφ_r = -s * (ψrz / R - ψz / R^2), -s * ψzz / R, s * (ψrr / R - ψr / R^2), -F / R^2
         BZ_z = s * ψrz / R
@@ -54,79 +71,85 @@ using Roots
         cR, cφ, cZ = B_z * Bφ / B^2, (BR_z - BZ_r) / B - (B_z * BR - B_r * BZ) / B^2, (Bφ_r + Bφ / R) / B - B_r * Bφ / B^2
         return (; ψN=1 - ψ / psio, ψN_r=-ψr / psio, ψN_z=-ψz / psio, B, B_r, B_z, BR, Bφ, BZ, cR, cφ, cZ, F)
     end
-    Φ(ψN) = KF._rz_phi(c, ψN)
+    Φ(ψN) = KF._rz_phi(C[], ψN)
     vpar_of(R, Z, H0, mu, σ) = (f = exact(R, Z); k = 2 * (H0 - mu * f.B - chrg * Φ(f.ψN)) / mass; k < 0 ? NaN : σ * sqrt(k))
-    Pphi(R, Z, vp) = (f = exact(R, Z); mass * vp * f.F / f.B - chrg * c.s * psio * f.ψN)
+    Pphi(R, Z, vp) = (f = exact(R, Z); mass * vp * f.F / f.B - chrg * C[].s * psio * f.ψN)
     function thetadot(R, Z, vpar, mu)
         f = exact(R, Z)
         k = mass * vpar / chrg
         bR, bφ, bZ = f.BR / f.B, f.Bφ / f.B, f.BZ / f.B
         BsR, Bsφ, BsZ = f.BR + k * f.cR, f.Bφ + k * f.cφ, f.BZ + k * f.cZ
         Bsp = bR * BsR + bφ * Bsφ + bZ * BsZ
-        dΦ = KF._rz_dphi(c, f.ψN)
+        dΦ = KF._rz_dphi(C[], f.ψN)
         HR, HZ = mu * f.B_r + chrg * dΦ * f.ψN_r, mu * f.B_z + chrg * dΦ * f.ψN_z
         Rd, Zd = (vpar * BsR + bφ * HZ / chrg) / Bsp, (vpar * BsZ - bφ * HR / chrg) / Bsp
-        dr, dz = R - c.ro, Z - c.zo
+        dr, dz = R - C[].ro, Z - C[].zo
         return (dr * Zd - dz * Rd) / (dr^2 + dz^2)
     end
     function launch(ψ0, frac, x, σ)
         R0, Z0 = g.R((ψ0, 0.0)), g.Z((ψ0, 0.0))
         E = x * keV
-        lam = frac * c.bo / exact(R0, Z0).B
-        mu = lam * E / c.bo
-        vp = σ * sqrt(2E / mass * (1 - lam * exact(R0, Z0).B / c.bo))
+        lam = frac * C[].bo / exact(R0, Z0).B
+        mu = lam * E / C[].bo
+        vp = σ * sqrt(2E / mass * (1 - lam * exact(R0, Z0).B / C[].bo))
         return (; R0, Z0, E, lam, mu, H0=0.5mass * vp^2 + mu * exact(R0, Z0).B + chrg * Φ(exact(R0, Z0).ψN), P0=Pphi(R0, Z0, vp))
     end
     function contour(l, σ; N=256)
-        ρ = hypot(l.R0 - c.ro, l.Z0 - c.zo)
+        ρ = hypot(l.R0 - C[].ro, l.Z0 - C[].zo)
         pts = NTuple{2,Float64}[]
         for ϑ in range(0, 2π; length=N + 1)[1:N]
-            ρ = find_zero(r -> (Pphi(c.ro + r * cos(ϑ), c.zo + r * sin(ϑ), vpar_of(c.ro + r * cos(ϑ), c.zo + r * sin(ϑ), l.H0, l.mu, σ)) - l.P0) / (chrg * psio), ρ,
+            ρ = find_zero(r -> (Pphi(C[].ro + r * cos(ϑ), C[].zo + r * sin(ϑ), vpar_of(C[].ro + r * cos(ϑ), C[].zo + r * sin(ϑ), l.H0, l.mu, σ)) - l.P0) / (chrg * psio), ρ,
                 Order1(); atol=1e-14)
-            push!(pts, (c.ro + ρ * cos(ϑ), c.zo + ρ * sin(ϑ)))
+            push!(pts, (C[].ro + ρ * cos(ϑ), C[].zo + ρ * sin(ϑ)))
         end
         return pts
     end
-    ellipse(A) = (t = range(0, 2π; length=801); [c.ro .+ A .* cos.(t) c.zo .+ e * A .* sin.(t)])
+    ellipse(A) = (t = range(0, 2π; length=801); [C[].ro .+ A .* cos.(t) C[].zo .+ e * A .* sin.(t)])
 
-    @testset "passing orbits past ψ_N = 1: period and wall strikes" begin
-        for (ψ0, frac, x, σ) in ((0.85, 0.3, 10.0, 1), (0.9, 0.2, 10.0, 1))
-            l = launch(ψ0, frac, x, σ)
-            o = KF.guiding_center_orbit_rz(c, l.R0, l.Z0, l.lam, l.E, σ; mass, chrg)
-            pts = contour(l, σ)
-            τref = 2π / length(pts) * sum(1 / abs(thetadot(R, Z, vpar_of(R, Z, l.H0, l.mu, σ), l.mu)) for (R, Z) in pts)
-            @test o.status == :passing
-            @test o.psi_range[2] > 1.1
-            @test o.tau ≈ τref rtol = 1e-7
-            @test o.psi_range[2] ≈ maximum(exact(R, Z).ψN for (R, Z) in pts) atol = 1e-3
-            @test o.energy_error < 1e-8
-            @test o.pphi_error < 1e-8
-            extent = maximum(sqrt((R - c.ro)^2 + ((Z - c.zo) / e)^2) for (R, Z) in pts)
-            inner = KF.cylindrical_orbit_field(equil, g; wall=ellipse(0.98 * extent))
-            outer = KF.cylindrical_orbit_field(equil, g; wall=ellipse(1.02 * extent))
-            @test KF.guiding_center_orbit_rz(inner, l.R0, l.Z0, l.lam, l.E, σ; mass, chrg).status == :wall
-            @test KF.guiding_center_orbit_rz(outer, l.R0, l.Z0, l.lam, l.E, σ; mass, chrg).status == :passing
-        end
-    end
+    for (cf, gf, label) in ((c0, g, "no potential"), (cE, gE, "sheared potential"))
+        C[], G[] = cf, gf
+        @testset "$label" begin
+            @testset "passing orbits past ψ_N = 1: period and wall strikes" begin
+                for (ψ0, frac, x, σ) in ((0.85, 0.3, 10.0, 1), (0.9, 0.2, 10.0, 1))
+                    l = launch(ψ0, frac, x, σ)
+                    o = KF.guiding_center_orbit_rz(C[], l.R0, l.Z0, l.lam, l.E, σ; mass, chrg)
+                    pts = contour(l, σ)
+                    τref = 2π / length(pts) * sum(1 / abs(thetadot(R, Z, vpar_of(R, Z, l.H0, l.mu, σ), l.mu)) for (R, Z) in pts)
+                    @test o.status == :passing
+                    @test o.psi_range[2] > 1.1
+                    @test o.tau ≈ τref rtol = 1e-7
+                    @test o.psi_range[2] ≈ maximum(exact(R, Z).ψN for (R, Z) in pts) atol = 1e-3
+                    @test o.energy_error < 1e-8
+                    @test o.pphi_error < 1e-8
+                    extent = maximum(sqrt((R - C[].ro)^2 + ((Z - C[].zo) / e)^2) for (R, Z) in pts)
+                    inner = KF.cylindrical_orbit_field(equil, G[]; wall=ellipse(0.98 * extent))
+                    outer = KF.cylindrical_orbit_field(equil, G[]; wall=ellipse(1.02 * extent))
+                    @test KF.guiding_center_orbit_rz(inner, l.R0, l.Z0, l.lam, l.E, σ; mass, chrg).status == :wall
+                    @test KF.guiding_center_orbit_rz(outer, l.R0, l.Z0, l.lam, l.E, σ; mass, chrg).status == :passing
+                end
+            end
 
-    @testset "trapped orbits past ψ_N = 1: banana tips" begin
-        for (ψ0, frac, x, σ) in ((0.9, 0.9, 10.0, 1), (0.85, 0.95, 20.0, 1))
-            l = launch(ψ0, frac, x, σ)
-            o = KF.guiding_center_orbit_rz(c, l.R0, l.Z0, l.lam, l.E, σ; mass, chrg)
-            @test o.status == :trapped
-            @test o.psi_range[2] > 1.2
-            sol, ts = o.sol, o.sol.t
-            i = findfirst(k -> sign(sol.u[k][4]) != sign(sol.u[k+1][4]), 1:(length(ts)-1))
-            tip = sol(find_zero(t -> sol(t)[4], (ts[i], ts[i+1]), Bisection(); xatol=1e-14))
-            ψtip = -l.P0 / (chrg * c.s * psio)
-            @test ψtip > 1
-            @test exact(tip[1], tip[2]).ψN ≈ ψtip atol = 1e-7
-            @test l.mu * exact(tip[1], tip[2]).B ≈ l.H0 - chrg * Φ(ψtip) rtol = 1e-7
+            @testset "trapped orbits past ψ_N = 1: banana tips" begin
+                for (ψ0, frac, x, σ) in ((0.9, 0.9, 10.0, 1), (0.85, 0.95, 20.0, 1))
+                    l = launch(ψ0, frac, x, σ)
+                    o = KF.guiding_center_orbit_rz(C[], l.R0, l.Z0, l.lam, l.E, σ; mass, chrg)
+                    @test o.status == :trapped
+                    @test o.psi_range[2] > 1.2
+                    sol, ts = o.sol, o.sol.t
+                    i = findfirst(k -> sign(sol.u[k][4]) != sign(sol.u[k+1][4]), 1:(length(ts)-1))
+                    tip = sol(find_zero(t -> sol(t)[4], (ts[i], ts[i+1]), Bisection(); xatol=1e-14))
+                    ψtip = -l.P0 / (chrg * C[].s * psio)
+                    @test ψtip > 1
+                    @test exact(tip[1], tip[2]).ψN ≈ ψtip atol = 1e-7
+                    @test l.mu * exact(tip[1], tip[2]).B ≈ l.H0 - chrg * Φ(ψtip) rtol = 1e-7
+                end
+            end
         end
     end
 
     @testset "leaving the ψ grid is a box loss" begin
+        C[] = c0
         l = launch(0.9, 0.2, 20.0, 1)
-        @test KF.guiding_center_orbit_rz(c, l.R0, l.Z0, l.lam, l.E, 1; mass, chrg).status == :box
+        @test KF.guiding_center_orbit_rz(c0, l.R0, l.Z0, l.lam, l.E, 1; mass, chrg).status == :box
     end
 end
