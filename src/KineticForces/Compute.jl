@@ -369,8 +369,8 @@ function compute_torque_all_methods!(state::KineticForcesState, intr::KineticFor
         intr.orbit_field = guiding_center_field(equil; omegaE=ctrl.orbit_potential ? kinetic_profiles.omegaE_spline : nothing, psi_max=intr.psilim)
         intr.orbit_lmax, intr.orbit_nlambda, intr.orbit_nenergy = ctrl.bounce_harmonic_max, ctrl.orbit_nlambda, ctrl.orbit_nenergy
         intr.orbit_energy_tol, intr.orbit_umax = ctrl.orbit_energy_tol, ctrl.orbit_umax
-        wall = orbit_wall(equil)
-        wall === nothing && @warn "forb: no wall in the equilibrium (a g-file limiter enclosing the plasma); orbits reaching ψ_lim are lost there"
+        wall = orbit_wall(equil; fallback=intr.vacuum_wall)
+        wall === nothing && @warn "forb: no wall (a g-file limiter enclosing the plasma, or a [Wall] shape); orbits reaching ψ_lim are lost there"
         intr.orbit_field_rz = wall === nothing ? nothing : cylindrical_orbit_field(equil, intr.orbit_field; wall)
     end
 
@@ -514,6 +514,8 @@ function kinetic_torque(pe::PerturbedEquilibrium.PerturbedEquilibriumState, ctrl
 
     kf_intr = KineticForcesInternal(equil; verbose)
     set_perturbation_data!(kf_intr, pe, ffs, equil, ffs.metric)
+    fb = ffs.free_boundary
+    ffs.wall_settings === nothing || fb === nothing || (kf_intr.vacuum_wall = fb.wall_pts[:, [1, 3]])
     if ctrl.alpha
         species === nothing && error("alpha = true needs D and T entries in ion_species")
         alpha = alpha_species(species, kinetic_profiles; ebirth=ctrl.alpha_birth_energy * eV)

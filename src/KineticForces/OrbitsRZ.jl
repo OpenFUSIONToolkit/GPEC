@@ -90,20 +90,21 @@ function (w::WallPolygon)(pt)
 end
 
 """
-    orbit_wall(equil) → Matrix or nothing
+    orbit_wall(equil; fallback=nothing) → Matrix or nothing
 
-The wall for orbits past the control surface: the limiter contour of a direct (g-file) equilibrium, if it encloses the
-magnetic axis and the whole boundary contour. Otherwise `nothing` (a fixed-boundary g-file, whose limiter is its
-boundary, has none), and orbits reaching ψ_lim stay lost.
+The wall for orbits past the control surface, as an (R, Z) contour: the limiter of a direct (g-file) equilibrium if it
+encloses the magnetic axis and the whole boundary contour (a fixed-boundary g-file, whose limiter is its boundary, has
+none); otherwise `fallback`, the vacuum calculation's [Wall] contour around the control surface, if it encloses the axis;
+otherwise `nothing`, and orbits reaching ψ_lim stay lost.
 """
-function orbit_wall(equil)
+function orbit_wall(equil; fallback=nothing)
     ing = equil.ingest
-    ing isa Equilibrium.DirectIngest || return nothing
-    lim, bd = ing.limiter_rz, ing.boundary_rz
-    (size(lim, 1) >= 3 && size(bd, 1) >= 3) || return nothing
-    w = WallPolygon(lim)
-    (w((equil.ro, equil.zo)) > 0 && all(w((r, z)) > 0 for (r, z) in eachrow(bd))) || return nothing
-    return lim
+    if ing isa Equilibrium.DirectIngest && size(ing.limiter_rz, 1) >= 3 && size(ing.boundary_rz, 1) >= 3
+        w = WallPolygon(ing.limiter_rz)
+        w((equil.ro, equil.zo)) > 0 && all(w((r, z)) > 0 for (r, z) in eachrow(ing.boundary_rz)) && return ing.limiter_rz
+    end
+    (fallback === nothing || size(fallback, 1) < 3) && return nothing
+    return WallPolygon(fallback)((equil.ro, equil.zo)) > 0 ? fallback : nothing
 end
 
 _inside_lcfs(c::CylindricalOrbitField, ψN, Z) = ψN <= 1 && c.zlcfs[1] <= Z <= c.zlcfs[2]
