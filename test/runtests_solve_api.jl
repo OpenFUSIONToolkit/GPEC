@@ -742,9 +742,9 @@ include("display_check.jl")
             # Two settings between them move every problem keyword off its default.
             variants = [
                 (; polarization=true, omega_model=:locked, omega_factor=0.5, delta_prime_factor=0.9, D_nc_factor=1.1, rho_theta_factor=1.2, nw=40,
-                    curvature_model=:benjamin, bootstrap_model=:hegna, D_B_factor=1.1, saturation=true, saturation_window=0.03, delta_prime_model=:constant, k1=1.6, c_wd=1.2,
+                    curvature_model=:benjamin, bootstrap_model=:hegna, saturation=true, saturation_window=0.03, delta_prime_model=:constant, k1=1.6, c_wd=1.2,
                     chi_perp_factor=1.5, c_pol=0.9, pol_sign=-1.0, w_min=2e-5, w_max=0.15),
-                (; polarization=true, pol_model=:reduced, C_pol=1.5, delta_prime_source=:cylindrical, omega_ratio=0.3, nw=40)
+                (; polarization=true, pol_model=:reduced, C_pol=1.5, delta_prime_source=:cylindrical, omega_ratio=0.3, D_B_factor=1.1, curvature_model=:benjamin, nw=40)
             ]
             mktempdir() do dir
                 psi = collect(range(0.0, 1.0; length=101))
@@ -771,6 +771,8 @@ include("display_check.jl")
                     @test api.F ≈ reference.modified_rutherford.F rtol = 1e-10
                     @test api.polarization ≈ reference.modified_rutherford.polarization rtol = 1e-10
                     @test api.saturation ≈ reference.modified_rutherford.saturation rtol = 1e-10
+                    @test api.bootstrap ≈ reference.modified_rutherford.bootstrap rtol = 1e-10
+                    @test api.D_B ≈ reference.modified_rutherford.D_B rtol = 1e-12
                     @test isequal(api.w_m, reference.modified_rutherford.w_m) && isequal(api.w_sat, reference.modified_rutherford.w_sat)
                     @test api.fully_stabilized == reference.modified_rutherford.fully_stabilized
                     @test all(<(0), api.D_R) && all(isfinite, api.F)
@@ -820,6 +822,12 @@ include("display_check.jl")
                 # The default bootstrap term is built from a co-current Redl ⟨j_bs·B⟩ and shares the curvature term's W_d.
                 @test all(>(0), api.jdotB_bs .* sign(reference.ffs.equil.profiles.F_spline(0.5))) && all(>(0), api.D_B)
                 @test ben.D_B ≈ api.D_B rtol = 1e-12
+                # The surface ⟨j_bs·B⟩ is the shared Redl utility's; it differs from bootstrap_current only by the trapped fraction
+                # (exact pitch-angle integral here, the TokaMaker moment form there) and its finite-difference gradients.
+                k2 = findfirst(==(2), api.m)
+                bc = GeneralizedPerturbedEquilibrium.Utilities.bootstrap_current(reference.ffs.equil;
+                    psi_N=range(api.rational_psi[k2] - 0.02, api.rational_psi[k2] + 0.02; length=41))
+                @test api.jdotB_bs[k2] ≈ bc.jdotB[21] rtol = 0.1
                 # A TearingResult saved after the MRE keeps Tearing/ModifiedRutherford and its recorded sub-table.
                 h5open(joinpath(dir, "reversed.h5"), "w") do f
                     save_to_hdf5(f, api)

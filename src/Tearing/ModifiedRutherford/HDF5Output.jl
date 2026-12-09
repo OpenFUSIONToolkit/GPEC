@@ -73,9 +73,11 @@ const MRE_H5_ANNOTATIONS = [
     "PerSurface/gamma" => (; long_name="linear tearing growth rate of the gate, NaN without one", units="1/s", dims=("surface",)),
     "PerSurface/delta_r" => (; long_name="resistive layer width of the gate, NaN without one", units="psi_N", dims=("surface",)),
     "PerSurface/w_lo" => (; long_name="lower end of the root search max(delta_r, w_min)", units="psi_N", dims=("surface",)),
-    "PerSurface/D_c" => (; long_name="SLAYER toroidal critical offset used by curvature_model = lutjens and bootstrap_model = fitzpatrick (r_s reference), NaN otherwise",
-        dims=("surface",)),
-    "PerSurface/W_d_layer" => (; long_name="transport width sqrt(2) pi^1.5 (-D_R)/D_c in the (r - r_s)/r_s reference, NaN otherwise",
+    "PerSurface/D_c" =>
+        (; long_name="SLAYER toroidal critical offset used by curvature_model = lutjens (r_s reference), NaN when neither it nor bootstrap_model = fitzpatrick is chosen",
+            dims=("surface",)),
+    "PerSurface/W_d_layer" => (;
+        long_name="transport width sqrt(2) pi^1.5 (-D_R)/D_c in the (r - r_s)/r_s reference, the cut-off of the lutjens curvature and fitzpatrick bootstrap terms, NaN when neither is chosen",
         dims=("surface",)),
     "PerSurface/alpha_s" =>
         (; long_name="saturation current-gradient coefficient alpha_s = -r q J_z'/s (Fitzpatrick 2023 Eq. 9.16), J_z = (R0^2/B0) <mu0 j_phi/R>", dims=("surface",)),
@@ -121,13 +123,13 @@ const MRE_H5_ANNOTATIONS = [
         dims=("surface",)),
     "PerSurface/w_crit" => (; long_name="full width where the forced window opens at b_crit, NaN if none", units="psi_N", dims=("surface",)),
     "PerSurface/complex_delta_prime" => (; long_name="1 if |Im Delta'| > 1e-3 |Re Delta'|", dims=("surface",)),
-    "PerSurface/collisional" => (; long_name="1 if nu*_e > 1, outside the banana limit of D_nc", dims=("surface",)),
+    "PerSurface/collisional" => (; long_name="1 if nu*_e > 1, outside the banana limit of D_nc (bootstrap_model = hegna)", dims=("surface",)),
     "Terms/F" => (; long_name="modified Rutherford F(w), the sum of the switched-on terms", dims=_MRE_TERM_DIMS),
     "Terms/classical" => (; long_name="classical term Delta'(w)", dims=_MRE_TERM_DIMS),
     "Terms/saturation" => (; long_name="finite-width saturation term Delta_sat(w)", dims=_MRE_TERM_DIMS),
-    "Terms/bootstrap" => (; long_name="bootstrap term Delta_nc(w)", dims=_MRE_TERM_DIMS),
+    "Terms/bootstrap" => (; long_name="bootstrap term Delta_bs(w) of bootstrap_model", dims=_MRE_TERM_DIMS),
     "Terms/curvature" => (; long_name="curvature term Delta_GGJ(w) of curvature_model", dims=_MRE_TERM_DIMS),
     "Terms/polarization" => (; long_name="ion polarization term Delta_pol(w), including pol_sign", dims=_MRE_TERM_DIMS),
     "Terms/forcing" => (; long_name="coil forcing term Delta_RMP (drho/dpsi_N) (w_v/w)^2, 0 without a perturbed equilibrium", dims=_MRE_TERM_DIMS),
-    "Terms/w_d" => (; long_name="transport threshold width w_d(w)", units="psi_N", dims=_MRE_TERM_DIMS)
+    "Terms/w_d" => (; long_name="transport threshold width w_d(w) of the hegna bootstrap and benjamin curvature terms", units="psi_N", dims=_MRE_TERM_DIMS)
 ]

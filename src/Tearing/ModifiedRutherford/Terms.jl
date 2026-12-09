@@ -40,7 +40,7 @@ function fitzpatrick_bootstrap_term(D_B::Real, D_I::Real, K::Real, W_d::Real, W_
     return classical_term(K^(-2 * sqrt(-D_I)) * rs_delta, D_I, w; model)
 end
 
-# Fitzpatrick (2023) Eq. 14.196's I₂, the island-shape integral of the bootstrap and curvature terms.
+# Fitzpatrick (2023) Eq. 14.196's I₂, the island-shape integral of its bootstrap term (4I₂ = 6.33).
 const FITZPATRICK_I2 = 1.5835
 
 """

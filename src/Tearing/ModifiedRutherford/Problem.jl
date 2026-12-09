@@ -59,8 +59,8 @@ units (Fortran GPEC 1.6.0's w_pol, Δ_RMP and Δ_c), so its roots are the full w
     the SLAYER toroidal critical offset D_c of the linear gate) or `:benjamin` (Benjamin Eq. 12, [`curvature_term`](@ref),
     for comparison with the tearing-physics suite). `:lutjens` takes W_d and D_c from SLAYER's toroidal layer parameters
     built on each surface with this problem's χ⊥. The source is a D_I = −¼ form; its extension to D_I ≠ −¼ is this
-    code's convention, chosen to keep the gate. Its W_d (`W_d_layer`) comes from the layer's χ⊥ and is not the bootstrap
-    w_d (`w_d`).
+    code's convention, chosen to keep the gate. Its W_d (`W_d_layer`) comes from the layer's χ⊥; it is also the transport
+    cut-off of `bootstrap_model = :fitzpatrick`, and is not the `w_d` of `bootstrap_model = :hegna`.
   - `k1` - Bootstrap coefficient k₁ of `bootstrap_model = :hegna`, and curvature coefficient of `curvature_model = :benjamin`.
   - `c_wd` - Prefactor of the transport threshold width w_d of the `:hegna` bootstrap and `:benjamin` curvature terms.
   - `chi_perp_factor` - Multiplier on χ⊥,e (the kinetic `chi_e` profile, else its `chi_e_default`).
@@ -132,10 +132,13 @@ surface × width.
   - `w` - Width grid in ψ_N.
   - `rational_psi`, `rational_q`, `m`, `n` - Surface identity.
   - `delta_prime`, `delta_prime_imag`, `D_I`, `D_R`, `H` - Outer-region and layer indices (Δ′ after `delta_prime_factor`).
-  - `D_nc`, `f_trap`, `mu_ratio`, `zeff` - Bootstrap coefficient, trapped fraction (exact, as for the resistivity), μ_e/(ν_e + μ_e), Z_eff.
-  - `nu_star_e` - Electron collisionality ν*_e (Sauter et al. 1999 Eq. 18b); `D_nc` is its banana limit.
+  - `D_nc`, `f_trap`, `mu_ratio`, `zeff` - Bootstrap coefficient of `bootstrap_model = :hegna`, trapped fraction (exact, as for the
+    resistivity), μ_e/(ν_e + μ_e), Z_eff.
+  - `nu_star_e` - Electron collisionality ν*_e (Sauter et al. 1999 Eq. 18b, on the geometric centre `R0`); `D_nc` is its banana
+    limit. The Redl ⟨j_bs·B⟩ of `D_B` takes its own ν*_e and ν*_i from `Utilities.BootstrapCurrent` and is valid at any ν*.
   - `D_B`, `jdotB_bs` - Bootstrap coefficient of Fitzpatrick 2023 Eq. 14.197 (after `D_B_factor`) and the Redl ⟨j_bs·B⟩
-    [T A/m²] it is built from, computed whatever the `bootstrap_model`.
+    [T A/m²] it is built from, computed whatever the `bootstrap_model`. `D_B` uses the magnetic-axis major radius, not the
+    geometric centre `R0`. `jdotB_bs` carries the sign of the equilibrium F; `D_B` does not depend on it.
   - `Wc_prefac`, `chi_perp`, `v_te`, `R0` - Inputs of w_d.
   - `omega_star_i`, `omega_star_e`, `omega_hat`, `omega_hat_pi` - Ion and electron diamagnetic frequencies [rad/s] from
     the density gradients, ω/ω_*i and ω_*pi/ω_*i.
@@ -172,9 +175,9 @@ surface × width.
   - `large_delta_prime_w` - |Δ′(w)| w ≥ 1 at `w_m` or `w_sat`, with Δ′(w) the classical term.
   - `complex_delta_prime` - |Im Δ′_mn| > 10⁻³ |Re Δ′_mn|.
   - `saturation_unconverged` - `C_sat` not converged in the fit window (see [`saturation_coefficient`](@ref)).
-  - `collisional` - ν*_e > 1, outside the banana limit of `D_nc`.
+  - `collisional` - ν*_e > 1, outside the banana limit of `D_nc` (`bootstrap_model = :hegna`).
   - `F`, `classical`, `saturation`, `bootstrap`, `curvature`, `polarization`, `forcing`, `w_d` - F(w), each term, and
-    w_d(w); `forcing` is 0 without `pe`.
+    w_d(w) of the `:hegna` bootstrap and `:benjamin` curvature terms; `forcing` is 0 without `pe`.
 """
 @kwdef struct ModifiedRutherfordResult{P}
     problem::P
@@ -427,9 +430,11 @@ function _surface_inputs(prob::ModifiedRutherfordProblem, ctx, k, s)
     # Saturation coefficients from the equilibrium current in the same radial label.
     sc = saturation_coefficient(ctx.J_z, r_at, x -> abs(dr_dpsi(x)), x -> Float64(equil.profiles.q_spline(x)),
         x -> Float64(equil.profiles.q_deriv(x)), psi; window=prob.saturation_window, ctx.psi_lim)
-    # SLAYER's toroidal critical offset at this surface with this χ⊥, so the curvature term meets the gate at small w.
+    # SLAYER's toroidal critical offset at this surface with this χ⊥: the curvature term meets the gate at small w, and its W_d cuts off the bootstrap term.
     needs_layer = prob.curvature_model === :lutjens || prob.bootstrap_model === :fitzpatrick
     D_c, W_d_layer = needs_layer ? _layer_critical_offset(equil, s, plasma, chi_perp) : (NaN, NaN)
+    prob.bootstrap_model === :fitzpatrick && !isfinite(W_d_layer) &&
+        @warn "ModifiedRutherfordProblem: D_c = 0 at the $m/$n surface leaves no transport width, so only the banana-width half of the bootstrap term remains"
     # Fitzpatrick's D_B from the shared Redl ⟨j_bs·B⟩ at this surface, with the surface's exact trapped fraction.
     sm = surface_moments(equil, psi)
     jdotB_bs =
