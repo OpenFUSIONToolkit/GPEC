@@ -13,6 +13,7 @@ mathematical utilities.
   - `PhysicalConstants`: SI physical constants matching Fortran GPEC/SLAYER values
   - `NeoclassicalResistivity`: Spitzer/Sauter/Redl resistivity closures shared by
     the GGJ and SLAYER inner-layer models
+  - `TrappedFraction`: the flux-surface trapped-particle fraction shared by the neoclassical closures
   - `BootstrapCurrent`: Redl bootstrap current ⟨j_bs·B⟩ as OpenFUSIONToolkit TokaMaker computes it
   - `HDF5Annotations`: self-describing metadata (long_name/units/dims attributes and
     HDF5 Dimension Scales) for the gpec.h5 output
@@ -24,6 +25,7 @@ include("FourierTransforms.jl")
 include("FourierCoefficients.jl")
 include("PhysicalConstants.jl")
 include("KineticProfiles.jl")
+include("TrappedFraction.jl")
 include("NeoclassicalResistivity.jl")
 include("BootstrapCurrent.jl")
 include("HDF5Annotations.jl")
@@ -55,9 +57,12 @@ using .NeoclassicalResistivity
 export NeoclassicalResistivity
 export NeoResistivityModel, SpitzerModel, SpitzerHarmModel, SauterNeoModel, RedlNeoModel
 export coulomb_log_e, eta_spitzer, tau_ee_spitzer_harm, eta_spitzer_harm
-export trapped_fraction, trapped_fraction_eps
 export nu_star_e, eta_neoclassical
 
+using .TrappedFraction
+export TrappedFraction
+export TrappedFractionMethod, HirshmanSigmar, LinLiuMiller
+export trapped_fraction, trapped_fraction_nodes, trapped_fraction_eps
 using .BootstrapCurrent
 export BootstrapCurrent
 export redl_coefficients, circulating_fraction, jdotB_bootstrap, bootstrap_current
