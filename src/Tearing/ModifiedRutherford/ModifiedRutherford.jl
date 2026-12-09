@@ -24,7 +24,7 @@ include("Terms.jl")
 include("Problem.jl")
 include("HDF5Output.jl")
 
-export MRESurfaceGeometry, mre_geometry, current_density_profile, sauter2002_trapped_fraction, bootstrap_coefficient
+export MRESurfaceGeometry, mre_geometry, current_density_profile, bootstrap_coefficient
 export classical_term, saturation_coefficient, saturation_term, bootstrap_term, curvature_term, lutjens_curvature_term, layer_transport_width, polarization_term,
     reduced_polarization_term,
     transport_width

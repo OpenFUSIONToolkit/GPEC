@@ -173,7 +173,9 @@ using TOML
         equil = GeneralizedPerturbedEquilibrium.Equilibrium.PlasmaEquilibrium(GeneralizedPerturbedEquilibrium.equilibrium_config(deck, dir),
             GeneralizedPerturbedEquilibrium.analytic_config(deck))
         psi = 0.51830565
-        g = MR.mre_geometry(equil, psi, equil.profiles.q_deriv(psi))
+        rg = GeneralizedPerturbedEquilibrium.ForceFreeStates.resist_geometry(equil, psi, equil.profiles.q_deriv(psi))
+        g = MR.mre_geometry(equil, psi, equil.profiles.q_deriv(psi), rg.f_trap)
+        # RDCON uses the Sauter 2002 fit; the exact trapped fraction here sits 0.16 % below it.
         @test g.f_trap ≈ 0.61419 rtol = 2e-3
         @test g.overbar_Rsq ≈ 3.0113 rtol = 2e-3
         @test g.avg_bpol ≈ 0.28709 rtol = 2e-3

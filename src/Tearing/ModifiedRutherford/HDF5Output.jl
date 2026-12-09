@@ -51,7 +51,7 @@ const MRE_H5_ANNOTATIONS = [
     "PerSurface/D_R" => (; long_name="resistive interchange index D_R = E + F + H^2", dims=("surface",)),
     "PerSurface/H" => (; long_name="Glasser-Greene-Johnson coefficient H", dims=("surface",)),
     "PerSurface/D_nc" => (; long_name="bootstrap drive coefficient D_nc (Hegna 1999)", dims=("surface",)),
-    "PerSurface/f_trap" => (; long_name="Sauter 2002 trapped fraction", dims=("surface",)),
+    "PerSurface/f_trap" => (; long_name="trapped fraction (exact pitch-angle integral)", dims=("surface",)),
     "PerSurface/mu_ratio" => (; long_name="banana-limit viscosity ratio mu_e/(nu_e + mu_e)", dims=("surface",)),
     "PerSurface/zeff" => (; long_name="effective charge Z_eff", dims=("surface",)),
     "PerSurface/nu_star_e" => (; long_name="electron collisionality nu*_e (Sauter et al. 1999 Eq. 18b)", dims=("surface",)),

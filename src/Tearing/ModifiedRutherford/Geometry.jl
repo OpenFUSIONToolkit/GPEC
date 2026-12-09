@@ -1,7 +1,7 @@
 # Geometry.jl
 #
 # Flux-surface averages the modified Rutherford terms need beyond `ResistGeometry`: the Hegna 1999 R̄²,
-# poloidal-field averages, the mean minor radius and the Sauter 2002 trapped fraction, as in Fortran RDCON `mercier.f`.
+# poloidal-field averages and the mean minor radius, as in Fortran RDCON `mercier.f`.
 #
 # θ-integrands, each weighted by `jac / v1` before integration:
 #   1: B²/|∇ψ|²   2: B²   3: |∇ψ|²   4: R² v1/jac   5: B_pol   6: B_pol²   7: r (minor radius)
@@ -26,7 +26,7 @@ and `ψ_N` is normalized poloidal flux, as in [`ResistGeometry`](@ref Generalize
   - `r_minor` - ⟨r⟩, mean distance from the magnetic axis [m].
   - `R_major`, `eps` - (R_max + R_min)/2 [m] and (R_max − R_min)/(R_max + R_min).
   - `delta` - Triangularity, mean of the upper and lower values.
-  - `f_trap` - Sauter 2002 trapped fraction with the triangularity-corrected ε_eff.
+  - `f_trap` - Trapped fraction, the exact pitch-angle integral of `ResistGeometry` (the one the resistivity uses).
   - `Wc_prefac` - Schlutt & Hegna 2012 w_d⁴ prefactor in ψ_N⁴, before χ⊥/χ∥ and 1/m².
 """
 struct MRESurfaceGeometry
@@ -50,17 +50,6 @@ struct MRESurfaceGeometry
 end
 
 """
-    sauter2002_trapped_fraction(eps, delta) -> Float64
-
-Trapped fraction of Sauter 2002 (as Fortran RDCON uses it): ε_eff = max(0, 0.67(1 − 1.4δ|δ|)ε) and
-`f_t = 1 − √((1 − ε)/(1 + ε)) (1 − ε_eff)/(1 + 2√ε_eff)`, capped at 1.
-"""
-function sauter2002_trapped_fraction(eps::Real, delta::Real)
-    eps_eff = max(0.0, 0.67 * (1 - 1.4 * delta * abs(delta)) * eps)
-    return min(1 - sqrt((1 - eps) / (1 + eps)) * (1 - eps_eff) / (1 + 2 * sqrt(eps_eff)), 1.0)
-end
-
-"""
     bootstrap_coefficient(g::MRESurfaceGeometry, zeff) -> (D_nc, mu_ratio)
 
 Bootstrap drive coefficient of Hegna 1999 as Fortran RDCON evaluates it,
@@ -74,11 +63,12 @@ function bootstrap_coefficient(g::MRESurfaceGeometry, zeff::Real)
 end
 
 """
-    mre_geometry(equil, psifac, q1) -> MRESurfaceGeometry
+    mre_geometry(equil, psifac, q1, f_trap) -> MRESurfaceGeometry
 
-Flux-surface geometry of the modified Rutherford terms at the interior surface `psifac` with dq/dψ_N `q1`.
+Flux-surface geometry of the modified Rutherford terms at the interior surface `psifac` with dq/dψ_N `q1`, carrying
+the trapped fraction `f_trap` of the surface's `ResistGeometry`.
 """
-function mre_geometry(equil, psifac::Real, q1::Real)
+function mre_geometry(equil, psifac::Real, q1::Real, f_trap::Real)
     profiles = equil.profiles
     chi1 = 2π * equil.psio
     psi = Float64(psifac)
@@ -124,7 +114,7 @@ function mre_geometry(equil, psifac::Real, q1::Real)
     # Schlutt & Hegna 2012 ⟨𝒥B²⟩⟨𝒥|∇ψ|²⟩/(dι/dψ)² in toroidal flux, converted to ψ_N⁴.
     Wc_prefac = (v1 * avg[2] / (q * equil.psio)) * v1 * avg[3] * (q * equil.psio) * (q^6 / (q1 / equil.psio)^2) / (q * equil.psio)^4
     return MRESurfaceGeometry(q, q1, p1, v1, equil.psio, avg[1], avg[2], avg[3], avg[4], avg[5], avg[6], avg[7],
-        R_major, eps, delta, sauter2002_trapped_fraction(eps, delta), Wc_prefac)
+        R_major, eps, delta, Float64(f_trap), Wc_prefac)
 end
 
 """

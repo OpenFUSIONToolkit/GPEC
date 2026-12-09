@@ -251,7 +251,7 @@ model does not use may be left `nothing`; one it uses must be given, positive an
   - `ising` -- singular-surface index, for traceability
   - `resistivity_model` -- η closure setting τ_R = μ₀r_s²/η and hence S: `SauterNeoModel()` (default, Sauter 1999 F_33),
     `RedlNeoModel()`, `SpitzerModel()` or `SpitzerHarmModel()` (with `lnLambda_form = :wesson` reproduces the legacy SLAYER τ_R)
-  - `f_trap`, `nu_e_star` -- trapped fraction and ν*_e for the neoclassical models; `nothing` uses the Lin-Liu-Miller ε-only form
+  - `f_trap`, `nu_e_star` -- trapped fraction and ν*_e for the neoclassical models; `nothing` uses the OMFIT ε-only fit (`trapped_fraction_eps`)
     and Sauter 1999 Eq. 18b with ε = `rs / R_major_eff`
   - `R_major_eff` -- ⟨R⟩ at the surface for the ν*_e formula (default `R0`)
   - `lnLambda_form` -- Coulomb-log form: `:nrl` (default), `:sauter` or `:wesson`

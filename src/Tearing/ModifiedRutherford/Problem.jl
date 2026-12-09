@@ -126,7 +126,7 @@ surface × width.
   - `w` - Width grid in ψ_N.
   - `rational_psi`, `rational_q`, `m`, `n` - Surface identity.
   - `delta_prime`, `delta_prime_imag`, `D_I`, `D_R`, `H` - Outer-region and layer indices (Δ′ after `delta_prime_factor`).
-  - `D_nc`, `f_trap`, `mu_ratio`, `zeff` - Bootstrap coefficient, Sauter 2002 trapped fraction, μ_e/(ν_e + μ_e), Z_eff.
+  - `D_nc`, `f_trap`, `mu_ratio`, `zeff` - Bootstrap coefficient, trapped fraction (exact, as for the resistivity), μ_e/(ν_e + μ_e), Z_eff.
   - `nu_star_e` - Electron collisionality ν*_e (Sauter et al. 1999 Eq. 18b); `D_nc` is its banana limit.
   - `Wc_prefac`, `chi_perp`, `v_te`, `R0` - Inputs of w_d.
   - `omega_star_i`, `omega_star_e`, `omega_hat`, `omega_hat_pi` - Ion and electron diamagnetic frequencies [rad/s] from
@@ -380,7 +380,7 @@ function _surface_inputs(prob::ModifiedRutherfordProblem, ctx, k, s)
     rg === nothing && throw(ArgumentError("ModifiedRutherfordProblem: the surface at ψ = $(s.psifac) has no ResistGeometry"))
     psi = s.psifac
     m, n = s.m[1], s.n[1]
-    g = mre_geometry(equil, psi, s.q1)
+    g = mre_geometry(equil, psi, s.q1, rg.f_trap)
     D_I = rg.E + rg.F + rg.H - 0.25
     D_R = rg.E + rg.F + rg.H^2
     D_I < 0 || @warn "ModifiedRutherfordProblem: D_I = $D_I ≥ 0 at the $m/$n surface; its terms are NaN"
