@@ -286,8 +286,11 @@ include("error_fields_fixture.jl")
             @test Ty2 ≈ im .* Tx2 rtol = 1e-4
             @test all(<(1e-2), sens2.shift_linearity_residual[1:2, :]) && all(<(1e-2), sens2.tilt_linearity_residual[1:2, :])
             h = 1e-3
-            rigid = (EF.applied_spectrum(EF._displaced(plot_sets[i_axi], :shift, 1, h, nothing), rc2, ctx2.grids) .-
-                     EF.applied_spectrum(EF._displaced(plot_sets[i_axi], :shift, 1, -h, nothing), rc2, ctx2.grids)) ./ (2h)
+            rigid =
+                (
+                    EF.applied_spectrum(EF._displaced(plot_sets[i_axi], :shift, 1, h, nothing), rc2, ctx2.grids) .-
+                    EF.applied_spectrum(EF._displaced(plot_sets[i_axi], :shift, 1, -h, nothing), rc2, ctx2.grids)
+                ) ./ (2h)
             @test norm(rigid) < 1e-3 * norm(Sx2)
             @test EF.CoilSensitivities(h5path).distortion_harmonic == [1, 1, 1]
             # The linear model holds for the n-fold shapes too, including a coherent group's rotation about an off-plane pivot.

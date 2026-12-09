@@ -114,11 +114,13 @@ function _displaced(cs::CoilSet, kind::Symbol, axis::Int, h::Real, pivot, harmon
     per_conductor = fill(Float64(h), cs.ncoil)
     component(a) = a == axis ? per_conductor : Float64[]
     nom(i) = pivot === nothing ? Float64[] : fill(pivot[i], cs.ncoil)
-    centre = harmonic == 1 ? (; rotation_center_x=nom(1), rotation_center_y=nom(2), rotation_center_z=nom(3)) :
-             (; rotation_center_x=zeros(cs.ncoil), rotation_center_y=zeros(cs.ncoil), rotation_center_z=nom(3))
+    centre =
+        harmonic == 1 ? (; rotation_center_x=nom(1), rotation_center_y=nom(2), rotation_center_z=nom(3)) :
+        (; rotation_center_x=zeros(cs.ncoil), rotation_center_y=zeros(cs.ncoil), rotation_center_z=nom(3))
     if kind === :shift
-        cfg = harmonic == 1 ? CoilSetConfig(; shiftx=component(1), shifty=component(2), shiftz=component(3)) :
-              CoilSetConfig(; shiftx=component(1), shifty=component(2), shiftz=component(3), centre...)
+        cfg =
+            harmonic == 1 ? CoilSetConfig(; shiftx=component(1), shifty=component(2), shiftz=component(3)) :
+            CoilSetConfig(; shiftx=component(1), shifty=component(2), shiftz=component(3), centre...)
         return apply_transforms(cs, cfg; n_tilt=harmonic == 1 ? 0 : harmonic)
     end
     cfg = CoilSetConfig(; tiltx=component(1), tilty=component(2), tiltz=component(3), centre..., tilt_in_meters=false)
