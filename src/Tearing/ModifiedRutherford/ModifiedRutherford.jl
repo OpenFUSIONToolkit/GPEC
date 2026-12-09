@@ -14,7 +14,7 @@ import ...Utilities: save_to_hdf5
 using ...Utilities.HDF5Annotations: replace_group!
 using ...Utilities.PhysicalConstants: M_E, M_P, E_CHG, MU_0
 using ...Utilities.NeoclassicalResistivity: nu_star_e
-using ...Utilities.BootstrapCurrent: jdotB_bootstrap, surface_moments, nu_star_e_floored, nu_star_i_koh
+using ...Utilities.BootstrapCurrent: bootstrap_current_surface
 using ...InnerLayer: layer_plasma
 using ...InnerLayer.SLAYER: radial_label, build_slayer_inputs
 using Roots: find_zero, Brent

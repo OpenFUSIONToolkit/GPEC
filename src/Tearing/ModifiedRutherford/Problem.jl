@@ -435,12 +435,10 @@ function _surface_inputs(prob::ModifiedRutherfordProblem, ctx, k, s)
     D_c, W_d_layer = needs_layer ? _layer_critical_offset(equil, s, plasma, chi_perp) : (NaN, NaN)
     prob.bootstrap_model === :fitzpatrick && !isfinite(W_d_layer) &&
         @warn "ModifiedRutherfordProblem: D_c = 0 at the $m/$n surface leaves no transport width, so only the banana-width half of the bootstrap term remains"
-    # Fitzpatrick's D_B from the shared Redl ⟨j_bs·B⟩ at this surface, with the surface's exact trapped fraction.
-    sm = surface_moments(equil, psi)
-    jdotB_bs =
-        jdotB_bootstrap(; T_e, T_i, n_e, n_i, Z_eff=zeff, f_t=rg.f_trap, nu_e_star=nu_star_e_floored(n_e, T_e, sm.R_geo, sm.eps, s.q, zeff),
-            nu_i_star=nu_star_i_koh(n_e, n_i, T_i, sm.R_geo, sm.eps, s.q, zeff; Z_dom=plasma.z_i), I_psi=sm.F, dT_e=dT_e / g.psio, dT_i=dT_i / g.psio,
-            dn_e=dn_e / g.psio, dn_i=dn_i / g.psio).jdotB
+    # Fitzpatrick's D_B from the shared Redl ⟨j_bs·B⟩ at this surface.
+    bs = bootstrap_current_surface(equil, psi; Z_dom=plasma.z_i)
+    jdotB_bs = bs.jdotB
+    sm = bs.geometry
     D_B = prob.D_B_factor * fitzpatrick_bootstrap_coefficient(s.q, s.q1, K, equil.ro, sm.F, jdotB_bs)
     # Callen's toroidal-flux radius (without the F/B₀R₀ factor of the layer label), his Δ_c and w_pol, in ψ_N.
     rho, drho = toroidal_flux_radius(equil, psi, s.q)

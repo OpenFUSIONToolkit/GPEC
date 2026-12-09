@@ -822,12 +822,10 @@ include("display_check.jl")
                 # The default bootstrap term is built from a co-current Redl ⟨j_bs·B⟩ and shares the curvature term's W_d.
                 @test all(>(0), api.jdotB_bs .* sign(reference.ffs.equil.profiles.F_spline(0.5))) && all(>(0), api.D_B)
                 @test ben.D_B ≈ api.D_B rtol = 1e-12
-                # The surface ⟨j_bs·B⟩ is the shared Redl utility's; it differs from bootstrap_current only by the trapped fraction
-                # (exact pitch-angle integral here, the TokaMaker moment form there) and its finite-difference gradients.
+                # The surface ⟨j_bs·B⟩ is the shared Redl utility's, called on that surface
                 k2 = findfirst(==(2), api.m)
-                bc = GeneralizedPerturbedEquilibrium.Utilities.bootstrap_current(reference.ffs.equil;
-                    psi_N=range(api.rational_psi[k2] - 0.02, api.rational_psi[k2] + 0.02; length=41))
-                @test api.jdotB_bs[k2] ≈ bc.jdotB[21] rtol = 0.1
+                bc = GeneralizedPerturbedEquilibrium.Utilities.bootstrap_current_surface(reference.ffs.equil, api.rational_psi[k2]; Z_dom=1)
+                @test api.jdotB_bs[k2] ≈ bc.jdotB rtol = 1e-10
                 # A TearingResult saved after the MRE keeps Tearing/ModifiedRutherford and its recorded sub-table.
                 h5open(joinpath(dir, "reversed.h5"), "w") do f
                     save_to_hdf5(f, api)
