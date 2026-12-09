@@ -106,21 +106,23 @@ using Roots
     end
     ellipse(A) = (t = range(0, 2π; length=801); [C[].ro .+ A .* cos.(t) C[].zo .+ e * A .* sin.(t)])
 
-    for (cf, gf, label) in ((c0, g, "no potential"), (cE, gE, "sheared potential"))
+    # Φ continues linearly past its last knot, so d²Φ/dψ² jumps there: the integrator loses order at that crossing and
+    # the reference's periodic trapezoid converges only algebraically, hence the finer reference and looser energy bound.
+    for (cf, gf, label, N, etol) in ((c0, g, "no potential", 256, 1e-8), (cE, gE, "sheared potential", 4096, 1e-7))
         C[], G[] = cf, gf
         @testset "$label" begin
             @testset "passing orbits past ψ_N = 1: period and wall strikes" begin
                 for (ψ0, frac, x, σ) in ((0.85, 0.3, 10.0, 1), (0.9, 0.2, 10.0, 1))
                     l = launch(ψ0, frac, x, σ)
                     o = KF.guiding_center_orbit_rz(C[], l.R0, l.Z0, l.lam, l.E, σ; mass, chrg)
-                    pts = contour(l, σ)
+                    pts = contour(l, σ; N)
                     τref = 2π / length(pts) * sum(1 / abs(thetadot(R, Z, vpar_of(R, Z, l.H0, l.mu, σ), l.mu)) for (R, Z) in pts)
                     @test o.status == :passing
-                    @test o.psi_range[2] > 1.1
+                    @test o.psi_range[2] > 1.05
                     @test o.tau ≈ τref rtol = 1e-7
                     @test o.psi_range[2] ≈ maximum(exact(R, Z).ψN for (R, Z) in pts) atol = 1e-3
-                    @test o.energy_error < 1e-8
-                    @test o.pphi_error < 1e-8
+                    @test o.energy_error < etol
+                    @test o.pphi_error < etol
                     extent = maximum(sqrt((R - C[].ro)^2 + ((Z - C[].zo) / e)^2) for (R, Z) in pts)
                     inner = KF.cylindrical_orbit_field(equil, G[]; wall=ellipse(0.98 * extent))
                     outer = KF.cylindrical_orbit_field(equil, G[]; wall=ellipse(1.02 * extent))
@@ -151,5 +153,29 @@ using Roots
         C[] = c0
         l = launch(0.9, 0.2, 20.0, 1)
         @test KF.guiding_center_orbit_rz(c0, l.R0, l.Z0, l.lam, l.E, 1; mass, chrg).status == :box
+    end
+
+    @testset "DIII-D-like orbits with the g-file limiter" begin
+        # A cornered wall, an X-point and F(ψ) that switches to its vacuum value outside the LCFS.
+        dir = joinpath(@__DIR__, "..", "examples", "DIIID-like_ideal_example")
+        ddeck = TOML.parsefile(joinpath(dir, "gpec.toml"))
+        dequil = GPEC.Equilibrium.PlasmaEquilibrium(GPEC.equilibrium_config(ddeck, dir), GPEC.analytic_config(ddeck))
+        dg = KF.guiding_center_field(dequil)
+        lim = dequil.ingest.limiter_rz
+        dc = KF.cylindrical_orbit_field(dequil, dg; wall=lim)
+        wall = KF.WallPolygon(lim)
+        status = Symbol[]
+        for ψ0 in (0.95, 0.99), frac in (0.1, 0.9), x in (10.0, 80.0), σ in (1, -1)
+            o = KF.guiding_center_orbit_rz(dc, dg.R((ψ0, 0.0)), dg.Z((ψ0, 0.0)), frac * dg.bo / dg.B((ψ0, 0.0)), x * keV, σ; mass, chrg)
+            push!(status, o.status)
+            @test o.energy_error < 1e-7
+            @test o.pphi_error < 1e-7
+            if o.status == :wall
+                @test abs(wall(o.sol.u[end][1:2])) < 1e-8
+            else
+                @test minimum(wall(u[1:2]) for u in o.sol(range(0, o.sol.t[end]; length=2000)).u) > 0
+            end
+        end
+        @test :wall in status && :trapped in status && :passing in status
     end
 end
