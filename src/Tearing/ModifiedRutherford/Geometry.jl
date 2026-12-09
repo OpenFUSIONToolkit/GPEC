@@ -63,6 +63,16 @@ function bootstrap_coefficient(g::MRESurfaceGeometry, zeff::Real)
 end
 
 """
+    fitzpatrick_bootstrap_coefficient(q, q1, K, R0, F, jdotB) -> Float64
+
+Bootstrap coefficient of Fitzpatrick (2023) Eq. 14.197, `D_B = q μ₀ R₀³ ⟨j_bs·B⟩/(s I²)`, with `R₀` the major radius of
+the magnetic axis [m], `I = F = R B_φ` [T m], `⟨j_bs·B⟩` [T A/m²], and the magnetic shear `s = r q′/q = K q1/q` from
+dq/dψ_N `q1` and `K = r_s dψ_N/dr` of the radial label. Written `(q/q1)|q| μ₀ R₀³ (⟨j_bs·B⟩/I)/(K|I|)`, which equals
+Eq. 14.197 for q, I > 0 and does not depend on their signs (⟨j_bs·B⟩ ∝ I). Tends to `μ₀ L_q j_bs/B_θ` at large aspect ratio.
+"""
+fitzpatrick_bootstrap_coefficient(q::Real, q1::Real, K::Real, R0::Real, F::Real, jdotB::Real) = (q / q1) * abs(q) * MU_0 * R0^3 * (jdotB / F) / (K * abs(F))
+
+"""
     mre_geometry(equil, psifac, q1, f_trap) -> MRESurfaceGeometry
 
 Flux-surface geometry of the modified Rutherford terms at the interior surface `psifac` with dq/dψ_N `q1`, carrying

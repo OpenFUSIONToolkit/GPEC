@@ -54,6 +54,32 @@ using TOML
         @test MR.layer_transport_width(D_R, 0.0) == Inf
     end
 
+    @testset "Fitzpatrick bootstrap: 4I₂D_B/W at large w, Urso's cut-offs at small w" begin
+        D_B, D_R, K, W_d, W_b = 0.3, -0.02, 0.9, 2e-3, 1e-3
+        big = 1e4 * W_d * K
+        @test MR.fitzpatrick_bootstrap_term(D_B, -0.25, K, W_d, W_b, big) ≈ 4 * 1.5835 * D_B / big rtol = 1e-6
+        # Eq. 14.196: bootstrap over curvature tends to 4I₂D_B/(6.35 D_R), with Urso's 6.35 for 4I₂ = 6.334 in the curvature term.
+        ratio = MR.fitzpatrick_bootstrap_term(D_B, -0.3, K, W_d, W_b, big) / MR.lutjens_curvature_term(D_R, -0.3, K, W_d, big)
+        @test ratio ≈ 4 * 1.5835 * D_B / (6.35 * D_R) rtol = 1e-6
+        # Below both widths the term is linear in w: 2I₂D_B (1/W_d² + 1/(28W_b²)) w/K², referred by 1/K.
+        w = 1e-4 * W_b * K
+        @test MR.fitzpatrick_bootstrap_term(D_B, -0.25, K, W_d, W_b, w) ≈ 2 * 1.5835 * D_B * (1 / W_d^2 + 1 / (28 * W_b^2)) * w / K^2 rtol = 1e-6
+        @test MR.fitzpatrick_bootstrap_term(-D_B, -0.25, K, W_d, W_b, 0.01) < 0 < MR.fitzpatrick_bootstrap_term(D_B, -0.25, K, W_d, W_b, 0.01)
+    end
+
+    @testset "Fitzpatrick D_B: μ₀L_q j_bs/B_θ in a large-aspect-ratio cylinder, independent of the signs of q and I" begin
+        # Circular surface of radius r: dψ/dr = R₀B_θ, B_θ = rB₀/(R₀q), F = B₀R₀, ⟨j_bs·B⟩ = j_bs B₀.
+        R0, B0, r, q, dq_dr, j_bs, psio = 3.0, 5.0, 0.6, 2.0, 4.0, 2e5, 1.2
+        B_theta = r * B0 / (R0 * q)
+        dpsiN_dr = R0 * B_theta / psio
+        K, q1 = r * dpsiN_dr, dq_dr / dpsiN_dr
+        D_B = MR.fitzpatrick_bootstrap_coefficient(q, q1, K, R0, B0 * R0, j_bs * B0)
+        @test D_B ≈ GeneralizedPerturbedEquilibrium.Utilities.MU_0 * (q / dq_dr) * j_bs / B_theta rtol = 1e-12
+        @test MR.fitzpatrick_bootstrap_coefficient(q, q1, K, R0, -B0 * R0, -j_bs * B0) ≈ D_B rtol = 1e-14
+        @test MR.fitzpatrick_bootstrap_coefficient(-q, -q1, K, R0, B0 * R0, j_bs * B0) ≈ D_B rtol = 1e-14
+        @test MR.fitzpatrick_bootstrap_coefficient(q, -q1, K, R0, B0 * R0, j_bs * B0) ≈ -D_B rtol = 1e-14
+    end
+
     @testset "saturation term: Wesson cylinder of Fitzpatrick 2023 Fig. 9.2" begin
         # q0 = 0.8, q(a) = 4.4, r = √ψ (a = 1), J_z = (2/q0)(1 − r²)^ν, whose α_s and β_s have closed forms in r.
         q0, qa = 0.8, 4.4

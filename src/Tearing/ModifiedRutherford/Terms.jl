@@ -25,6 +25,25 @@ Bootstrap drive with the transport threshold, `k₁ D_nc w / (w² + (k₁/0.5) w
 bootstrap_term(D_nc::Real, w_d::Real, w::Real; k1::Real=1.7) = k1 * D_nc * w / (w^2 + (k1 / 0.5) * w_d^2)
 
 """
+    fitzpatrick_bootstrap_term(D_B, D_I, K, W_d, W_b, w; model=:mercier_power) -> Float64
+
+Bootstrap drive of Fitzpatrick (2023) Eq. 14.196, `r_s Δ_bs = 4I₂ D_B r_s/W` with `I₂ = 1.5835` and
+`D_B = q μ₀ R₀³ ⟨j_bs·B⟩/(s I²)` (Eq. 14.197, [`fitzpatrick_bootstrap_coefficient`](@ref)), cut off at small widths as in
+Urso et al. (2010) Eq. 1: `r_s Δ_bs = 2I₂ D_B [Ŵ/(Ŵ² + W_d²) + Ŵ/(Ŵ² + 28 W_b²)]`, with `Ŵ = W/r_s = w/K`, `W_d` the
+transport width and `W_b` the ion banana width, both in the `(r − r_s)/r_s` reference. `W_d` is the width of
+[`lutjens_curvature_term`](@ref), which shares Urso's form. Referred to ψ_N and carried through
+[`classical_term`](@ref) as the curvature term is. Tends to `4I₂ D_B/Ŵ` far above both widths; destabilizing for `D_B > 0`.
+"""
+function fitzpatrick_bootstrap_term(D_B::Real, D_I::Real, K::Real, W_d::Real, W_b::Real, w::Real; model::Symbol=:mercier_power)
+    x = w / K
+    rs_delta = 2 * FITZPATRICK_I2 * D_B * (x / (x^2 + W_d^2) + x / (x^2 + 28 * W_b^2))
+    return classical_term(K^(-2 * sqrt(-D_I)) * rs_delta, D_I, w; model)
+end
+
+# Fitzpatrick (2023) Eq. 14.196's I₂, the island-shape integral of the bootstrap and curvature terms.
+const FITZPATRICK_I2 = 1.5835
+
+"""
     curvature_term(D_R, H, D_I, w_d, w; k1=1.7) -> Float64
 
 Glasser-Greene-Johnson curvature term, `[k₁ D_R/(α₊ − H)] / [w + k₁ w_d/(0.3(1 + α₊))]` with

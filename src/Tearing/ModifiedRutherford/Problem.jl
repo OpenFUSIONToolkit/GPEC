@@ -49,16 +49,20 @@ units (Fortran GPEC 1.6.0's w_pol, Δ_RMP and Δ_c), so its roots are the full w
   - `delta_prime_source` - `:computed` (Δ′_mn of `ffs`) or `:cylindrical` (r_s Δ′_mn = −2m, a reference case).
   - `delta_prime_model` - `:mercier_power` (Benjamin Eq. 10), `:constant` (Δ′(w) = Δ′_mn), or `:callen` (constant,
     Callen's Δ_c = K^(2α) Δ′_mn/ρ, or −2m/ρ with `:cylindrical`, in ψ_N; K = ρ dψ_N/dρ on the toroidal-flux radius ρ).
-  - `delta_prime_factor`, `D_nc_factor`, `rho_theta_factor` - Multipliers on Δ′_mn, D_nc and the poloidal ion Larmor
-    radius ρ_θi (which also sets w_ib), for scans.
+  - `delta_prime_factor`, `D_nc_factor`, `D_B_factor`, `rho_theta_factor` - Multipliers on Δ′_mn, D_nc, D_B and the poloidal
+    ion Larmor radius ρ_θi (which also sets w_ib), for scans.
+  - `bootstrap_model` - `:fitzpatrick` (default; Fitzpatrick 2023 Eqs. 14.196-14.197 with the Urso et al. 2010 cut-offs,
+    [`fitzpatrick_bootstrap_term`](@ref)), whose ⟨j_bs·B⟩ is the Redl closure of `Utilities.BootstrapCurrent` at the
+    surface with its exact trapped fraction and whose transport width is the curvature term's `W_d_layer`; or `:hegna`
+    (Benjamin Eq. 11 with the Hegna 1999 D_nc, [`bootstrap_term`](@ref), for comparison with the tearing-physics suite).
   - `curvature_model` - `:lutjens` (default; Lütjens et al. 2001, [`lutjens_curvature_term`](@ref), whose small-w limit is
     the SLAYER toroidal critical offset D_c of the linear gate) or `:benjamin` (Benjamin Eq. 12, [`curvature_term`](@ref),
     for comparison with the tearing-physics suite). `:lutjens` takes W_d and D_c from SLAYER's toroidal layer parameters
     built on each surface with this problem's χ⊥. The source is a D_I = −¼ form; its extension to D_I ≠ −¼ is this
     code's convention, chosen to keep the gate. Its W_d (`W_d_layer`) comes from the layer's χ⊥ and is not the bootstrap
     w_d (`w_d`).
-  - `k1` - Bootstrap coefficient k₁, and curvature coefficient of `curvature_model = :benjamin`.
-  - `c_wd` - Prefactor of the transport threshold width w_d.
+  - `k1` - Bootstrap coefficient k₁ of `bootstrap_model = :hegna`, and curvature coefficient of `curvature_model = :benjamin`.
+  - `c_wd` - Prefactor of the transport threshold width w_d of the `:hegna` bootstrap and `:benjamin` curvature terms.
   - `chi_perp_factor` - Multiplier on χ⊥,e (the kinetic `chi_e` profile, else its `chi_e_default`).
   - `pol_model` - `:full` (Benjamin Eq. C.1), `:reduced` (−c_pol w_pol²/w³, w_pol = C_pol w_ib) or `:callen`
     (−c_pol w_pol²/w³ with Callen's w_pol, [`callen_polarization_width`](@ref)).
@@ -82,10 +86,12 @@ units (Fortran GPEC 1.6.0's w_pol, Δ_RMP and Δ_c), so its roots are the full w
     forcing::Bool = true
     saturation_window::Float64 = 0.02
     curvature_model::Symbol = :lutjens
+    bootstrap_model::Symbol = :fitzpatrick
     delta_prime_source::Symbol = :computed
     delta_prime_model::Symbol = :mercier_power
     delta_prime_factor::Float64 = 1.0
     D_nc_factor::Float64 = 1.0
+    D_B_factor::Float64 = 1.0
     rho_theta_factor::Float64 = 1.0
     k1::Float64 = 1.7
     c_wd::Float64 = 1.0
@@ -128,6 +134,8 @@ surface × width.
   - `delta_prime`, `delta_prime_imag`, `D_I`, `D_R`, `H` - Outer-region and layer indices (Δ′ after `delta_prime_factor`).
   - `D_nc`, `f_trap`, `mu_ratio`, `zeff` - Bootstrap coefficient, trapped fraction (exact, as for the resistivity), μ_e/(ν_e + μ_e), Z_eff.
   - `nu_star_e` - Electron collisionality ν*_e (Sauter et al. 1999 Eq. 18b); `D_nc` is its banana limit.
+  - `D_B`, `jdotB_bs` - Bootstrap coefficient of Fitzpatrick 2023 Eq. 14.197 (after `D_B_factor`) and the Redl ⟨j_bs·B⟩
+    [T A/m²] it is built from, computed whatever the `bootstrap_model`.
   - `Wc_prefac`, `chi_perp`, `v_te`, `R0` - Inputs of w_d.
   - `omega_star_i`, `omega_star_e`, `omega_hat`, `omega_hat_pi` - Ion and electron diamagnetic frequencies [rad/s] from
     the density gradients, ω/ω_*i and ω_*pi/ω_*i.
@@ -136,7 +144,7 @@ surface × width.
   - `gamma`, `delta_r` - Linear growth rate [1/s] and resistive layer width in ψ_N from `tearing` (`NaN` without it).
   - `w_lo` - Lower end of the root search.
   - `D_c`, `W_d_layer` - SLAYER toroidal critical offset (r_s reference) and the transport width it implies, in the
-    (r − r_s)/r_s reference, used by `curvature_model = :lutjens` (`NaN` for `:benjamin`).
+    (r − r_s)/r_s reference, used by `curvature_model = :lutjens` and `bootstrap_model = :fitzpatrick` (`NaN` when neither).
   - `alpha_s`, `beta_s`, `C_sat` - Current-gradient coefficients of the saturation term and its coefficient.
   - `w_m`, `w_sat` - Seed threshold and saturated full widths in ψ_N; `NaN` when absent or excluded, and `w_m` `NaN` when γ > 0.
   - `w_sat_all`, `w_seed_all` - Every saturated width per surface (surface × branch, increasing, `NaN`-padded) and the
@@ -181,6 +189,8 @@ surface × width.
     D_R::Vector{Float64}
     H::Vector{Float64}
     D_nc::Vector{Float64}
+    D_B::Vector{Float64}
+    jdotB_bs::Vector{Float64}
     f_trap::Vector{Float64}
     mu_ratio::Vector{Float64}
     zeff::Vector{Float64}
@@ -266,6 +276,7 @@ function validate(prob::ModifiedRutherfordProblem)
     ffs.equil.kinetic === nothing && throw(ArgumentError("ModifiedRutherfordProblem needs kinetic profiles; set kinetic_file in [Equilibrium]"))
     prob.delta_prime_model in (:mercier_power, :constant, :callen) || throw(ArgumentError("delta_prime_model must be :mercier_power, :constant or :callen"))
     prob.curvature_model in (:lutjens, :benjamin) || throw(ArgumentError("curvature_model must be :lutjens or :benjamin"))
+    prob.bootstrap_model in (:fitzpatrick, :hegna) || throw(ArgumentError("bootstrap_model must be :fitzpatrick or :hegna"))
     prob.pol_model in (:full, :reduced, :callen) || throw(ArgumentError("pol_model must be :full, :reduced or :callen"))
     pe = prob.pe
     if pe !== nothing
@@ -332,7 +343,7 @@ function vacuum_island_field(equil, psi::Real, n::Integer, q1::Real, w::Real)
 end
 
 # Per-surface scalars, flags and width rows of the result, in field order.
-const _MRE_SCALARS = (:rational_psi, :rational_q, :m, :n, :delta_prime, :delta_prime_imag, :D_I, :D_R, :H, :D_nc, :f_trap, :mu_ratio, :zeff,
+const _MRE_SCALARS = (:rational_psi, :rational_q, :m, :n, :delta_prime, :delta_prime_imag, :D_I, :D_R, :H, :D_nc, :D_B, :jdotB_bs, :f_trap, :mu_ratio, :zeff,
     :nu_star_e, :Wc_prefac, :chi_perp, :v_te, :R0, :omega_star_i, :omega_star_e, :omega_hat, :omega_hat_pi, :beta_p, :rho_theta, :w_ib, :eps, :gamma,
     :delta_r, :w_lo, :D_c, :W_d_layer, :alpha_s, :beta_s, :C_sat, :w_m, :w_sat, :w_seed_unsaturated, :n_sat, :b_m, :b_seed_unsaturated, :b_vac, :b_res, :delta_rmp, :w_v,
     :b_crit, :b_trigger, :w_crit)
@@ -417,7 +428,15 @@ function _surface_inputs(prob::ModifiedRutherfordProblem, ctx, k, s)
     sc = saturation_coefficient(ctx.J_z, r_at, x -> abs(dr_dpsi(x)), x -> Float64(equil.profiles.q_spline(x)),
         x -> Float64(equil.profiles.q_deriv(x)), psi; window=prob.saturation_window, ctx.psi_lim)
     # SLAYER's toroidal critical offset at this surface with this χ⊥, so the curvature term meets the gate at small w.
-    D_c, W_d_layer = prob.curvature_model === :lutjens ? _layer_critical_offset(equil, s, plasma, chi_perp) : (NaN, NaN)
+    needs_layer = prob.curvature_model === :lutjens || prob.bootstrap_model === :fitzpatrick
+    D_c, W_d_layer = needs_layer ? _layer_critical_offset(equil, s, plasma, chi_perp) : (NaN, NaN)
+    # Fitzpatrick's D_B from the shared Redl ⟨j_bs·B⟩ at this surface, with the surface's exact trapped fraction.
+    sm = surface_moments(equil, psi)
+    jdotB_bs =
+        jdotB_bootstrap(; T_e, T_i, n_e, n_i, Z_eff=zeff, f_t=rg.f_trap, nu_e_star=nu_star_e_floored(n_e, T_e, sm.R_geo, sm.eps, s.q, zeff),
+            nu_i_star=nu_star_i_koh(n_e, n_i, T_i, sm.R_geo, sm.eps, s.q, zeff; Z_dom=plasma.z_i), I_psi=sm.F, dT_e=dT_e / g.psio, dT_i=dT_i / g.psio,
+            dn_e=dn_e / g.psio, dn_i=dn_i / g.psio).jdotB
+    D_B = prob.D_B_factor * fitzpatrick_bootstrap_coefficient(s.q, s.q1, K, equil.ro, sm.F, jdotB_bs)
     # Callen's toroidal-flux radius (without the F/B₀R₀ factor of the layer label), his Δ_c and w_pol, in ψ_N.
     rho, drho = toroidal_flux_radius(equil, psi, s.q)
     delta_c = prob.delta_prime_source === :computed ? (rho / drho)^(2 * sqrt(max(-D_I, 0.0))) * real(dp_complex) / rho : -2 * m / rho
@@ -428,7 +447,8 @@ function _surface_inputs(prob::ModifiedRutherfordProblem, ctx, k, s)
     row = rf === nothing ? nothing : findfirst(p -> isapprox(p, psi; atol=1e-8), rf.rational_psi)
     b_vac, b_res, delta_rmp, w_v = row === nothing ? (NaN, NaN, NaN, NaN) : (rf.b_vac[row], rf.b_res[row], rf.delta_rmp[row], 2 * rf.hw_v[row])
     forcing_amp = row === nothing ? 0.0 : delta_rmp * drho * w_v^2
-    return (; rational_psi=psi, rational_q=s.q, m, n, g, b_per_w2=vacuum_island_field(equil, psi, n, s.q1, 1.0), D_I, D_R, H=rg.H, D_nc=prob.D_nc_factor * D_nc, mu_ratio, zeff,
+    return (; rational_psi=psi, rational_q=s.q, m, n, g, b_per_w2=vacuum_island_field(equil, psi, n, s.q1, 1.0), D_I, D_R, H=rg.H, D_nc=prob.D_nc_factor * D_nc, D_B, jdotB_bs,
+        mu_ratio, zeff,
         nu_star_e=nu_star_e(n_e, T_e, g.R_major, g.eps, s.q, zeff),
         chi_perp, v_te,
         omega_star_i, omega_star_e, omega_hat=something(prob.omega_ratio, prob.omega_factor * omega_model / omega_star_i),
@@ -444,7 +464,9 @@ function _mre_terms(prob::ModifiedRutherfordProblem, si, w)
     wd = transport_width(w; prob.c_wd, si.chi_perp, si.v_te, R0=g.R_major, g.q, g.q1, n, m, g.Wc_prefac)
     cl = D_I < 0 ? classical_term(si.delta_prime, D_I, w; model) : NaN
     st = D_I < 0 ? saturation_term(si.sc.C_sat, si.K, D_I, w; model) : NaN
-    bs = bootstrap_term(si.D_nc, wd, w; prob.k1)
+    bs =
+        prob.bootstrap_model === :fitzpatrick ? (D_I < 0 ? fitzpatrick_bootstrap_term(si.D_B, D_I, si.K, si.W_d_layer, si.w_ib / si.K, w; model) : NaN) :
+        bootstrap_term(si.D_nc, wd, w; prob.k1)
     cv =
         D_I >= 0 ? NaN :
         prob.curvature_model === :lutjens ? lutjens_curvature_term(D_R, D_I, si.K, si.W_d_layer, w; model) :
