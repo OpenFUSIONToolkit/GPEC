@@ -249,7 +249,7 @@ function orbit_surface_table(g::GuidingCenterField, geo::BounceGeometry, intr, p
                 all_w[il] += w
                 if c == 3
                     lost_w[il] += w
-                    rz === nothing || _exterior_split!(ext_w[il], strikes, ext_max, il, rz, g, psi, theta0, lam, sv, ua, ub, T_s, mass, chrg, fhat)
+                    rz === nothing || _exterior_split!(ext_w[il], strikes, ext_max, il, rz, g, psi, theta0, lam, sv, ua, ub, w, T_s, mass, chrg, fhat)
                 end
                 c in (1, 2) || continue
                 seg = _sample_segment(orbit, neighbour, measure, c == 2, ua, ub, lam, q, welec, potential, n, lmax, divxfac, g, intr, buf,
@@ -275,14 +275,18 @@ function orbit_surface_table(g::GuidingCenterField, geo::BounceGeometry, intr, p
         isempty(hits) ? zeros(0, 3) : [h[k] for h in hits, k in 1:3])
 end
 
-# Split the density weight of a lost segment [ua, ub] in √x by the outcome of its orbits followed in (R, Z) past the control
-# surface (4-point Gauss–Legendre in √x): returned to close, struck the wall (strike point kept), or left the ψ grid.
-function _exterior_split!(acc, strikes, ext_max, il, rz, g, psi, theta0, lam, sv, ua, ub, T_s, mass, chrg, fhat)
-    xs, ws = gauss(4)
+# Split the density weight `wseg` of a lost segment [ua, ub] in √x by the outcome of its orbits followed in (R, Z) past the
+# control surface, sampled at 8 Gauss–Legendre nodes in √x weighted by the density: returned to close, struck the wall (strike
+# point kept), or left the ψ grid. The node weights are normalized to `wseg`, so the shares never exceed the lost share.
+function _exterior_split!(acc, strikes, ext_max, il, rz, g, psi, theta0, lam, sv, ua, ub, wseg, T_s, mass, chrg, fhat)
+    xs, ws = gauss(8)
+    us = @. (ua + ub) / 2 + (ub - ua) / 2 * xs
+    wd = @. ws * us^2 * fhat(us^2)
+    tot = sum(wd)
+    tot > 0 || return nothing
     R0, Z0 = g.R((psi, theta0)), g.Z((psi, theta0))
-    for (x, wq) in zip(xs, ws)
-        u = (ua + ub) / 2 + (ub - ua) / 2 * x
-        w = (ub - ua) / 2 * wq * u^2 * fhat(u^2)
+    for (u, wk) in zip(us, wd)
+        w = wseg * wk / tot
         o = guiding_center_orbit_rz(rz, R0, Z0, lam, u^2 * T_s, sv; mass, chrg, rtol=ORBIT_RTOL)
         o === nothing && continue
         if o.status in (:trapped, :passing)
