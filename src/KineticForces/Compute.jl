@@ -122,6 +122,7 @@ function integrate_psi_quadgk(
     logged_dtdpsi_ell = Vector{Vector{ComplexF64}}()
     logged_elems = is_matrix_method ? Vector{Array{ComplexF64,3}}() : nothing
     logged_lost = Float64[]
+    logged_ext, logged_extmax, logged_strikes = NTuple{3,Float64}[], Float64[], Matrix{Float64}[]
     logged_core = Float64[]
 
     function psi_batch!(y::AbstractVector{ComplexF64}, x::AbstractVector)
@@ -171,6 +172,9 @@ function integrate_psi_quadgk(
                 orb = get(surfaces[j], :orbit, nothing)
                 push!(logged_lost, orb === nothing ? NaN : orb.lost_fraction)
                 push!(logged_core, orb === nothing ? NaN : orb.core_fraction)
+                push!(logged_ext, orb === nothing ? (NaN, NaN, NaN) : orb.exterior_fraction)
+                push!(logged_extmax, orb === nothing ? NaN : orb.exterior_psi_max)
+                orb === nothing || isempty(orb.wall_strikes) || push!(logged_strikes, hcat(fill(psi, size(orb.wall_strikes, 1)), orb.wall_strikes))
                 # Same envelope as `total` so Σ_ℓ still reproduces it.
                 push!(logged_dtdpsi_ell, harm_vals[:, j] .* envelope)
                 if is_matrix_method
@@ -219,7 +223,9 @@ function integrate_psi_quadgk(
     torque_profile =
         npts > 1 ?
         (psi=sorted_psi, dtdpsi=sorted_dtdpsi, t_cumulative=t_cumulative,
-            dtdpsi_ell=sorted_dtdpsi_ell, ell=collect(-nl:nl), lost_fraction=logged_lost[perm], core_fraction=logged_core[perm]) : nothing
+            dtdpsi_ell=sorted_dtdpsi_ell, ell=collect(-nl:nl), lost_fraction=logged_lost[perm], core_fraction=logged_core[perm],
+            exterior_fraction=[logged_ext[perm][i][k] for i in 1:npts, k in 1:3], exterior_psi_max=logged_extmax[perm],
+            wall_strikes=isempty(logged_strikes) ? zeros(0, 4) : reduce(vcat, logged_strikes)) : nothing
 
     # Trapezoidal integration of kinetic matrices over ψ (matrix methods only)
     matrix_integrated = nothing
@@ -363,6 +369,9 @@ function compute_torque_all_methods!(state::KineticForcesState, intr::KineticFor
         intr.orbit_field = guiding_center_field(equil; omegaE=ctrl.orbit_potential ? kinetic_profiles.omegaE_spline : nothing, psi_max=intr.psilim)
         intr.orbit_lmax, intr.orbit_nlambda, intr.orbit_nenergy = ctrl.bounce_harmonic_max, ctrl.orbit_nlambda, ctrl.orbit_nenergy
         intr.orbit_energy_tol, intr.orbit_umax = ctrl.orbit_energy_tol, ctrl.orbit_umax
+        wall = orbit_wall(equil)
+        wall === nothing && @warn "forb: no wall in the equilibrium (a g-file limiter enclosing the plasma); orbits reaching ψ_lim are lost there"
+        intr.orbit_field_rz = wall === nothing ? nothing : cylindrical_orbit_field(equil, intr.orbit_field; wall)
     end
 
     for entry in METHOD_REGISTRY
@@ -397,6 +406,7 @@ function compute_torque_all_methods!(state::KineticForcesState, intr::KineticFor
         panel_psis_out = Float64[]
         resonance_psis_out = Float64[]
         lost_out, core_out = Float64[], Float64[]
+        ext_out, extmax_out, strikes_out = zeros(0, 3), Float64[], zeros(0, 4)
 
         for n_idx in 1:npert
             n = intr.nlow + n_idx - 1
@@ -425,6 +435,10 @@ function compute_torque_all_methods!(state::KineticForcesState, intr::KineticFor
                     ell_out = result.torque_profile.ell
                     if method_kind(method) == :orbit
                         lost_out, core_out = result.torque_profile.lost_fraction, result.torque_profile.core_fraction
+                        if intr.orbit_field_rz !== nothing
+                            ext_out, extmax_out = result.torque_profile.exterior_fraction, result.torque_profile.exterior_psi_max
+                            strikes_out = result.torque_profile.wall_strikes
+                        end
                     end
                 end
             end
@@ -454,7 +468,10 @@ function compute_torque_all_methods!(state::KineticForcesState, intr::KineticFor
             panel_psis=panel_psis_out,
             resonance_psis=resonance_psis_out,
             lost_fraction=lost_out,
-            core_fraction=core_out
+            core_fraction=core_out,
+            exterior_fraction=ext_out,
+            exterior_psi_max=extmax_out,
+            wall_strikes=strikes_out
         )
         state.method_results[method] = result_entry
 

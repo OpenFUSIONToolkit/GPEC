@@ -1,5 +1,6 @@
 using TOML
 using Roots
+using FastInterpolations
 
 @testset "KineticForces guiding-center orbits in (R, Z)" begin
     GPEC = GeneralizedPerturbedEquilibrium
@@ -177,5 +178,27 @@ using Roots
             end
         end
         @test :wall in status && :trapped in status && :passing in status
+
+        # In a forb surface table the lost orbits are followed to the wall as a diagnostic: closed segments are unchanged.
+        prof = KF.ntv_profiles(KF.KineticForcesControl(), dequil)
+        intr = KF.KineticForcesInternal(dequil)
+        intr.mfac, intr.mpert = collect(1:4), 4
+        ψg = collect(range(0.0, 1.0, 65))
+        intr.dbob_m = cubic_interp(ψg, Series(ComplexF64[ψ * (1 - ψ) * (m == 2 ? 1e-3 : 2e-4) for ψ in ψg, m in 1:4]); extrap=ExtendExtrap())
+        intr.divx_m = cubic_interp(ψg, Series(ComplexF64[ψ * (1 - ψ) * 1e-4 for ψ in ψg, m in 1:4]); extrap=ExtendExtrap())
+        intr.orbit_field, intr.orbit_lmax, intr.orbit_nenergy, intr.orbit_nlambda = dg, 1, 6, 32
+        table() = KF._torque_surface(0.97, 1, 2, false, "forb", dequil, intr, prof; n=1).orbit
+        bare = table()
+        intr.orbit_field_rz = dc
+        walled = table()
+        same(a, b) = all(getfield(a, f) == getfield(b, f) for f in fieldnames(typeof(a)))
+        @test all(all(same.(a, b)) for (a, b) in zip(bare.segments, walled.segments))
+        @test walled.lost_fraction == bare.lost_fraction > 0
+        @test all(isnan, bare.exterior_fraction)
+        @test all(>=(0), walled.exterior_fraction)
+        @test sum(walled.exterior_fraction) <= walled.lost_fraction * (1 + 1e-12)
+        @test sum(walled.wall_strikes[:, 3]) ≈ walled.exterior_fraction[2] rtol = 1e-12
+        @test all(abs(wall(r[1:2])) < 1e-8 for r in eachrow(walled.wall_strikes))
+        @test isnan(walled.exterior_psi_max) || walled.exterior_psi_max > dg.psi_max
     end
 end
