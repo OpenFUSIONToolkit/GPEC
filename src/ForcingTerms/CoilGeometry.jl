@@ -819,15 +819,23 @@ end
 
 Apply per-conductor shifts and tilts to a coil set, returning a modified copy.
 
-Follows the Fortran `coil_read` shift/tilt logic (coil.F) except for the in-plane tilts at `n_tilt ≥ 2`:
+Follows the Fortran `coil_read` shift/tilt logic (coil.F) except for the in-plane tilts at `n_tilt ≥ 2` and the
+rotation centre of a multi-strand conductor (each strand's own centre here; the first strand's in coil.F):
 
   - Tilts are rotations around the arc-length-weighted center of mass (unless `rotation_center_x/_y/_z` specified)
-  - `n_tilt` controls the toroidal periodicity of tilt/shift modulation
+  - `n_tilt` controls the toroidal periodicity of tilt/shift modulation; φ is the angle about that centre
   - n_tilt = 0: rigid shift only (no tilts applied)
   - n_tilt ≥ 1: the shift is a radial displacement `δR = Δx cos nφ + Δy sin nφ` (at n = 1 the radial part of a
     rigid shift). The in-plane tilt vector `(θy, θx)` is rotated by `(n − 1)φ` along the conductor, so a planar
     coil of radius `R` rises by `δz = R (θy cos nφ + θx sin nφ)`: a pure harmonic n whose amplitude and peak are
     the rim displacement `Rθ`, with `tilty` and `tiltx` the two orthogonal phases. At n = 1 it is the rigid tilt.
+    In complex form `δR = Re[(Δx + iΔy) e^{−inφ}]` and `δz = R Im[(θx + iθy) e^{+inφ}]`.
+  - `shiftz` is not modulated, and `tiltz` (rotation about the vertical axis through the centre) is modulated by
+    `cos((n − 1)φ)`, one phase only.
+
+These shapes are harmonics of the machine toroidal angle only for a coil centred on the machine axis (a PF hoop);
+for an off-axis conductor (a window pane) φ is measured about the conductor's own centre unless
+`rotation_center_x/_y` are set to 0. A pivot out of the coil plane adds a radial displacement `−z_c θ`.
 """
 function apply_transforms(cs::CoilSet, cfg::CoilSetConfig; n_tilt::Int=1)
     ncoil = cs.ncoil
@@ -885,12 +893,13 @@ function apply_transforms(cs::CoilSet, cfg::CoilSetConfig; n_tilt::Int=1)
 
             # Convert tilt to radians
             dtor = π / 180.0
-            tiltx, tilty, tiltz = if cfg.tilt_in_meters
+            tiltx, tilty, tiltz = if !apply_tilt
+                0.0, 0.0, 0.0
+            elseif cfg.tilt_in_meters
                 asin(tx_deg / r_nom), asin(ty_deg / r_nom), asin(tz_deg / r_nom)
             else
                 tx_deg * dtor, ty_deg * dtor, tz_deg * dtor
             end
-            apply_tilt || (tiltx = tilty = tiltz = 0.0)
 
             for l in 1:nsec
                 # Work in center frame. Tilts are superposed as independent small-angle
@@ -905,7 +914,7 @@ function apply_transforms(cs::CoilSet, cfg::CoilSetConfig; n_tilt::Int=1)
                 dz = z0
                 phi = atan(yc, xc)
 
-                # Z-tilt: rotate in xy-plane (toroidal clocking)
+                # Z-tilt: rotate in xy-plane about the centre (toroidal clocking when the centre is on the axis)
                 if tiltz != 0
                     r = sqrt(xc^2 + yc^2)
                     ang = atan(yc, xc) + tiltz * cos((n_tilt - 1) * phi)

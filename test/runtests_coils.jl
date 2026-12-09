@@ -81,24 +81,41 @@ end
     @test all(cs_same.z .≈ cs.z)
 end
 
-@testset "CoilGeometry: apply_transforms — n-fold tilt is a pure harmonic n" begin
-    # A rim displacement A in metres raises a planar hoop by δz = A_y cos nφ + A_x sin nφ.
-    R, A = 2.0, 1e-3
-    hoop = ForcingTerms.make_pf_hoop(; radius=R, height=0.0, name="hoop")
-    open_loop = 1:(hoop.nsec-1)  # the last point closes the loop
-    phi = vec(atan.(hoop.y, hoop.x))[open_loop]
-    harmonic(dz, k) = 2 / length(phi) .* (sum(dz .* cos.(k .* phi)), sum(dz .* sin.(k .* phi)))
-    for n in 1:4, (ty, tx) in ((A, 0.0), (0.0, A))
-        moved = ForcingTerms.apply_transforms(hoop, ForcingTerms.CoilSetConfig(; tiltx=[tx], tilty=[ty], tilt_in_meters=true); n_tilt=n)
-        dz = vec(moved.z .- hoop.z)[open_loop]
-        a, b = harmonic(dz, n)
-        @test a ≈ ty atol = 1e-3 * A
-        @test b ≈ tx atol = 1e-3 * A
-        @test maximum(abs, dz) ≈ A rtol = 1e-3
-        @test all(k -> all(abs.(harmonic(dz, k)) .< 1e-3 * A), filter(!=(n), 0:6))
+@testset "CoilGeometry: apply_transforms — n-fold shift and tilt are pure harmonics n" begin
+    # On an axis-centred hoop the shift moves R by Δx cos nφ + Δy sin nφ and the tilt (rim displacement A in metres)
+    # moves z by A_y cos nφ + A_x sin nφ; every other harmonic, and the other components, are second order (A²/R).
+    R, A = 2.0, 2e-4
+    for z0 in (0.0, 0.7)
+        hoop = ForcingTerms.make_pf_hoop(; radius=R, height=z0, name="hoop")
+        open_loop = 1:(hoop.nsec-1)  # the last point closes the loop
+        phi = vec(atan.(hoop.y, hoop.x))[open_loop]
+        R0 = vec(hypot.(hoop.x, hoop.y))[open_loop]
+        harmonic(d, k) = 2 / length(phi) .* (sum(d .* cos.(k .* phi)), sum(d .* sin.(k .* phi)))
+        function components(moved)
+            x, y = vec(moved.x)[open_loop], vec(moved.y)[open_loop]
+            return (hypot.(x, y) .- R0, vec(moved.z .- hoop.z)[open_loop], R0 .* (atan.(y, x) .- phi))   # δR, δz, toroidal slide
+        end
+        for n in 1:6, (cx, cy) in ((1.0, 0.0), (0.0, 1.0), (0.6, -0.8))
+            tilted = ForcingTerms.apply_transforms(hoop, ForcingTerms.CoilSetConfig(; tiltx=[cx * A], tilty=[cy * A], tilt_in_meters=true); n_tilt=n)
+            dR, dz, ds = components(tilted)
+            a, b = harmonic(dz, n)
+            @test a ≈ cy * A rtol = 1e-3 atol = 1e-6 * A
+            @test b ≈ cx * A rtol = 1e-3 atol = 1e-6 * A
+            @test maximum(abs, dz) ≈ A rtol = 1e-3
+            @test all(k -> all(abs.(harmonic(dz, k)) .< 1e-6 * A), filter(!=(n), 0:(2n+2)))
+            @test maximum(abs, dR) < 1e-3 * A && maximum(abs, ds) < 1e-3 * A
+            shifted = ForcingTerms.apply_transforms(hoop, ForcingTerms.CoilSetConfig(; shiftx=[cx * A], shifty=[cy * A]); n_tilt=n)
+            dR, dz, ds = components(shifted)
+            a, b = harmonic(dR, n)
+            @test a ≈ cx * A rtol = 1e-6 atol = 1e-9 * A
+            @test b ≈ cy * A rtol = 1e-6 atol = 1e-9 * A
+            @test all(k -> all(abs.(harmonic(dR, k)) .< 1e-6 * A), filter(!=(n), 0:(2n+2)))
+            @test maximum(abs, dz) < 1e-9 * A
+        end
     end
-    # n_tilt = 0 applies the shift only, even when tilts are set.
-    shifted = ForcingTerms.apply_transforms(hoop, ForcingTerms.CoilSetConfig(; shiftx=[0.05], tiltx=[3.0]); n_tilt=0)
+    # n_tilt = 0 applies the shift only, even when tilts are set (and does not convert them).
+    hoop = ForcingTerms.make_pf_hoop(; radius=R, height=0.0, name="hoop")
+    shifted = ForcingTerms.apply_transforms(hoop, ForcingTerms.CoilSetConfig(; shiftx=[0.05], tilty=[5.0], tilt_in_meters=true); n_tilt=0)
     @test all(shifted.x .- hoop.x .≈ 0.05)
     @test all(shifted.z .≈ hoop.z)
 end
