@@ -4,7 +4,6 @@
 #   - eq 18b (nu*_e):         Sauter et al. 1999, Eq. (18b)
 #   - eq 13 (F_33 Sauter):    Sauter et al. 1999, Eqs. (13a)-(13b)
 #   - eq 17 (F_33 Redl):      Redl et al. 2021, Eqs. (17)-(18)
-#   - f_t (Lin-Liu & Miller): Phys. Plasmas 2, 1666 (1995), Eq. (4)
 #   - NRL Coulomb log:        NRL Plasma Formulary 2009
 
 """
@@ -16,21 +15,19 @@ physics when the same `NeoResistivityModel` is selected.
 
 # Exports
 
-| symbol                 | role                                                   |
-|:---------------------- |:------------------------------------------------------ |
-| `NeoResistivityModel`  | abstract tag                                           |
-| `SpitzerModel`         | plain Spitzer (no trapped-particle correction)         |
-| `SpitzerHarmModel`     | Fitzpatrick/TJ Spitzer-Härm σ_∥ (legacy SLAYER τ_R)    |
-| `SauterNeoModel`       | Sauter 1999 F_33 neoclassical correction               |
-| `RedlNeoModel`         | Redl 2021 F_33 neoclassical correction                 |
-| `coulomb_log_e`        | ln Λ_e (NRL or Sauter form)                            |
-| `eta_spitzer`          | Sauter 18a Spitzer resistivity [Ω·m]                   |
-| `tau_ee_spitzer_harm`  | electron-electron collision time τ_ee [s]              |
-| `eta_spitzer_harm`     | Fitzpatrick/TJ Spitzer-Härm resistivity 1/σ_∥ [Ω·m]    |
-| `trapped_fraction`     | Lin-Liu & Miller 1995 f_t from ⟨B⟩, ⟨B²⟩, B_min, B_max |
-| `trapped_fraction_eps` | simple ε-only f_t fallback                             |
-| `nu_star_e`            | Sauter 18b electron collisionality                     |
-| `eta_neoclassical`     | dispatched: Spitzer(-Härm) or F_33 · Spitzer           |
+| symbol                | role                                                |
+|:--------------------- |:--------------------------------------------------- |
+| `NeoResistivityModel` | abstract tag                                        |
+| `SpitzerModel`        | plain Spitzer (no trapped-particle correction)      |
+| `SpitzerHarmModel`    | Fitzpatrick/TJ Spitzer-Härm σ_∥ (legacy SLAYER τ_R) |
+| `SauterNeoModel`      | Sauter 1999 F_33 neoclassical correction            |
+| `RedlNeoModel`        | Redl 2021 F_33 neoclassical correction              |
+| `coulomb_log_e`       | ln Λ_e (NRL or Sauter form)                         |
+| `eta_spitzer`         | Sauter 18a Spitzer resistivity [Ω·m]                |
+| `tau_ee_spitzer_harm` | electron-electron collision time τ_ee [s]           |
+| `eta_spitzer_harm`    | Fitzpatrick/TJ Spitzer-Härm resistivity 1/σ_∥ [Ω·m] |
+| `nu_star_e`           | Sauter 18b electron collisionality                  |
+| `eta_neoclassical`    | dispatched: Spitzer(-Härm) or F_33 · Spitzer        |
 """
 module NeoclassicalResistivity
 
@@ -38,7 +35,6 @@ using ..PhysicalConstants: EPS_0, M_E, E_CHG
 
 export NeoResistivityModel, SpitzerModel, SpitzerHarmModel, SauterNeoModel, RedlNeoModel
 export coulomb_log_e, eta_spitzer, tau_ee_spitzer_harm, eta_spitzer_harm
-export trapped_fraction, trapped_fraction_eps
 export nu_star_e, eta_neoclassical
 
 """
@@ -171,49 +167,6 @@ function eta_spitzer_harm(n_e::Real, T_e::Real, Z_eff::Real;
                 (Z_eff * (sqrt(2.0) + Z_eff)) *
                 (n_e * E_CHG^2 * tau_ee) / M_E
     return 1.0 / sigma_par
-end
-
-# Trapped fraction
-
-"""
-    trapped_fraction(avg_B, avg_Bsq, B_min, B_max) -> Float64
-
-Lin-Liu & Miller 1995, Phys. Plasmas **2**, 1666, Eq. (4), upper bound on the effective trapped fraction
-(about 3 % above the exact value as ε → 0, closer at larger ε):
-
-```
-f_tu = 1 − ⟨B²⟩ / ⟨B⟩² · (1 − √(1 − h) · (1 + h/2)),   h = ⟨B⟩ / B_max
-```
-
-Arguments are flux-surface averages and the maximum of |B| on the surface.
-`B_min` is accepted for call-site compatibility and is unused.
-"""
-function trapped_fraction(avg_B::Real, avg_Bsq::Real,
-    B_min::Real, B_max::Real)
-    B_max > 0 || throw(ArgumentError("trapped_fraction: B_max must be > 0"))
-    avg_Bsq > 0 || throw(ArgumentError("trapped_fraction: avg_Bsq must be > 0"))
-    h = clamp(avg_B / B_max, 0.0, 1.0)
-    factor = 1.0 - sqrt(1.0 - h) * (1.0 + 0.5 * h)
-    ft = 1.0 - (avg_Bsq / avg_B^2) * factor
-    return clamp(ft, 0.0, 1.0)
-end
-
-"""
-    trapped_fraction_eps(eps) -> Float64
-
-Simple ε-only trapped-fraction approximation (OMFIT `f_t`):
-
-```
-f_c ≈ (1 − ε)² / (√(1 − ε²) · (1 + 1.46·√ε + 0.2·ε))
-f_t = 1 − f_c
-```
-
-Fallback for when the (⟨B⟩, ⟨B²⟩, B_min, B_max) moments of [`trapped_fraction`](@ref) are unavailable.
-"""
-function trapped_fraction_eps(eps::Real)
-    e = clamp(eps, 0.0, 1.0 - 1e-12)
-    fc = (1.0 - e)^2 / (sqrt(1.0 - e^2) * (1.0 + 1.46 * sqrt(e) + 0.2 * e))
-    return clamp(1.0 - fc, 0.0, 1.0)
 end
 
 # Electron collisionality (Sauter 1999 Eq. 18b)
