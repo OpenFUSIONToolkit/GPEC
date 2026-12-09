@@ -776,6 +776,12 @@ include("display_check.jl")
                 delete!(ntv_deck, "LocalStability")
                 delete!(ntv_deck, "Ballooning")
                 ntv_deck["Run"]["verbose"] = false
+                ntv_deck["KineticForces"]["orbit_diagnostic"] = true
+                # forb on a coarse orbit table over a narrow ψ window keeps the case fast.
+                merge!(
+                    ntv_deck["KineticForces"],
+                    Dict("forb_flag" => true, "orbit_nlambda" => 4, "orbit_nenergy" => 6, "orbit_energy_tol" => 5e-2, "orbit_umax" => 5.0, "psilims" => [0.49, 0.51])
+                )
                 open(io -> TOML.print(io, ntv_deck), joinpath(dir, "gpec.toml"), "w")
                 reference = GPEC.main([dir])
                 @test reference.kinetic isa KineticForcesResult && reference.kinetic.pe === reference.pe
@@ -803,6 +809,7 @@ include("display_check.jl")
                             @test read(api_h5["KineticForces/$method/total_torque"]) == read(deck_h5["KineticForces/$method/total_torque"])
                         end
                         @test read(api_h5["KineticForces/Validity/psi_c"]) == read(deck_h5["KineticForces/Validity/psi_c"])
+                        @test isequal(read(api_h5["KineticForces/Orbits/wb"]), read(deck_h5["KineticForces/Orbits/wb"]))
                     end
                 end
 
@@ -812,6 +819,31 @@ include("display_check.jl")
                 raised = GPEC.main([dir])
                 @test raised.pe.psi_grid[1] > ntv_deck["Equilibrium"]["psilow"]
                 @test minimum(raised.kinetic.total.method_results["fgar"].psi_grid) >= raised.pe.psi_grid[1]
+                @test all(f -> 0 <= f <= 1, raised.kinetic.total.method_results["forb"].core_fraction)
+            end
+        end
+
+        @testset "alpha torque" begin
+            # The alpha species of a D-T deck, on both torque paths; a low birth energy keeps the TJ orbits confined and the case fast.
+            mi_dir = joinpath(@__DIR__, "..", "examples", "TJ_kinetic_multiion_example")
+            mktempdir() do dir
+                for name in readdir(mi_dir)
+                    cp(joinpath(mi_dir, name), joinpath(dir, name))
+                end
+                deck = TOML.parsefile(joinpath(dir, "gpec.toml"))
+                foreach(k -> delete!(deck, k), ("LocalStability", "Ballooning"))
+                deck["Run"]["verbose"] = false
+                deck["KineticForces"] = Dict{String,Any}("alpha" => true, "alpha_birth_energy" => 1e5, "forb_flag" => true, "orbit_nlambda" => 4,
+                    "orbit_nenergy" => 6, "orbit_energy_tol" => 5e-2, "psilims" => [0.49, 0.51])
+                open(io -> TOML.print(io, deck), joinpath(dir, "gpec.toml"), "w")
+                reference = GPEC.main([dir])
+                kf = kinetic_torque(reference.pe, GPEC.kinetic_forces_control(deck))
+                ref_alpha = Dict(reference.kinetic.species)["alpha"].method_results
+                for (method, r) in Dict(kf.species)["alpha"].method_results
+                    @test r.total_torque == ref_alpha[method].total_torque
+                    @test isfinite(r.total_torque) && r.total_torque != 0
+                end
+                @test !isempty(ref_alpha["forb"].lost_fraction)
             end
         end
 
