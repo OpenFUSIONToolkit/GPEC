@@ -70,7 +70,7 @@ Shifts/tilts apply to every source (the analytic geometry is built first, then t
   - `shiftx`, `shifty`, `shiftz`: per-conductor translation [m] `[ncoil]`
   - `tiltx`, `tilty`, `tiltz`: per-conductor tilt in degrees (or meters if `tilt_in_meters`)
   - `rotation_center_x`, `rotation_center_y`, `rotation_center_z`: explicit rotation center [m]; defaults to arc-length-weighted center of mass
-  - `n_tilt`: toroidal mode number for tilt/shift modulation; -1 means inherit run's n
+  - `n_tilt`: toroidal mode number for tilt/shift modulation; -1 means inherit run's n (see `apply_transforms` for the n-fold shapes)
   - `tilt_in_meters`: interpret tilt as displacement [m] instead of angle [degrees]
 
 Analytic-source parameters (used only for the matching `source`):
@@ -819,12 +819,15 @@ end
 
 Apply per-conductor shifts and tilts to a coil set, returning a modified copy.
 
-Port of the Fortran `coil_read` shift/tilt logic (coil.F):
+Follows the Fortran `coil_read` shift/tilt logic (coil.F) except for the in-plane tilts at `n_tilt ≥ 2`:
 
   - Tilts are rotations around the arc-length-weighted center of mass (unless `rotation_center_x/_y/_z` specified)
   - `n_tilt` controls the toroidal periodicity of tilt/shift modulation
   - n_tilt = 0: rigid shift only (no tilts applied)
-  - n_tilt ≥ 1: n-fold modulated perturbations
+  - n_tilt ≥ 1: the shift is a radial displacement `δR = Δx cos nφ + Δy sin nφ` (at n = 1 the radial part of a
+    rigid shift). The in-plane tilt vector `(θy, θx)` is rotated by `(n − 1)φ` along the conductor, so a planar
+    coil of radius `R` rises by `δz = R (θy cos nφ + θx sin nφ)`: a pure harmonic n whose amplitude and peak are
+    the rim displacement `Rθ`, with `tilty` and `tiltx` the two orthogonal phases. At n = 1 it is the rigid tilt.
 """
 function apply_transforms(cs::CoilSet, cfg::CoilSetConfig; n_tilt::Int=1)
     ncoil = cs.ncoil
@@ -887,6 +890,7 @@ function apply_transforms(cs::CoilSet, cfg::CoilSetConfig; n_tilt::Int=1)
             else
                 tx_deg * dtor, ty_deg * dtor, tz_deg * dtor
             end
+            apply_tilt || (tiltx = tilty = tiltz = 0.0)
 
             for l in 1:nsec
                 # Work in center frame. Tilts are superposed as independent small-angle
@@ -909,22 +913,23 @@ function apply_transforms(cs::CoilSet, cfg::CoilSetConfig; n_tilt::Int=1)
                     dy += r * sin(ang) - yc
                 end
 
+                # In-plane tilt vector rotated by (n-1)φ, so δz = R(θy cos nφ + θx sin nφ) on a planar coil
+                c, s_ = cos((n_tilt - 1) * phi), sin((n_tilt - 1) * phi)
+                gy = tilty * c + tiltx * s_
+                gx = tiltx * c - tilty * s_
+
                 # Y-tilt: rotate in xz-plane
-                if tilty != 0
+                if gy != 0
                     r = sqrt(xc^2 + zc^2)
-                    ang = atan(zc, xc) + tilty * cos((n_tilt - 1) * phi)
+                    ang = atan(zc, xc) + gy
                     dx += r * cos(ang) - xc
                     dz += r * sin(ang) - zc
                 end
 
-                # X-tilt: rotate in yz-plane (n=1 is constant, n>1 is sin-modulated)
-                if tiltx != 0
+                # X-tilt: rotate in yz-plane
+                if gx != 0
                     r = sqrt(zc^2 + yc^2)
-                    ang = if n_tilt == 1
-                        atan(zc, yc) + tiltx
-                    else
-                        atan(zc, yc) + tiltx * sin((n_tilt - 1) * phi)
-                    end
+                    ang = atan(zc, yc) + gx
                     dy += r * cos(ang) - yc
                     dz += r * sin(ang) - zc
                 end

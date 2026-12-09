@@ -81,6 +81,28 @@ end
     @test all(cs_same.z .≈ cs.z)
 end
 
+@testset "CoilGeometry: apply_transforms — n-fold tilt is a pure harmonic n" begin
+    # A rim displacement A in metres raises a planar hoop by δz = A_y cos nφ + A_x sin nφ.
+    R, A = 2.0, 1e-3
+    hoop = ForcingTerms.make_pf_hoop(; radius=R, height=0.0, name="hoop")
+    open_loop = 1:(hoop.nsec-1)  # the last point closes the loop
+    phi = vec(atan.(hoop.y, hoop.x))[open_loop]
+    harmonic(dz, k) = 2 / length(phi) .* (sum(dz .* cos.(k .* phi)), sum(dz .* sin.(k .* phi)))
+    for n in 1:4, (ty, tx) in ((A, 0.0), (0.0, A))
+        moved = ForcingTerms.apply_transforms(hoop, ForcingTerms.CoilSetConfig(; tiltx=[tx], tilty=[ty], tilt_in_meters=true); n_tilt=n)
+        dz = vec(moved.z .- hoop.z)[open_loop]
+        a, b = harmonic(dz, n)
+        @test a ≈ ty atol = 1e-3 * A
+        @test b ≈ tx atol = 1e-3 * A
+        @test maximum(abs, dz) ≈ A rtol = 1e-3
+        @test all(k -> all(abs.(harmonic(dz, k)) .< 1e-3 * A), filter(!=(n), 0:6))
+    end
+    # n_tilt = 0 applies the shift only, even when tilts are set.
+    shifted = ForcingTerms.apply_transforms(hoop, ForcingTerms.CoilSetConfig(; shiftx=[0.05], tiltx=[3.0]); n_tilt=0)
+    @test all(shifted.x .- hoop.x .≈ 0.05)
+    @test all(shifted.z .≈ hoop.z)
+end
+
 # ---------------------------------------------------------------------------
 @testset "BiotSavart: circular loop analytic validation" begin
     # Circular loop of radius a in the xy-plane at z=0, current I in the +θ direction.
