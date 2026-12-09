@@ -20,7 +20,7 @@ Equilibrium field for guiding-center orbits in (R, Z), from ψ(R, Z) of a direct
   - `zlcfs`: Z extent of the last closed flux surface; a point is inside it when ψ_N ≤ 1 within this extent, which
     excludes the private-flux region beyond an X-point
   - `phi`: electrostatic potential Φ(ψ_N) in V, continued linearly past its last knot `psi_phi`, or `nothing`
-  - `wall`: signed distance to the wall in m (positive inside), or `nothing` for no wall
+  - `wall`: the wall as a [`WallPolygon`](@ref), or `nothing` for no wall
   - `box`: (R_min, R_max, Z_min, Z_max) of the ψ grid, outside which ψ is extrapolated
   - `s`, `psio`, `bo`, `ro`, `zo`: sign in B^θ = s psio/𝒥, flux per radian, axis field, magnetic axis
   - `q`: safety factor q(ψ_N), for the field-line advance of a passing orbit
@@ -55,29 +55,38 @@ function cylindrical_orbit_field(equil, g::GuidingCenterField; wall=nothing)
     ing = equil.ingest
     zlcfs = ing isa Equilibrium.DirectIngest && size(ing.boundary_rz, 1) > 2 ? extrema(ing.boundary_rz[:, 2]) : (-Inf, Inf)
     psi_phi = Float64(last(equil.rzphi_xs))
-    wall_sd = wall === nothing ? nothing : _wall_distance(wall, xs, ys)
     q = equil.profiles.q_spline
-    return CylindricalOrbitField(psi, g.F, g.dFdpsi, g.F(1.0), zlcfs, g.phi, psi_phi, wall_sd,
+    return CylindricalOrbitField(psi, g.F, g.dFdpsi, g.F(1.0), zlcfs, g.phi, psi_phi, wall === nothing ? nothing : WallPolygon(wall),
         (first(xs), last(xs), first(ys), last(ys)), g.s, g.psio, g.bo, g.ro, equil.zo, q)
 end
 
-# Signed distance to the closed polygon `wall` (positive inside), tabulated on the ψ grid and splined, so the wall is a
-# smooth event function.
-function _wall_distance(wall::AbstractMatrix, xs, ys)
-    P = wall[1, :] == wall[end, :] ? wall[1:(end-1), :] : wall
-    n = size(P, 1)
-    function sd(r, z)
-        d2, inside = Inf, false
-        for i in 1:n
-            (r1, z1), (r2, z2) = P[i, :], P[mod1(i + 1, n), :]
-            dr, dz = r2 - r1, z2 - z1
-            t = clamp(((r - r1) * dr + (z - z1) * dz) / (dr^2 + dz^2), 0, 1)
-            d2 = min(d2, (r - r1 - t * dr)^2 + (z - z1 - t * dz)^2)
-            ((z1 > z) != (z2 > z)) && r < r1 + (z - z1) * dr / dz && (inside = !inside)
-        end
-        return inside ? sqrt(d2) : -sqrt(d2)
+"""
+    WallPolygon(rz)
+
+A closed wall contour, one (R, Z) point per row in m. Called at a point `(R, Z)`, it returns the exact signed distance
+to the polygon in m, positive inside, so a wall strike is the zero of a continuous function on the polygon itself.
+"""
+struct WallPolygon
+    r::Vector{Float64}
+    z::Vector{Float64}
+end
+function WallPolygon(rz::AbstractMatrix)
+    closed = size(rz, 1) > 1 && rz[1, :] == rz[end, :]
+    n = size(rz, 1) - closed
+    return WallPolygon(Float64.(rz[1:n, 1]), Float64.(rz[1:n, 2]))
+end
+function (w::WallPolygon)(pt)
+    r, z = pt
+    n, d2, inside = length(w.r), Inf, false
+    for i in 1:n
+        k = i == n ? 1 : i + 1
+        r1, z1, r2, z2 = w.r[i], w.z[i], w.r[k], w.z[k]
+        dr, dz = r2 - r1, z2 - z1
+        t = clamp(((r - r1) * dr + (z - z1) * dz) / (dr^2 + dz^2), 0.0, 1.0)
+        d2 = min(d2, (r - r1 - t * dr)^2 + (z - z1 - t * dz)^2)
+        ((z1 > z) != (z2 > z)) && r < r1 + (z - z1) * dr / dz && (inside = !inside)
     end
-    return cubic_interp((collect(xs), collect(ys)), [sd(r, z) for r in xs, z in ys]; extrap=ExtendExtrap())
+    return inside ? sqrt(d2) : -sqrt(d2)
 end
 
 _inside_lcfs(c::CylindricalOrbitField, ψN, Z) = ψN <= 1 && c.zlcfs[1] <= Z <= c.zlcfs[2]
