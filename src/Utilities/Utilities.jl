@@ -66,6 +66,6 @@ export trapped_fraction, trapped_fraction_nodes, trapped_fraction_eps
 
 using .BootstrapCurrent
 export BootstrapCurrent
-export redl_coefficients, circulating_fraction, jdotB_bootstrap, bootstrap_current
+export redl_coefficients, jdotB_bootstrap, bootstrap_current, bootstrap_current_surface
 
 end # module Utilities
