@@ -35,6 +35,7 @@ include("Torque.jl")
 include("EnergyIntegration.jl")
 include("PitchIntegration.jl")
 include("Orbits.jl")
+include("OrbitsRZ.jl")
 include("OrbitTorque.jl")
 include("SlowingDown.jl")
 
