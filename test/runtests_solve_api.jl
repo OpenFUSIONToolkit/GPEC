@@ -487,7 +487,7 @@ include("display_check.jl")
         sing = ric.surfaces[1]
         nn = only(sing.n)
         slayer_model = SLAYERModel(; P_perp_model=:chi_perp_e)
-        sp = only(TR._tearing_params(slayer_model, keq, [sing], TR._slayer_profiles(keq.kinetic, slayer_model)))
+        sp = only(TR._tearing_params(slayer_model, keq, [sing], IL.layer_plasma(keq; control=slayer_model)))
         cp = IL.layer_parameters(CCCModel(), sing, keq; eta=1e-7, rho=1e-7, ising=1)
         ω_star_e = -sp.Q_e / sp.tauk                       # SLAYER's ω*ₑ (Q_e = −τ_k·ω*ₑ), the full mode's
         @test ω_star_e ≈ nn * IL.layer_omega_star_e(keq, [sing])[1] rtol = 1e-10
