@@ -55,8 +55,8 @@ using GeneralizedPerturbedEquilibrium
         @test BC.nu_star_e_floored(ne, Te, R, eps, q, Z) ≈ 6.921e-18 * q * R * ne * Z * lne / (Te^2 * eps^1.5) rtol = 1e-12
     end
 
-    @testset "Circulating fraction" begin
-        # Model surface B = B0/(1 + ε cos θ) with uniform weights; the reference evaluates the definition term by term with plain loops
+    @testset "Trapped fraction: TokaMaker's moment form through the shared module" begin
+        # TokaMaker's Sauter-form bound, written out independently; LinLiuMiller() of Utilities.TrappedFraction must reproduce it.
         function reference_fc(eps, N)
             thetas = [2π * (k - 1) / N for k in 1:N]
             Bs = [1 / (1 + eps * cos(t)) for t in thetas]
@@ -67,25 +67,12 @@ using GeneralizedPerturbedEquilibrium
             hf = sum((1 - sqrt(1 - Bi / Bmax) * (1 + Bi / Bmax / 2)) / (Bi / Bmax)^2 for Bi in Bs) / N
             return 1 - (0.75ftu + 0.25 * (1 - h2 * hf))
         end
+        tf = GPEC.Utilities.TrappedFraction
         n = 512
         th = range(0, 2π; length=n + 1)[1:n]
         for eps in (0.05, 0.2, 0.5)
             B = 1 ./ (1 .+ eps .* cos.(th))
-            @test BC.circulating_fraction(B, ones(n)) ≈ reference_fc(eps, n) rtol = 1e-12
-            # Grid convergence against a 100x finer grid; the √(1−b) cusp at B_max limits the periodic trapezoid to O(h²)
-            @test BC.circulating_fraction(B, ones(n)) ≈ reference_fc(eps, 100n) rtol = 1e-5
-        end
-        # Small-ε limit f_t → 1.46 √ε
-        eps = 1e-4
-        B = 1 ./ (1 .+ eps .* cos.(th))
-        @test 1 - BC.circulating_fraction(B, ones(n)) ≈ 1.46 * sqrt(eps) rtol = 0.1
-        # The 3/4-1/4 Sauter form approximates the exact f_c = 3/4 ⟨B²⟩ ∫_0^{1/Bmax} λ dλ / ⟨√(1 − λB)⟩ to about a percent
-        for eps in (0.1, 0.3)
-            B = 1 ./ (1 .+ eps .* cos.(th))
-            lam = ((1:20000) .- 0.5) ./ 20000 ./ maximum(B)
-            integral = sum(l / (sum(sqrt.(1 .- l .* B)) / n) for l in lam) * step(lam)
-            fc_exact = 0.75 * sum(B .^ 2) / n * integral
-            @test BC.circulating_fraction(B, ones(n)) ≈ fc_exact rtol = 0.02
+            @test 1 - tf.trapped_fraction(B, ones(n), tf.LinLiuMiller()) ≈ reference_fc(eps, n) rtol = 1e-12
         end
     end
 
@@ -114,6 +101,23 @@ using GeneralizedPerturbedEquilibrium
         trapz(f) = sum((f[1:(end-1)] .+ f[2:end]) ./ 2 .* diff(x))
         frac = trapz(jphiR_bs .* vp) / trapz(jphiR_tot .* vp)
         @test 0.02 < frac < 0.8
+        # The trapped fraction is the shared exact one by default; TokaMaker's form is an option and differs by about a percent of f_t
+        tf = GPEC.Utilities.TrappedFraction
+        g = BC.surface_moments(equil, x[46])
+        @test r.f_t[46] == tf.trapped_fraction(g.B, g.weights)
+        rl = BC.bootstrap_current(equil; psi_N=x, trapped_fraction_method=tf.LinLiuMiller())
+        @test rl.f_t[46] == tf.trapped_fraction(g.B, g.weights, tf.LinLiuMiller())
+        @test all(abs.(rl.f_t .- r.f_t) .< 0.03 .* r.f_t)
+        # One surface with spline gradients agrees with the profile's finite differences on a fine grid
+        xf = collect(range(0.05, 0.95; length=361))
+        rf = BC.bootstrap_current(equil; psi_N=xf)
+        for k in (61, 181, 301)
+            s1 = BC.bootstrap_current_surface(equil, xf[k])
+            @test s1.f_t == rf.f_t[k]
+            @test s1.jdotB ≈ rf.jdotB[k] rtol = 1e-2
+            @test s1.geometry.F == rf.F[k]
+        end
+        @test_throws ArgumentError BC.bootstrap_current_surface(equil, 1.0)
         @test_throws ArgumentError BC.bootstrap_current(equil; psi_N=[0.2, 0.5])
         @test_throws ArgumentError BC.bootstrap_current(equil; psi_N=[0.5, 0.3, 0.7])
         @test_throws ArgumentError BC.bootstrap_current(equil; psi_N=[0.0, 0.5, 0.9])

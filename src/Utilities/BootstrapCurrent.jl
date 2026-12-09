@@ -3,21 +3,23 @@
 
 Flux-surface-averaged bootstrap current ⟨j_bs·B⟩ from the Redl et al. 2021 closure, assembled the way
 OpenFUSIONToolkit TokaMaker assembles it: exact Redl coefficients with L34 = L31, Koh ion collisionality,
-NRL electron and ion Coulomb logarithms floored at 10, and the Sauter circulating fraction from surface moments of |B|.
+NRL electron and ion Coulomb logarithms floored at 10. The trapped fraction is the shared one of `Utilities.TrappedFraction`:
+the exact pitch-angle integral by default, or `LinLiuMiller()` for the Sauter-form bound TokaMaker evaluates.
 
 Conventions: ψ is the poloidal flux per radian [Wb/rad] increasing from the axis to the edge, so ψ = psio ψ_N and the
 gradients passed to [`jdotB_bootstrap`](@ref) are d/dψ of profiles that fall outward. I(ψ) = R B_φ is signed and
 ⟨j_bs·B⟩ = −I p_e [L31 p′/p_e + L32 T_e′/T_e + L34 α (1 − R_pe)/R_pe T_i′/T_i] is co-directed with the equilibrium
 ⟨j·B⟩ = −(F p′ + F′⟨B²⟩/μ₀) of the same convention. Temperatures are in eV, densities in m⁻³, lengths in m.
 
-References: Redl et al., Phys. Plasmas 28, 022502 (2021); Sauter et al., Phys. Plasmas 6, 2834 (1999).
+References: Redl et al., Phys. Plasmas 28, 022502 (2021).
 """
 module BootstrapCurrent
 
 using FastInterpolations
 using ..NeoclassicalResistivity: coulomb_log_e
+using ..TrappedFraction: TrappedFractionMethod, HirshmanSigmar, trapped_fraction
 
-export redl_coefficients, coulomb_log_i, nu_star_i_koh, nu_star_e_floored, circulating_fraction, jdotB_bootstrap, surface_moments, bootstrap_current
+export redl_coefficients, coulomb_log_i, nu_star_i_koh, nu_star_e_floored, jdotB_bootstrap, surface_moments, bootstrap_current, bootstrap_current_surface
 
 # Elementary charge as used by TokaMaker (CODATA 2018)
 const E_CHARGE = 1.602176634e-19
@@ -83,27 +85,6 @@ Ion collisionality, Koh form: `4.90e-18 |q| R n_i Z_ion⁴ lnΛ_ii / (T_i² ε^1
 function nu_star_i_koh(n_e::Real, n_i::Real, T_i::Real, R_geo::Real, eps::Real, q::Real, Z_eff::Real; Z_dom::Real=1)
     Z_ion4 = Z_dom^2 * (n_e / n_i) * Z_eff
     return 4.90e-18 * abs(q) * R_geo * n_i * Z_ion4 * coulomb_log_i(n_e, n_i, T_i) / (T_i^2 * eps^1.5)
-end
-
-"""
-    circulating_fraction(B, weights) -> Float64
-
-Circulating fraction `f_c = 1 − (3/4 f_tu + 1/4 f_tl)` of Sauter 1999 as TokaMaker evaluates it from moments of |B| on a surface,
-with `f_tu = 1 − ⟨B²⟩/⟨B⟩² (1 − √(1−h)(1+h/2))`, `f_tl = 1 − ⟨B²⟩/B_max² ⟨(1 − √(1−b)(1+b/2))/b²⟩`, `h = ⟨B⟩/B_max`, `b = B/B_max`.
-`B` samples |B| on a periodic uniform θ grid (no repeated endpoint) and `weights` are the flux-surface-average weights (the Jacobian).
-"""
-function circulating_fraction(B::AbstractVector{<:Real}, weights::AbstractVector{<:Real})
-    wsum = sum(weights)
-    Bmax = maximum(B)
-    avgB = sum(weights .* B) / wsum
-    avgB2 = sum(weights .* B .^ 2) / wsum
-    h = avgB / Bmax
-    h2 = avgB2 / Bmax^2
-    ftu = 1 - h2 / h^2 * (1 - sqrt(1 - h) * (1 + h / 2))
-    g(b) = (1 - sqrt(1 - b) * (1 + b / 2)) / b^2
-    hf = sum(weights .* g.(min.(B ./ Bmax, 1.0))) / wsum
-    ftl = 1 - h2 * hf
-    return 1 - (0.75ftu + 0.25ftl)
 end
 
 """
@@ -178,38 +159,56 @@ function _gradient(x::AbstractVector, y::AbstractVector)
     return d
 end
 
-"""
-    bootstrap_current(equil, kinetic=equil.kinetic; psi_N=range(0.05, 0.95; length=91), Z_dom=1) -> NamedTuple
+# Z_eff as the inner layers take it: the file's profile, else quasi-neutrality with one impurity and a charge-1 main ion;
+# the floor at 1 hides an n_i > n_e inconsistency in the file. An all-zero `zeff` column counts as absent.
+function _zeff_closure(kinetic)
+    if kinetic.zeff !== nothing && !all(iszero, kinetic.zeff)
+        minimum(kinetic.zeff) >= 1 - 1e-8 || throw(ArgumentError("bootstrap_current: zeff = $(minimum(kinetic.zeff)) < 1 is unphysical"))
+        itp = cubic_interp(kinetic.psi, kinetic.zeff)
+        return (ni, ne, x) -> itp(x)
+    end
+    zimp = Float64(kinetic.impurity_charge)
+    zimp >= 1 || throw(ArgumentError("bootstrap_current: impurity_charge = $zimp < 1 is unphysical"))
+    return (ni, ne, x) -> max(zimp - (ni / ne) * (zimp - 1), 1.0)
+end
 
-Bootstrap current profiles on `psi_N` for a `PlasmaEquilibrium` and its `KineticProfileData` (needs `n_e`, `n_i`, `T_e`, `T_i`; `Z_eff` is the
-`zeff` profile, else quasi-neutrality with one impurity of `impurity_charge` and a charge-1 main ion). The kinetic columns are cubic-spline interpolated onto `psi_N` and differentiated by
-second-order finite differences in ψ = psio ψ_N, as TokaMaker does, so a fine `psi_N` grid is needed for smooth gradients.
-`psi_N` must hold at least three strictly increasing points inside (0, 1).
-Returns `psi_N`, `jdotB` (⟨j_bs·B⟩ [T A/m²]), `jphi_bs = ⟨j_bs·B⟩ F⟨1/R⟩/⟨B²⟩` [A/m²], `f_t`, `nu_e_star`, `nu_i_star`, `eps`, `R_geo`, `q`, `F`,
-`avg_B2`, `avg_invR`, `avg_invR2`, `L31`, `L32`, `L34`, `alpha`. `jphi_bs` is the field-aligned part only; TokaMaker's `jphi_bs`
-also adds the pressure-driven term P′(⟨R⟩ − F²⟨1/R⟩/⟨B²⟩).
-"""
-function bootstrap_current(equil, kinetic=equil.kinetic; psi_N=range(0.05, 0.95; length=91), Z_dom::Real=1)
+function _check_kinetic(kinetic)
     kinetic === nothing && throw(ArgumentError("bootstrap_current: no kinetic profiles attached"))
     for name in (:n_e, :n_i, :T_e, :T_i)
         getfield(kinetic, name) === nothing && throw(ArgumentError("bootstrap_current: kinetic profile $name is missing"))
     end
+end
+
+# Redl ⟨j_bs·B⟩ on one surface from its geometry `g` (surface_moments), local profiles and their d/dψ.
+function _bootstrap_point(g, ne, ni, Te, Ti, Zeff, dne, dni, dTe, dTi, method, Z_dom)
+    f_t = trapped_fraction(g.B, g.weights, method)
+    nue = nu_star_e_floored(ne, Te, g.R_geo, g.eps, g.q, Zeff)
+    nui = nu_star_i_koh(ne, ni, Ti, g.R_geo, g.eps, g.q, Zeff; Z_dom)
+    r = jdotB_bootstrap(; T_e=Te, T_i=Ti, n_e=ne, n_i=ni, Z_eff=Zeff, f_t, nu_e_star=nue, nu_i_star=nui, I_psi=g.F, dT_e=dTe, dT_i=dTi, dn_e=dne, dn_i=dni)
+    return (; r.jdotB, jphi_bs=r.jdotB * g.F * g.avg_invR / g.avg_B2, f_t, nu_e_star=nue, nu_i_star=nui, Z_eff=Zeff, r.L31, r.L32, r.L34, r.alpha)
+end
+
+"""
+    bootstrap_current(equil, kinetic=equil.kinetic; psi_N=range(0.05, 0.95; length=91), trapped_fraction_method=HirshmanSigmar(), Z_dom=1) -> NamedTuple
+
+Bootstrap current profiles on `psi_N` for a `PlasmaEquilibrium` and its `KineticProfileData` (needs `n_e`, `n_i`, `T_e`, `T_i`; `Z_eff` is the
+`zeff` profile, else quasi-neutrality with one impurity of `impurity_charge` and a charge-1 main ion). The kinetic columns are cubic-spline interpolated onto `psi_N` and differentiated by
+second-order finite differences in ψ = psio ψ_N, as TokaMaker does, so a fine `psi_N` grid is needed for smooth gradients.
+`psi_N` must hold at least three strictly increasing points inside (0, 1). `trapped_fraction_method` is a `TrappedFractionMethod`;
+`LinLiuMiller()` reproduces TokaMaker. For one surface with spline derivatives use [`bootstrap_current_surface`](@ref).
+Returns `psi_N`, `jdotB` (⟨j_bs·B⟩ [T A/m²]), `jphi_bs = ⟨j_bs·B⟩ F⟨1/R⟩/⟨B²⟩` [A/m²], `f_t`, `nu_e_star`, `nu_i_star`, `eps`, `R_geo`, `q`, `F`,
+`avg_B2`, `avg_invR`, `avg_invR2`, `L31`, `L32`, `L34`, `alpha`. `jphi_bs` is the field-aligned part only; TokaMaker's `jphi_bs`
+also adds the pressure-driven term P′(⟨R⟩ − F²⟨1/R⟩/⟨B²⟩).
+"""
+function bootstrap_current(equil, kinetic=equil.kinetic; psi_N=range(0.05, 0.95; length=91), trapped_fraction_method::TrappedFractionMethod=HirshmanSigmar(),
+    Z_dom::Real=1)
+    _check_kinetic(kinetic)
     x = collect(Float64, psi_N)
     (length(x) >= 3 && all(>(0), diff(x)) && 0 < x[1] && x[end] < 1) ||
         throw(ArgumentError("bootstrap_current: psi_N needs at least three strictly increasing points inside (0, 1)"))
     interp(y) = (itp = cubic_interp(kinetic.psi, y); [itp(xi) for xi in x])
     ne, ni, Te, Ti = interp(kinetic.n_e), interp(kinetic.n_i), interp(kinetic.T_e), interp(kinetic.T_i)
-    # Z_eff as the inner layers take it: the file's profile, else quasi-neutrality with one impurity and a charge-1 main ion;
-    # the floor at 1 hides an n_i > n_e inconsistency in the file.
-    # An all-zero `zeff` column counts as absent.
-    Zeff = if kinetic.zeff !== nothing && !all(iszero, kinetic.zeff)
-        minimum(kinetic.zeff) >= 1 - 1e-8 || throw(ArgumentError("bootstrap_current: zeff = $(minimum(kinetic.zeff)) < 1 is unphysical"))
-        interp(kinetic.zeff)
-    else
-        zimp = Float64(kinetic.impurity_charge)
-        zimp >= 1 || throw(ArgumentError("bootstrap_current: impurity_charge = $zimp < 1 is unphysical"))
-        [max(zimp - (nii / nee) * (zimp - 1), 1.0) for (nii, nee) in zip(ni, ne)]
-    end
+    zeff = _zeff_closure(kinetic)
     psi = equil.psio .* x
     dne, dni, dTe, dTi = _gradient(psi, ne), _gradient(psi, ni), _gradient(psi, Te), _gradient(psi, Ti)
     geo = [surface_moments(equil, xi) for xi in x]
@@ -218,18 +217,30 @@ function bootstrap_current(equil, kinetic=equil.kinetic; psi_N=range(0.05, 0.95;
         q=[g.q for g in geo], F=[g.F for g in geo], avg_B2=[g.avg_B2 for g in geo], avg_invR=[g.avg_invR for g in geo], avg_invR2=[g.avg_invR2 for g in geo],
         L31=zeros(n), L32=zeros(n), L34=zeros(n), alpha=zeros(n))
     for i in 1:n
-        g = geo[i]
-        f_t = 1 - circulating_fraction(g.B, g.weights)
-        nue = nu_star_e_floored(ne[i], Te[i], g.R_geo, g.eps, g.q, Zeff[i])
-        nui = nu_star_i_koh(ne[i], ni[i], Ti[i], g.R_geo, g.eps, g.q, Zeff[i]; Z_dom)
-        r = jdotB_bootstrap(; T_e=Te[i], T_i=Ti[i], n_e=ne[i], n_i=ni[i], Z_eff=Zeff[i], f_t, nu_e_star=nue, nu_i_star=nui, I_psi=g.F,
-            dT_e=dTe[i], dT_i=dTi[i], dn_e=dne[i], dn_i=dni[i])
-        out.jdotB[i] = r.jdotB
-        out.jphi_bs[i] = r.jdotB * g.F * g.avg_invR / g.avg_B2
-        out.f_t[i], out.nu_e_star[i], out.nu_i_star[i] = f_t, nue, nui
+        r = _bootstrap_point(geo[i], ne[i], ni[i], Te[i], Ti[i], zeff(ni[i], ne[i], x[i]), dne[i], dni[i], dTe[i], dTi[i], trapped_fraction_method, Z_dom)
+        out.jdotB[i], out.jphi_bs[i] = r.jdotB, r.jphi_bs
+        out.f_t[i], out.nu_e_star[i], out.nu_i_star[i] = r.f_t, r.nu_e_star, r.nu_i_star
         out.L31[i], out.L32[i], out.L34[i], out.alpha[i] = r.L31, r.L32, r.L34, r.alpha
     end
     return out
+end
+
+"""
+    bootstrap_current_surface(equil, psi_N, kinetic=equil.kinetic; trapped_fraction_method=HirshmanSigmar(), Z_dom=1) -> NamedTuple
+
+Redl ⟨j_bs·B⟩ on the single surface `psi_N` ∈ (0, 1), as [`bootstrap_current`](@ref) assembles it but with the profile gradients taken
+from the cubic splines of the kinetic columns, so no grid of neighbouring surfaces is needed. Returns `jdotB` [T A/m²], `jphi_bs` [A/m²],
+`f_t`, `nu_e_star`, `nu_i_star`, `Z_eff`, `L31`, `L32`, `L34`, `alpha` and the surface geometry `geometry` of [`surface_moments`](@ref).
+"""
+function bootstrap_current_surface(equil, psi_N::Real, kinetic=equil.kinetic; trapped_fraction_method::TrappedFractionMethod=HirshmanSigmar(), Z_dom::Real=1)
+    _check_kinetic(kinetic)
+    0 < psi_N < 1 || throw(ArgumentError("bootstrap_current_surface: psi_N = $psi_N must lie inside (0, 1)"))
+    x = Float64(psi_N)
+    val_deriv(y) = (itp = cubic_interp(kinetic.psi, y); (itp(x), itp(x; deriv=DerivOp(1)) / equil.psio))
+    (ne, dne), (ni, dni), (Te, dTe), (Ti, dTi) = val_deriv(kinetic.n_e), val_deriv(kinetic.n_i), val_deriv(kinetic.T_e), val_deriv(kinetic.T_i)
+    g = surface_moments(equil, x)
+    r = _bootstrap_point(g, ne, ni, Te, Ti, _zeff_closure(kinetic)(ni, ne, x), dne, dni, dTe, dTi, trapped_fraction_method, Z_dom)
+    return (; r..., geometry=g)
 end
 
 end # module BootstrapCurrent
