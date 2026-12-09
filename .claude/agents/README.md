@@ -4,10 +4,13 @@ This repo ships a small team of specialized Claude Code subagents in `.claude/ag
 
 **Invoke an agent by name** for the matching job — e.g. *"review this with the fortran-physics-reviewer"* or *"run the regression-guardian against develop"*. Do **not** "consult all the agents" reflexively: that burns the token budget and produces noise. Pick the agent whose job matches the change.
 
+**Sessions started outside this repository.** Claude Code registers these agents only when the session starts in this repository. From a session started elsewhere (for example, a parent directory that holds this repository as a sub-repository), spawn a general-purpose agent and paste the agent file's body (everything below its front matter) at the top of its prompt, with the model its front matter names. Do not substitute a hand-written checklist: the files carry repo-specific checks (FastInterpolations search hints, closed-form roots of cubic spline cells) that a generic review misses.
+
 ## Roster
 
 | Agent | Model | Role — invoke when… |
 |---|---|---|
+| `architecture-reviewer` | opus | A new capability, module, deck section, API entry point or public type is proposed or ready for review. Judges where the code lives and how it is called (overloading, placement, API conventions, lock-in, scope) and whether the web documentation covers it. Runs first: physics review of code that will be restructured is wasted. |
 | `fortran-physics-reviewer` | opus | A physics kernel, numerical method, derivative, integral, or quadrature was written/changed. Audits fidelity to the reference papers and the Fortran GPEC source. Carries project memory (correspondence map + per-domain audit checklists for KineticForces and InnerLayer), so its reviews compound — let it record findings. |
 | `clean-code-reviewer` | opus | A logical chunk of code is ready and you want readability/maintainability review for a fusion physicist audience (naming, magic numbers, docstrings, structure). |
 | `julia-performance-optimizer` | opus | A specific function/hotspot is slow or perf-sensitive (type stability, allocations, hot-loop work in ODE/kinetic/resistive-layer paths). |
@@ -18,10 +21,11 @@ This repo ships a small team of specialized Claude Code subagents in `.claude/ag
 
 Run sequentially, reading each agent's findings before launching the next:
 
-1. **`fortran-physics-reviewer`** — physics fidelity first; a fast-but-wrong result is worthless.
-2. **`clean-code-reviewer`** — readability and maintainability.
-3. **`julia-performance-optimizer`** and/or **`fast-interpolations-optimizer`** — only if the change is performance-relevant.
-4. **`regression-guardian`** — always, last, before merge. Confirms the numbers didn't silently move.
+1. **`architecture-reviewer`** — structure and documentation first; a correct feature in the wrong place still has to be rewritten.
+2. **`fortran-physics-reviewer`** — physics fidelity; a fast-but-wrong result is worthless.
+3. **`clean-code-reviewer`** — readability and maintainability.
+4. **`julia-performance-optimizer`** and/or **`fast-interpolations-optimizer`** — only if the change is performance-relevant.
+5. **`regression-guardian`** — always, last, before merge. Confirms the numbers didn't silently move.
 
 **These agents are diff-scoped, and that leaves one thing uncovered.** Each reviews what changed, so a
 hot path nobody is editing is invisible to all of them — permanently, no matter how expensive it
@@ -33,7 +37,7 @@ module first lands in a hot path, and when someone's sense is that runtime has c
 asked to do performance work, do not assume the diff is the scope — say what the whole-run cost
 picture is, or say that it is unmeasured.
 
-Not every change needs all four. A docs-only change needs none; a pure perf refactor still needs the physics reviewer (to confirm no numerical change) and the regression-guardian.
+Not every change needs all five. A bug fix inside one function can skip the architecture reviewer, but still confirms whether documentation needs updating. A docs-only change needs none; a pure perf refactor still needs the physics reviewer (to confirm no numerical change) and the regression-guardian.
 
 ## Budget
 
