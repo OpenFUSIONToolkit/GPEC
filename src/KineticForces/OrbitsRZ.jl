@@ -89,6 +89,23 @@ function (w::WallPolygon)(pt)
     return inside ? sqrt(d2) : -sqrt(d2)
 end
 
+"""
+    orbit_wall(equil) → Matrix or nothing
+
+The wall for orbits past the control surface: the limiter contour of a direct (g-file) equilibrium, if it encloses the
+magnetic axis and the whole boundary contour. Otherwise `nothing` (a fixed-boundary g-file, whose limiter is its
+boundary, has none), and orbits reaching ψ_lim stay lost.
+"""
+function orbit_wall(equil)
+    ing = equil.ingest
+    ing isa Equilibrium.DirectIngest || return nothing
+    lim, bd = ing.limiter_rz, ing.boundary_rz
+    (size(lim, 1) >= 3 && size(bd, 1) >= 3) || return nothing
+    w = WallPolygon(lim)
+    (w((equil.ro, equil.zo)) > 0 && all(w((r, z)) > 0 for (r, z) in eachrow(bd))) || return nothing
+    return lim
+end
+
 _inside_lcfs(c::CylindricalOrbitField, ψN, Z) = ψN <= 1 && c.zlcfs[1] <= Z <= c.zlcfs[2]
 _rz_F(c, ψN, Z) = _inside_lcfs(c, ψN, Z) ? (c.F(ψN), c.dFdpsi(ψN)) : (c.F_edge, 0.0)
 function _rz_dphi(c, ψN)

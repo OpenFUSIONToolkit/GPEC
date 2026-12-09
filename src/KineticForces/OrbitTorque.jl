@@ -161,6 +161,11 @@ Guiding-center orbit segments on one flux surface.
     signs) on lost orbits; `NaN` when not computed
   - `core_fraction`: share of the same phase space on closed orbits that enter ψ < `psilow`, where the perturbation is zero
     (each segment weighted by the share of its nodes that do); `NaN` when not computed
+  - `exterior_fraction`: with a wall, the shares of the same phase space whose lost orbits, followed in (R, Z) past the
+    control surface, return to close (trapped or passing), strike the wall, or leave the ψ grid; `NaN`s without a wall.
+    Diagnostic only: these orbits still carry no torque
+  - `exterior_psi_max`: largest ψ_N reached by a returning orbit; `NaN` when none returns
+  - `wall_strikes`: one row (R, Z, share of the launch phase space) per sampled wall strike
 """
 struct OrbitSurfaceTable
     lambda::Vector{Float64}
@@ -169,9 +174,13 @@ struct OrbitSurfaceTable
     nstatus::Vector{Int}
     lost_fraction::Float64
     core_fraction::Float64
+    exterior_fraction::NTuple{3,Float64}
+    exterior_psi_max::Float64
+    wall_strikes::Matrix{Float64}
 end
 
-OrbitSurfaceTable(lambda, segments, lmax, nstatus) = OrbitSurfaceTable(lambda, segments, lmax, nstatus, NaN, NaN)
+OrbitSurfaceTable(lambda, segments, lmax, nstatus, lost=NaN, core=NaN) =
+    OrbitSurfaceTable(lambda, segments, lmax, nstatus, lost, core, (NaN, NaN, NaN), NaN, zeros(0, 3))
 
 """
     orbit_energy_nodes(a, b, n) → Vector{Float64}
@@ -210,6 +219,8 @@ function orbit_surface_table(g::GuidingCenterField, geo::BounceGeometry, intr, p
     Bθ0 = g.B((psi, theta0))
     lost_w, core_w, all_w = zeros(nl), zeros(nl), zeros(nl)
     coreshare = Ref(0.0)
+    rz = intr.orbit_field_rz
+    ext_w, ext_max, strikes = [zeros(3) for _ in 1:nl], Ref(NaN), Tuple{Int,Float64,Float64,Float64}[]
     for il in 1:nl
         geo.valid[il] || continue
         lam, nstatus = geo.lambda[il], counts[il]
@@ -236,7 +247,10 @@ function orbit_surface_table(g::GuidingCenterField, geo::BounceGeometry, intr, p
             for (ua, ub, c) in _class_segments(u -> code(orbit(u; dense=false)), u -> code(gco(u; dense=false)), umax, nstatus)
                 w = densw(ua, ub)
                 all_w[il] += w
-                c == 3 && (lost_w[il] += w)
+                if c == 3
+                    lost_w[il] += w
+                    rz === nothing || _exterior_split!(ext_w[il], strikes, ext_max, il, rz, g, psi, theta0, lam, sv, ua, ub, T_s, mass, chrg, fhat)
+                end
                 c in (1, 2) || continue
                 seg = _sample_segment(orbit, neighbour, measure, c == 2, ua, ub, lam, q, welec, potential, n, lmax, divxfac, g, intr, buf,
                     nenergy, energy_tol, nstatus, coreshare)
@@ -252,7 +266,36 @@ function orbit_surface_table(g::GuidingCenterField, geo::BounceGeometry, intr, p
     ξ = [sqrt(max(1 - geo.lambda[il] * Bθ0 / g.bo, 0.0)) for il in ok]
     tw = [abs(ξ[min(k + 1, end)] - ξ[max(k - 1, 1)]) / 2 for k in eachindex(ok)]
     frac(v) = isempty(ok) ? NaN : sum(tw .* v[ok]) / sum(tw .* all_w[ok])
-    return OrbitSurfaceTable(geo.lambda[1:nl], segments, lmax, nstatus, frac(lost_w), frac(core_w))
+    rz === nothing && return OrbitSurfaceTable(geo.lambda[1:nl], segments, lmax, nstatus, frac(lost_w), frac(core_w))
+    ext = Tuple(frac([e[k] for e in ext_w]) for k in 1:3)
+    norm = isempty(ok) ? NaN : sum(tw .* all_w[ok])
+    twil = Dict(zip(ok, tw))
+    hits = [(R, Z, get(twil, il, 0.0) * w / norm) for (il, R, Z, w) in strikes]
+    return OrbitSurfaceTable(geo.lambda[1:nl], segments, lmax, nstatus, frac(lost_w), frac(core_w), ext, ext_max[],
+        isempty(hits) ? zeros(0, 3) : [h[k] for h in hits, k in 1:3])
+end
+
+# Split the density weight of a lost segment [ua, ub] in √x by the outcome of its orbits followed in (R, Z) past the control
+# surface (4-point Gauss–Legendre in √x): returned to close, struck the wall (strike point kept), or left the ψ grid.
+function _exterior_split!(acc, strikes, ext_max, il, rz, g, psi, theta0, lam, sv, ua, ub, T_s, mass, chrg, fhat)
+    xs, ws = gauss(4)
+    R0, Z0 = g.R((psi, theta0)), g.Z((psi, theta0))
+    for (x, wq) in zip(xs, ws)
+        u = (ua + ub) / 2 + (ub - ua) / 2 * x
+        w = (ub - ua) / 2 * wq * u^2 * fhat(u^2)
+        o = guiding_center_orbit_rz(rz, R0, Z0, lam, u^2 * T_s, sv; mass, chrg, rtol=ORBIT_RTOL)
+        o === nothing && continue
+        if o.status in (:trapped, :passing)
+            acc[1] += w
+            ext_max[] = isnan(ext_max[]) ? o.psi_range[2] : max(ext_max[], o.psi_range[2])
+        elseif o.status == :wall
+            acc[2] += w
+            push!(strikes, (il, o.sol.u[end][1], o.sol.u[end][2], w))
+        elseif o.status == :box
+            acc[3] += w
+        end
+    end
+    return nothing
 end
 
 # Class segments [(ua, ub, code)] of one column in √x ∈ [0, umax]: a scan with `cls`, then bisection of each class change with `edge`.

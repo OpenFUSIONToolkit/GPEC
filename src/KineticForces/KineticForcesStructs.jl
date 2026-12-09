@@ -210,6 +210,8 @@ perturbation and geometric-matrix interpolants. Equilibrium and kinetic profiles
   - `orbit_lmax`, `orbit_nlambda`, `orbit_nenergy`, `orbit_energy_tol`, `orbit_umax`: bounce harmonics, pitch nodes and
     √x sampling of the `forb` orbit tables
   - `orbit_potential`: whether `orbit_field` carries the potential
+  - `orbit_field_rz`: the [`CylindricalOrbitField`](@ref) with the equilibrium's wall ([`orbit_wall`](@ref)), in which the
+    `forb` orbits lost at ψ_lim are followed further; `nothing` without a wall
 """
 @kwdef mutable struct KineticForcesInternal
     # Equilibrium-derived quantities
@@ -248,6 +250,7 @@ perturbation and geometric-matrix interpolants. Equilibrium and kinetic profiles
     orbit_energy_tol::Float64 = 1e-2
     orbit_umax::Float64 = 6.5
     orbit_potential::Bool = false
+    orbit_field_rz::Any = nothing
 
     # θ knot grid (length mthsurf+1) read by the per-surface setup; never written after construction.
     tpsi_xs::Vector{Float64} = Float64[]
@@ -468,6 +471,12 @@ Results for one NTV computation method across all flux surfaces.
     lost_fraction::Vector{Float64} = Float64[]
     # forb only: share of the launch phase space on closed orbits entering ψ < psilow (see `OrbitSurfaceTable`)
     core_fraction::Vector{Float64} = Float64[]
+    # forb with a wall only: shares of the launch phase space whose lost orbits return, strike the wall or leave the ψ grid,
+    # shape (length(psi_grid), 3), and the largest ψ_N a returning orbit reaches (see `OrbitSurfaceTable`)
+    exterior_fraction::Matrix{Float64} = zeros(0, 3)
+    exterior_psi_max::Vector{Float64} = Float64[]
+    # forb with a wall only: one row (ψ_N of launch, R, Z, share of that surface's launch phase space) per sampled strike
+    wall_strikes::Matrix{Float64} = zeros(0, 4)
 end
 
 """
