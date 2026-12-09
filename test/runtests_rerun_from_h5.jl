@@ -312,7 +312,7 @@ end
     @test size(src.ingest.boundary_rz) == (257, 2)
     @test size(src.ingest.limiter_rz) == (184, 2)
     @test maximum(abs(src.psi_in((r, z))) for (r, z) in eachrow(src.ingest.boundary_rz)) < 1e-3 * src.psio
-    @test extrema(src.ingest.limiter_rz[:, 1]) .* (1, -1) .< extrema(src.ingest.boundary_rz[:, 1]) .* (1, -1)
+    @test all(extrema(src.ingest.limiter_rz[:, 1]) .* (1, -1) .< extrema(src.ingest.boundary_rz[:, 1]) .* (1, -1))
 
     restored = _roundtrip_ingest(src.ingest, "direct")
     @test restored.boundary_rz == src.ingest.boundary_rz
