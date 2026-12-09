@@ -263,7 +263,7 @@ include("error_fields_fixture.jl")
             @test maximum(filter(!isnan, small.relative_error)) < maximum(finite)
             @test_throws ArgumentError EF.linearity_check(ctx_plot, plot_sets, snapshot; scales=(0.0,))
 
-            # At n = 2 the taps of axis-encircling sets are the n-fold elongation and saddle, which drive harmonic 2 at
+            # At n = 2 the taps of sets around the axis are the n-fold elongation and saddle, which drive harmonic 2 at
             # first order (a rigid motion of a hoop drives it only at second order); a set off the axis keeps rigid taps.
             rc1 = ctx_plot.rc
             rc2 = PE.ResonantCoupling(rc1.C, rc1.rational_psi, rc1.rational_q, rc1.rational_m, fill(2, length(rc1.rational_n)),
@@ -271,9 +271,14 @@ include("error_fields_fixture.jl")
             ctx2 = EF.ResonantDriveContext(ctx_plot.equil, rc2, ctx_plot.cfg; psilim=ctx_plot.psilim, b_t0=ctx_plot.b_t0)
             ring = FT.make_pf_hoop(; radius=1.0, height=0.0, name="off_axis")
             off_axis = FT.CoilSet("off_axis", ring.ncoil, ring.s, ring.nw, ring.nsec, ring.x .+ 11.0, ring.y, ring.z, [2.0e3])
-            sets2 = [plot_sets; off_axis]
+            # A ring built of four quarter arcs: each conductor's centre is off the axis, but the set is a hoop.
+            φq = [range(π / 2 * (q - 1), π / 2 * q; length=61) for q in 1:4]
+            arcs = FT.CoilSet("arcs", 4, 1, 1.0, 61, permutedims(cat((12.0 .* cos.(φ) for φ in φq)...; dims=3), (3, 2, 1)),
+                permutedims(cat((12.0 .* sin.(φ) for φ in φq)...; dims=3), (3, 2, 1)), fill(0.6, 4, 1, 61), fill(2.0e3, 4))
+            sets2 = [plot_sets; off_axis; arcs]
             sens2 = EF.compute_coil_sensitivities(ctx2, sets2)
-            @test sens2.distortion_harmonic == [2, 2, 2, 1]
+            @test sens2.distortion_harmonic == [2, 2, 2, 1, 2]
+            @test norm(sens2.shift_sensitivity_per_m[:, 1, 5]) > 0.5 * norm(sens2.shift_sensitivity_per_m[:, 1, findfirst(==("hoop_axi"), sens2.coil_names)])
             i_axi = findfirst(==("hoop_axi"), sens2.coil_names)
             Sx2, Sy2 = (sens2.shift_sensitivity_per_m[:, a, i_axi] for a in 1:2)
             Tx2, Ty2 = (sens2.tilt_sensitivity_per_deg[:, a, i_axi] for a in 1:2)
@@ -290,8 +295,8 @@ include("error_fields_fixture.jl")
             @test maximum(filter(!isnan, lin2.relative_error)) < 5e-2
             # The cylinder model describes a rigid lean of the axis line, which an n-fold distortion does not have.
             table2 = EF.sensitivity_table(sens2, ctx2.dom)
-            @test table2.distortion_harmonic == [2, 2, 2, 1]
-            @test_throws "cylinder tolerance model" EF.run_monte_carlo(EF.without_coils(table2, ["hoop_efc", "off_axis"]), snapshot, plot_sets)
+            @test table2.distortion_harmonic == [2, 2, 2, 1, 2]
+            @test_throws "cylinder tolerance model" EF.run_monte_carlo(EF.without_coils(table2, ["hoop_efc", "off_axis", "arcs"]), snapshot, plot_sets)
 
             # The correction requirement. An array identical to the source needs exactly −1 of its
             # current and the joint least squares leaves nothing; a second, differently tilted hoop

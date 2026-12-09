@@ -6,8 +6,8 @@ placement degrees of freedom, by central differences of the Biot-Savart spectrum
 `psi` (the solve's integration limit, `ffs.psilim`) sampled once per toroidal mode of `rc`.
 The nominal spectrum is evaluated too. Tilt taps rotate about the pivot named by
 `ctrl.rotation_center`, in degrees. The taps are rigid motions when the lowest toroidal mode n of `rc` is 1;
-for n ≥ 2 a set whose conductors all encircle the machine axis is displaced in the n-fold shapes instead
-(see [`CoilSensitivities`](@ref)), since a rigid motion of an axisymmetric coil drives harmonic n only at second order; `b_t0` is the axis toroidal field (tesla) for the δ
+for n ≥ 2 a set that winds around the machine axis (a coil, or a ring of arcs), whose rigid motion drives harmonic n only at
+second order, is displaced in the n-fold shapes about the axis instead (see [`CoilSensitivities`](@ref)); `b_t0` is the axis toroidal field (tesla) for the δ
 normalization. Errors on a set carrying no current.
 
 Spectra are on `rc`'s (m, n) ordering, conformed with [`rootarea_field`](@ref), so
@@ -37,7 +37,7 @@ function compute_coil_sensitivities(
     N = length(rc.m_modes)
     nset = length(coil_sets)
     n_low = minimum(rc.n_modes)
-    harmonic = [n_low >= 2 && _encircles_axis(cs) ? n_low : 1 for cs in coil_sets]
+    harmonic = [n_low >= 2 && _winds_around_axis(cs) ? n_low : 1 for cs in coil_sets]
     grids = forcing_grids(rc, equil, cfg; psi)
     spectrum(cs::CoilSet) = applied_spectrum(cs, rc, grids)
 
@@ -103,45 +103,41 @@ end
     _displaced(cs, kind, axis, h, pivot, harmonic=1) -> CoilSet
 
 The coil set displaced by `h` along one degree of freedom: `kind = :shift` moves every conductor by
-`h` metres along `axis` (x, y, z); `kind = :tilt` rotates every conductor by `h` degrees about `axis`
-through `pivot`, or about its own arc-length centre when `pivot === nothing`. With `harmonic = 1` the
-motion is rigid (`apply_transforms` with `n_tilt = 0` for the shift, `n_tilt = 1` for the tilt); with
+`h` metres along `axis` (x, y, z); `kind = :tilt` rotates every conductor by `h` degrees about `axis`.
+With `harmonic = 1` the motion is rigid (`apply_transforms` with `n_tilt = 0` for the shift, `n_tilt = 1`
+for the tilt), about `pivot` or each conductor's own arc-length centre when `pivot === nothing`. With
 `harmonic = n ≥ 2` the x and y shifts and tilts are the n-fold shapes `apply_transforms` gives for
-`n_tilt = n`, and the z shift and z tilt stay rigid.
+`n_tilt = n`, centred on the machine axis (at the pivot's height, or each conductor's) so that φ is the
+machine's toroidal angle; the z shift and z tilt stay rigid.
 """
 function _displaced(cs::CoilSet, kind::Symbol, axis::Int, h::Real, pivot, harmonic::Int=1)
     per_conductor = fill(Float64(h), cs.ncoil)
     component(a) = a == axis ? per_conductor : Float64[]
+    nom(i) = pivot === nothing ? Float64[] : fill(pivot[i], cs.ncoil)
+    centre = harmonic == 1 ? (; rotation_center_x=nom(1), rotation_center_y=nom(2), rotation_center_z=nom(3)) :
+             (; rotation_center_x=zeros(cs.ncoil), rotation_center_y=zeros(cs.ncoil), rotation_center_z=nom(3))
     if kind === :shift
-        cfg = CoilSetConfig(; shiftx=component(1), shifty=component(2), shiftz=component(3))
+        cfg = harmonic == 1 ? CoilSetConfig(; shiftx=component(1), shifty=component(2), shiftz=component(3)) :
+              CoilSetConfig(; shiftx=component(1), shifty=component(2), shiftz=component(3), centre...)
         return apply_transforms(cs, cfg; n_tilt=harmonic == 1 ? 0 : harmonic)
     end
-    nom(i) = pivot === nothing ? Float64[] : fill(pivot[i], cs.ncoil)
-    cfg = CoilSetConfig(; tiltx=component(1), tilty=component(2), tiltz=component(3),
-        rotation_center_x=nom(1), rotation_center_y=nom(2), rotation_center_z=nom(3), tilt_in_meters=false)
+    cfg = CoilSetConfig(; tiltx=component(1), tilty=component(2), tiltz=component(3), centre..., tilt_in_meters=false)
     return apply_transforms(cs, cfg; n_tilt=harmonic)
 end
 
 """
-    _encircles_axis(cs) -> Bool
+    _winds_around_axis(cs) -> Bool
 
-Whether every conductor of `cs` has its arc-length centre within a tenth of its mean radius of the
-machine axis, so that the n-fold shapes of `apply_transforms` (measured about that centre) are harmonics
-of the machine's toroidal angle.
+Whether the conductors of `cs` together wind around the machine axis (net toroidal angle swept by the first strand of every
+conductor of at least π): a hoop, a tilted hoop or a ring built of arcs, whose rigid motion drives harmonic n ≥ 2 only at
+second order. Window panes and other loops beside the axis sweep none.
 """
-function _encircles_axis(cs::CoilSet)
-    for j in 1:cs.ncoil
-        len = cx = cy = rbar = 0.0
-        for k in 1:cs.s, l in 1:(cs.nsec-1)
-            dl = hypot(cs.x[j, k, l+1] - cs.x[j, k, l], cs.y[j, k, l+1] - cs.y[j, k, l], cs.z[j, k, l+1] - cs.z[j, k, l])
-            cx += dl * (cs.x[j, k, l] + cs.x[j, k, l+1]) / 2
-            cy += dl * (cs.y[j, k, l] + cs.y[j, k, l+1]) / 2
-            rbar += dl * hypot(cs.x[j, k, l], cs.y[j, k, l])
-            len += dl
-        end
-        len > 0 && hypot(cx, cy) / len < 0.1 * rbar / len || return false
+function _winds_around_axis(cs::CoilSet)
+    swept = 0.0
+    for j in 1:cs.ncoil, l in 1:(cs.nsec-1)
+        swept += rem2pi(atan(cs.y[j, 1, l+1], cs.x[j, 1, l+1]) - atan(cs.y[j, 1, l], cs.x[j, 1, l]), RoundNearest)
     end
-    return true
+    return abs(swept) >= π
 end
 
 """

@@ -36,12 +36,13 @@ degrees of freedom, on the (m, n) column ordering of the [`ResonantCoupling`](@r
 against. Spectra are root-area-weighted fields b̃ in tesla, the vector the coupling matrix and
 its singular vectors act on, so projecting any of them onto a mode is one inner product.
 
-At n = 1, and for any set that does not encircle the machine axis, shifts are Cartesian translations of the whole set
+At n = 1, and for any set that does not wind around the machine axis, shifts are Cartesian translations of the whole set
 and tilts are rotations about the machine x, y, z axes through the pivot selected by `ErrorFieldsControl.rotation_center`.
-When the run's lowest toroidal mode n is 2 or more, a set whose conductors all encircle the axis is displaced in the
-n-fold shapes of `apply_transforms` instead, the misalignment that drives harmonic n at first order: the x and y shifts
-move R by `Δx cos nφ` and `Δy sin nφ` (elongation), the x and y tilts move z by `Rθx sin nφ` and `Rθy cos nφ` (saddle),
-while the z shift and z tilt stay rigid. `distortion_harmonic` records which was used. A coil set's
+When the run's lowest toroidal mode n is 2 or more, a set that winds around the axis (a coil, or a ring of arcs), whose rigid
+motion drives harmonic n only at second order, is displaced in the n-fold shapes of `apply_transforms` centred on the machine axis instead, the
+misalignment that drives harmonic n at first order: the x and y shifts move R by `Δx cos nφ` and `Δy sin nφ` (elongation),
+the x and y tilts move z by `Rθx sin nφ` and `Rθy cos nφ` (saddle), while the z shift and z tilt stay rigid.
+`distortion_harmonic` records which was used. A coil set's
 spectrum is proportional to its currents, so the table is specific to the current pattern it
 was evaluated with; `peak_current` and `winding_multiplier` let a user renormalize per ampere-turn.
 
