@@ -63,6 +63,8 @@ units (Fortran GPEC 1.6.0's w_pol, Δ_RMP and Δ_c), so its roots are the full w
     cut-off of `bootstrap_model = :fitzpatrick`, and is not the `w_d` of `bootstrap_model = :hegna`.
   - `k1` - Bootstrap coefficient k₁ of `bootstrap_model = :hegna`, and curvature coefficient of `curvature_model = :benjamin`.
   - `c_wd` - Prefactor of the transport threshold width w_d of the `:hegna` bootstrap and `:benjamin` curvature terms.
+  - `bootstrap_W_d_factor` - Multiplier on the transport width of the `:fitzpatrick` bootstrap cut-off only, for scans of the
+    transport-width model. The `:lutjens` curvature term keeps `W_d_layer`, so its small-w limit stays the gate's D_c.
   - `chi_perp_factor` - Multiplier on χ⊥,e (the kinetic `chi_e` profile, else its `chi_e_default`).
   - `pol_model` - `:full` (Benjamin Eq. C.1), `:reduced` (−c_pol w_pol²/w³, w_pol = C_pol w_ib) or `:callen`
     (−c_pol w_pol²/w³ with Callen's w_pol, [`callen_polarization_width`](@ref)).
@@ -95,6 +97,7 @@ units (Fortran GPEC 1.6.0's w_pol, Δ_RMP and Δ_c), so its roots are the full w
     rho_theta_factor::Float64 = 1.0
     k1::Float64 = 1.7
     c_wd::Float64 = 1.0
+    bootstrap_W_d_factor::Float64 = 1.0
     chi_perp_factor::Float64 = 1.0
     pol_model::Symbol = :full
     c_pol::Float64 = 1.0
@@ -289,8 +292,8 @@ function validate(prob::ModifiedRutherfordProblem)
     prob.omega_model in (:electron_diamagnetic, :locked) || throw(ArgumentError("omega_model must be :electron_diamagnetic or :locked"))
     abs(prob.pol_sign) == 1 || throw(ArgumentError("pol_sign must be +1 or -1"))
     0 < prob.w_min < prob.w_max && prob.nw >= 2 || throw(ArgumentError("the width grid needs 0 < w_min < w_max and nw ≥ 2"))
-    prob.k1 > 0 && prob.c_wd > 0 && prob.chi_perp_factor > 0 && prob.rho_theta_factor > 0 ||
-        throw(ArgumentError("k1, c_wd, chi_perp_factor and rho_theta_factor must be positive"))
+    prob.k1 > 0 && prob.c_wd > 0 && prob.bootstrap_W_d_factor > 0 && prob.chi_perp_factor > 0 && prob.rho_theta_factor > 0 ||
+        throw(ArgumentError("k1, c_wd, bootstrap_W_d_factor, chi_perp_factor and rho_theta_factor must be positive"))
     return nothing
 end
 
@@ -468,7 +471,8 @@ function _mre_terms(prob::ModifiedRutherfordProblem, si, w)
     cl = D_I < 0 ? classical_term(si.delta_prime, D_I, w; model) : NaN
     st = D_I < 0 ? saturation_term(si.sc.C_sat, si.K, D_I, w; model) : NaN
     bs =
-        prob.bootstrap_model === :fitzpatrick ? (D_I < 0 ? fitzpatrick_bootstrap_term(si.D_B, D_I, si.K, si.W_d_layer, si.w_ib / si.K, w; model) : NaN) :
+        prob.bootstrap_model === :fitzpatrick ?
+        (D_I < 0 ? fitzpatrick_bootstrap_term(si.D_B, D_I, si.K, prob.bootstrap_W_d_factor * si.W_d_layer, si.w_ib / si.K, w; model) : NaN) :
         bootstrap_term(si.D_nc, wd, w; prob.k1)
     cv =
         D_I >= 0 ? NaN :

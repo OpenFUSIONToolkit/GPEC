@@ -744,7 +744,17 @@ include("display_check.jl")
                 (; polarization=true, omega_model=:locked, omega_factor=0.5, delta_prime_factor=0.9, D_nc_factor=1.1, rho_theta_factor=1.2, nw=40,
                     curvature_model=:benjamin, bootstrap_model=:hegna, saturation=true, saturation_window=0.03, delta_prime_model=:constant, k1=1.6, c_wd=1.2,
                     chi_perp_factor=1.5, c_pol=0.9, pol_sign=-1.0, w_min=2e-5, w_max=0.15),
-                (; polarization=true, pol_model=:reduced, C_pol=1.5, delta_prime_source=:cylindrical, omega_ratio=0.3, D_B_factor=1.1, curvature_model=:benjamin, nw=40)
+                (;
+                    polarization=true,
+                    pol_model=:reduced,
+                    C_pol=1.5,
+                    delta_prime_source=:cylindrical,
+                    omega_ratio=0.3,
+                    D_B_factor=1.1,
+                    bootstrap_W_d_factor=2.0,
+                    curvature_model=:benjamin,
+                    nw=40
+                )
             ]
             mktempdir() do dir
                 psi = collect(range(0.0, 1.0; length=101))
@@ -819,6 +829,7 @@ include("display_check.jl")
                 @test all(isnan, ben.D_c) && !(ben.curvature ≈ api.curvature) && !(ben.bootstrap ≈ api.bootstrap)
                 @test_throws "curvature_model" solve(ModifiedRutherfordProblem(reference.ffs; curvature_model=:other))
                 @test_throws "bootstrap_model" solve(ModifiedRutherfordProblem(reference.ffs; bootstrap_model=:other))
+                @test_throws "bootstrap_W_d_factor" solve(ModifiedRutherfordProblem(reference.ffs; bootstrap_W_d_factor=0.0))
                 # The default bootstrap term is built from a co-current Redl ⟨j_bs·B⟩ and shares the curvature term's W_d.
                 @test all(>(0), api.jdotB_bs .* sign(reference.ffs.equil.profiles.F_spline(0.5))) && all(>(0), api.D_B)
                 @test ben.D_B ≈ api.D_B rtol = 1e-12
