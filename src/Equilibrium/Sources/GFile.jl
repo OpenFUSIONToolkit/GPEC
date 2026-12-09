@@ -87,6 +87,16 @@ function read_efit(config::EquilibriumConfig)
 
     psi_rz = reshape(psi_flat_vec, nw, nh)
 
+    # The boundary and limiter contours follow as `nbbbs limitr` and interleaved (R, Z) pairs; older files may stop before them.
+    boundary_rz, limiter_rz = zeros(0, 2), zeros(0, 2)
+    counts = current_line_idx <= length(lines) ? tryparse.(Int, split(lines[current_line_idx])) : Int[]
+    if length(counts) == 2 && !any(isnothing, counts)
+        nbbbs, limitr = counts
+        current_line_idx += 1
+        nbbbs > 0 && (boundary_rz = permutedims(reshape(parse_block(2nbbbs), 2, nbbbs)))
+        limitr > 0 && (limiter_rz = permutedims(reshape(parse_block(2limitr), 2, limitr)))
+    end
+
     # --- Create 1D Profile Spline (sq_in) ---
     psi_norm_grid = range(0.0, 1.0; length=nw)
     sq_fs_nodes = hcat(
@@ -118,7 +128,7 @@ function read_efit(config::EquilibriumConfig)
     psi_in = cubic_interp((psi_in_xs, psi_in_ys), psi_proc; extrap=ExtendExtrap())
 
     # Raw arrays that rebuild sq_in and psi_in, so a rerun from gpec.h5 skips the g-file parse
-    ingest = DirectIngest(sq_xs, sq_fs_nodes, psi_in_xs, psi_in_ys, psi_proc, rmin, rmax, zmin, zmax, psio, fpol_sign, ip_sign)
+    ingest = DirectIngest(sq_xs, sq_fs_nodes, psi_in_xs, psi_in_ys, psi_proc, rmin, rmax, zmin, zmax, psio, fpol_sign, ip_sign, boundary_rz, limiter_rz)
 
     return DirectRunInput(config, sq_in, psi_in, psi_in_xs, psi_in_ys, rmin, rmax, zmin, zmax, psio, fpol_sign, ip_sign, ingest)
 end

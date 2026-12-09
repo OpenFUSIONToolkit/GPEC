@@ -20,8 +20,12 @@ function read_equilibrium_ingest(in_h5)
         kind == "direct" ? Equilibrium.DirectIngest :
         kind == "inverse" ? Equilibrium.InverseIngest :
         error("Unknown equilibrium ingest_kind in gpec.h5: $kind (expected \"direct\" or \"inverse\")")
-    # Positional reconstruction in `fieldnames(T)` order; a file without ip_sign was a positive-current run, so it defaults to +1.
-    return T((haskey(group, String(f)) ? read(group, String(f)) : (f == :ip_sign ? 1 : error("missing equilibrium ingest field $f in gpec.h5")) for f in fieldnames(T))...)
+    # Positional reconstruction in `fieldnames(T)` order. Older files lack some fields: ip_sign defaults to +1 (a
+    # positive-current run), and the boundary and limiter contours to empty.
+    defaults = Dict(:ip_sign => 1, :boundary_rz => zeros(0, 2), :limiter_rz => zeros(0, 2))
+    field(f) = haskey(group, String(f)) ? read(group, String(f)) :
+               haskey(defaults, f) ? defaults[f] : error("missing equilibrium ingest field $f in gpec.h5")
+    return T((field(f) for f in fieldnames(T))...)
 end
 
 """
