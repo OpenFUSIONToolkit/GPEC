@@ -45,7 +45,7 @@ Each `[[ForcingTerms.coil_set]]` block supplies one coil set, selected by `sourc
 `n_tilt` (default: the lowest n of the run) sets the toroidal shape of the in-plane shifts and tilts: 0 is a rigid shift with no tilt, 1 a rigid tilt with the radial part of a rigid shift, and n ≥ 2 an n-fold distortion.
 For n ≥ 2 the shift is a radial displacement ``\delta R = \Delta x \cos n\phi + \Delta y \sin n\phi`` and the tilt a vertical one, ``\delta z = A_y \cos n\phi + A_x \sin n\phi`` on a planar coil, where ``A = R\,\theta`` is the rim displacement of the tilt (`tilt_in_meters = true` gives ``A`` directly): `tilty` and `tiltx` are the two orthogonal phases of a pure harmonic n, and ``A`` is both its amplitude and the peak displacement.
 So `tiltx = [2.0]` on the hoop above is a rigid 2° tilt in an n = 1 run and a 63 mm two-fold saddle in an n = 2 run.
-`shiftz` stays a rigid vertical shift at every n, and `tiltz` is not an n-fold shape.
+`shiftz` and `tiltz` stay a rigid vertical shift and a rigid clocking about the coil's centre at every n, so every n has the same six inputs.
 φ is the angle about each conductor's own centre, so these are harmonics of the machine angle only for coils centred on the machine axis; for off-axis conductors such as window panes, set `rotation_center_x = rotation_center_y = 0`.
 From `examples/DIIID-like_ideal_example/gpec.toml` (the first block) and the other sources:
 

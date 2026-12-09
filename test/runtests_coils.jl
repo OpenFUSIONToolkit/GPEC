@@ -113,6 +113,13 @@ end
             @test maximum(abs, dz) < 1e-9 * A
         end
     end
+    # tiltz is a rigid clocking at every n: on an axis-centred hoop a uniform slide Rθ, nothing in R or z.
+    hoop = ForcingTerms.make_pf_hoop(; radius=R, height=0.0, name="hoop")
+    for n in 1:4
+        clocked = ForcingTerms.apply_transforms(hoop, ForcingTerms.CoilSetConfig(; tiltz=[0.5]); n_tilt=n)
+        @test all(atan.(clocked.y, clocked.x) .- atan.(hoop.y, hoop.x) .|> (d -> rem2pi(d, RoundNearest)) .≈ deg2rad(0.5))
+        @test all(hypot.(clocked.x, clocked.y) .≈ hypot.(hoop.x, hoop.y)) && all(clocked.z .≈ hoop.z)
+    end
     # n_tilt = 0 applies the shift only, even when tilts are set (and does not convert them).
     hoop = ForcingTerms.make_pf_hoop(; radius=R, height=0.0, name="hoop")
     shifted = ForcingTerms.apply_transforms(hoop, ForcingTerms.CoilSetConfig(; shiftx=[0.05], tilty=[5.0], tilt_in_meters=true); n_tilt=0)

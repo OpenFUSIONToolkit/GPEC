@@ -830,8 +830,9 @@ rotation centre of a multi-strand conductor (each strand's own centre here; the 
     coil of radius `R` rises by `δz = R (θy cos nφ + θx sin nφ)`: a pure harmonic n whose amplitude and peak are
     the rim displacement `Rθ`, with `tilty` and `tiltx` the two orthogonal phases. At n = 1 it is the rigid tilt.
     In complex form `δR = Re[(Δx + iΔy) e^{−inφ}]` and `δz = R Im[(θx + iθy) e^{+inφ}]`.
-  - `shiftz` is not modulated, and `tiltz` (rotation about the vertical axis through the centre) is modulated by
-    `cos((n − 1)φ)`, one phase only.
+  - `shiftz` and `tiltz` (rotation about the vertical axis through the centre) stay rigid at every n ≥ 1, so every n
+    has the same six inputs as the rigid n = 1 motion: two phases of harmonic n in R and in z, a vertical shift and
+    a clocking.
 
 These shapes are harmonics of the machine toroidal angle only for a coil centred on the machine axis (a PF hoop);
 for an off-axis conductor (a window pane) φ is measured about the conductor's own centre unless
@@ -914,10 +915,10 @@ function apply_transforms(cs::CoilSet, cfg::CoilSetConfig; n_tilt::Int=1)
                 dz = z0
                 phi = atan(yc, xc)
 
-                # Z-tilt: rotate in xy-plane about the centre (toroidal clocking when the centre is on the axis)
+                # Z-tilt: rigid rotation in the xy-plane about the centre at every n (toroidal clocking when the centre is on the axis)
                 if tiltz != 0
                     r = sqrt(xc^2 + yc^2)
-                    ang = atan(yc, xc) + tiltz * cos((n_tilt - 1) * phi)
+                    ang = atan(yc, xc) + tiltz
                     dx += r * cos(ang) - xc
                     dy += r * sin(ang) - yc
                 end
