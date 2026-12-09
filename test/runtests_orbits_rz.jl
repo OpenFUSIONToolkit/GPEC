@@ -150,6 +150,13 @@ using FastInterpolations
         end
     end
 
+    @testset "wall choice" begin
+        C[] = c0
+        @test KF.orbit_wall(equil) === nothing
+        @test KF.orbit_wall(equil; fallback=ellipse(0.4)) == ellipse(0.4)
+        @test KF.orbit_wall(equil; fallback=ellipse(0.4) .+ [2.0 0.0]) === nothing
+    end
+
     @testset "leaving the ψ grid is a box loss" begin
         C[] = c0
         l = launch(0.9, 0.2, 20.0, 1)
@@ -163,6 +170,7 @@ using FastInterpolations
         dequil = GPEC.Equilibrium.PlasmaEquilibrium(GPEC.equilibrium_config(ddeck, dir), GPEC.analytic_config(ddeck))
         dg = KF.guiding_center_field(dequil)
         lim = dequil.ingest.limiter_rz
+        @test KF.orbit_wall(dequil) == lim
         dc = KF.cylindrical_orbit_field(dequil, dg; wall=lim)
         wall = KF.WallPolygon(lim)
         status = Symbol[]

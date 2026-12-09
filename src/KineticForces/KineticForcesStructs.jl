@@ -212,6 +212,8 @@ perturbation and geometric-matrix interpolants. Equilibrium and kinetic profiles
   - `orbit_potential`: whether `orbit_field` carries the potential
   - `orbit_field_rz`: the [`CylindricalOrbitField`](@ref) with the equilibrium's wall ([`orbit_wall`](@ref)), in which the
     `forb` orbits lost at ψ_lim are followed further; `nothing` without a wall
+  - `vacuum_wall`: the (R, Z) contour of the free-boundary calculation's [Wall], the fallback of [`orbit_wall`](@ref);
+    `nothing` without a wall or a free-boundary result
 """
 @kwdef mutable struct KineticForcesInternal
     # Equilibrium-derived quantities
@@ -251,6 +253,7 @@ perturbation and geometric-matrix interpolants. Equilibrium and kinetic profiles
     orbit_umax::Float64 = 6.5
     orbit_potential::Bool = false
     orbit_field_rz::Any = nothing
+    vacuum_wall::Union{Nothing,Matrix{Float64}} = nothing
 
     # θ knot grid (length mthsurf+1) read by the per-surface setup; never written after construction.
     tpsi_xs::Vector{Float64} = Float64[]
