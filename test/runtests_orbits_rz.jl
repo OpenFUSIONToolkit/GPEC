@@ -52,7 +52,7 @@ using Roots
     # The same field with a sheared potential, continued linearly past the last flux surface.
     gE = KF.guiding_center_field(equil; omegaE=ψ -> 2e5 * (0.5 + ψ))
     cE = KF.cylindrical_orbit_field(equil, gE)
-    C, G = Ref(c0), Ref(g)
+    C, G = Ref{Any}(c0), Ref{Any}(g)
     sv = deck["Solovev"]
     e, a, r0 = sv["elongation"], sv["a"], sv["r0"]
     psio = e * r0 * a^2 / (2 * sv["q0"] * r0)
