@@ -92,9 +92,22 @@ function read_efit(config::EquilibriumConfig)
     counts = current_line_idx <= length(lines) ? tryparse.(Int, split(lines[current_line_idx])) : Int[]
     if length(counts) == 2 && !any(isnothing, counts)
         nbbbs, limitr = counts
-        current_line_idx += 1
-        nbbbs > 0 && (boundary_rz = permutedims(reshape(parse_block(2nbbbs), 2, nbbbs)))
-        limitr > 0 && (limiter_rz = permutedims(reshape(parse_block(2limitr), 2, limitr)))
+        # Read 16-character fields line by line, so a limiter that does not start on a new line is read correctly too.
+        tail = Float64[]
+        for line in lines[(current_line_idx+1):end]
+            isascii(line) || break
+            for i in 1:16:(length(line)-15)
+                v = tryparse(Float64, strip(line[i:(i+15)]))
+                v === nothing || push!(tail, v)
+            end
+            length(tail) >= 2 * (nbbbs + limitr) && break
+        end
+        if length(tail) >= 2 * (nbbbs + limitr)
+            nbbbs > 0 && (boundary_rz = permutedims(reshape(tail[1:(2nbbbs)], 2, nbbbs)))
+            limitr > 0 && (limiter_rz = permutedims(reshape(tail[(2nbbbs+1):(2nbbbs+2limitr)], 2, limitr)))
+        else
+            @warn "g-file ends after $(length(tail)) of $(2 * (nbbbs + limitr)) boundary and limiter values; contours not read."
+        end
     end
 
     # --- Create 1D Profile Spline (sq_in) ---
