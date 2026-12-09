@@ -263,6 +263,36 @@ include("error_fields_fixture.jl")
             @test maximum(filter(!isnan, small.relative_error)) < maximum(finite)
             @test_throws ArgumentError EF.linearity_check(ctx_plot, plot_sets, snapshot; scales=(0.0,))
 
+            # At n = 2 the taps of axis-encircling sets are the n-fold elongation and saddle, which drive harmonic 2 at
+            # first order (a rigid motion of a hoop drives it only at second order); a set off the axis keeps rigid taps.
+            rc1 = ctx_plot.rc
+            rc2 = PE.ResonantCoupling(rc1.C, rc1.rational_psi, rc1.rational_q, rc1.rational_m, fill(2, length(rc1.rational_n)),
+                rc1.m_modes, fill(2, length(rc1.n_modes)), rc1.flux_conform)
+            ctx2 = EF.ResonantDriveContext(ctx_plot.equil, rc2, ctx_plot.cfg; psilim=ctx_plot.psilim, b_t0=ctx_plot.b_t0)
+            ring = FT.make_pf_hoop(; radius=1.0, height=0.0, name="off_axis")
+            off_axis = FT.CoilSet("off_axis", ring.ncoil, ring.s, ring.nw, ring.nsec, ring.x .+ 11.0, ring.y, ring.z, [2.0e3])
+            sets2 = [plot_sets; off_axis]
+            sens2 = EF.compute_coil_sensitivities(ctx2, sets2)
+            @test sens2.distortion_harmonic == [2, 2, 2, 1]
+            i_axi = findfirst(==("hoop_axi"), sens2.coil_names)
+            Sx2, Sy2 = (sens2.shift_sensitivity_per_m[:, a, i_axi] for a in 1:2)
+            Tx2, Ty2 = (sens2.tilt_sensitivity_per_deg[:, a, i_axi] for a in 1:2)
+            @test Sy2 ≈ -im .* Sx2 rtol = 1e-4   # the same phase relations as the rigid n = 1 taps, to the central-difference truncation
+            @test Ty2 ≈ im .* Tx2 rtol = 1e-4
+            @test all(<(1e-2), sens2.shift_linearity_residual[1:2, :]) && all(<(1e-2), sens2.tilt_linearity_residual[1:2, :])
+            h = 1e-3
+            rigid = (EF.applied_spectrum(EF._displaced(plot_sets[i_axi], :shift, 1, h, nothing), rc2, ctx2.grids) .-
+                     EF.applied_spectrum(EF._displaced(plot_sets[i_axi], :shift, 1, -h, nothing), rc2, ctx2.grids)) ./ (2h)
+            @test norm(rigid) < 1e-3 * norm(Sx2)
+            @test EF.CoilSensitivities(h5path).distortion_harmonic == [1, 1, 1]
+            # The linear model holds for the n-fold shapes too, including a coherent group's rotation about an off-plane pivot.
+            lin2 = EF.linearity_check(ctx2, plot_sets, snapshot; scales=(1.0, 2.0))
+            @test maximum(filter(!isnan, lin2.relative_error)) < 5e-2
+            # The cylinder model describes a rigid lean of the axis line, which an n-fold distortion does not have.
+            table2 = EF.sensitivity_table(sens2, ctx2.dom)
+            @test table2.distortion_harmonic == [2, 2, 2, 1]
+            @test_throws "cylinder tolerance model" EF.run_monte_carlo(EF.without_coils(table2, ["hoop_efc", "off_axis"]), snapshot, plot_sets)
+
             # The correction requirement. An array identical to the source needs exactly −1 of its
             # current and the joint least squares leaves nothing; a second, differently tilted hoop
             # alone cancels the dominant mode and leaves no more on any surface than the least squares
