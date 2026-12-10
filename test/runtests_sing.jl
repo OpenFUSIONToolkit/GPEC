@@ -191,6 +191,28 @@ using FastInterpolations: cubic_interp, CubicFit, LinearBinarySearch, Series, Ex
         @test isempty(FFS._find_rational_surfaces(equil, 1, 1))
     end
 
+    @testset "a rational at the first grid node is found and the start moved off it" begin
+        FFS = GeneralizedPerturbedEquilibrium.ForceFreeStates
+        equil = load_equilibrium_from_gpec(joinpath(@__DIR__, "test_data", "regression_solovev_ideal_example", "gpec.toml"))
+        pr = equil.profiles
+        q_lin = @. 1.5 + 0.4 * (pr.xs - pr.xs[1]) / (pr.xs[end] - pr.xs[1])
+        equil.profiles = GeneralizedPerturbedEquilibrium.Equilibrium.ProfileSplines(pr.xs, pr.F_spline.y, pr.P_spline.y, pr.dVdpsi_spline.y, q_lin)
+        GeneralizedPerturbedEquilibrium.Equilibrium.equilibrium_qfind!(equil)
+        @test [(s.m, s.n) for s in FFS._find_rational_surfaces(equil, 2, 2)] == [(3, 2)]
+
+        intr = FFS.ForceFreeStatesInternal(; nlow=2, nhigh=2, npert=1, psilim=1.0)
+        FFS.sing_find!(intr, equil)
+        @test intr.msing == 1 && intr.sing[1].psifac ≈ pr.xs[1]
+        # A kinetic run leaves the start on the ideal rational; it is checked against the kinetic surfaces once found
+        kctrl = FFS.ForceFreeStatesControl(; qlow=1.5, singfac_min=1e-4, kinetic=FFS.TestKineticMatrices(; scale=1.0))
+        @test (@test_logs FFS.sing_min!(intr, kctrl, equil)) == pr.xs[1]
+        ctrl = FFS.ForceFreeStatesControl(; qlow=1.5, singfac_min=1e-4)
+        @test_logs (:warn, r"lands on the q=1.5000 rational surface") match_mode = :any FFS.sing_min!(intr, ctrl, equil)
+        @test intr.psilow ≈ pr.xs[1] + 1e-4 / abs(2 * intr.sing[1].q1)
+        FFS.remove_singular_surfs!(intr; psimin=intr.psilow)
+        @test intr.msing == 0
+    end
+
     @testset "sing_find reverse shear" begin
         FFS = GeneralizedPerturbedEquilibrium.ForceFreeStates
         equil = load_equilibrium_from_gpec(joinpath(@__DIR__, "test_data", "regression_solovev_ideal_example", "gpec.toml"))

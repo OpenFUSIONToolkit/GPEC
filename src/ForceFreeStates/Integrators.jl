@@ -16,7 +16,7 @@ Serial forward integration with Gaussian reduction and dense solution profiles.
   - `eulerlagrange_tolerance::Float64` - Relative tolerance for ODE integration.
   - `renorm_threshold::Float64` - Column-norm growth threshold for Gaussian reduction.
   - `numsteps_init::Int` - Initial capacity for stored ODE solution steps.
-  - `numunorms_init::Int` - Initial capacity for solution-normalization records.
+  - `numunorms_init::Int` - Initial capacity for solution-normalization records; grown on demand.
   - `save_interval::Int` - Save every Nth ODE step; always retain steps near rational surfaces.
 """
 @kwdef struct Forward <: AbstractIntegrator
