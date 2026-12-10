@@ -409,7 +409,7 @@ end
         # Graded columns: `u₂ / u₁` is off by ~0.15 here, the LU of u₁ by ~1e-16
         FFS = GeneralizedPerturbedEquilibrium.ForceFreeStates
         L = [i == j ? 1.0 + 0im : i > j ? 0.8cis(i + 2j) : 0.0im for i in 1:4, j in 1:4]
-        U1 = (L .* exp10.(range(110, 0; length=4))')[4:-1:1, :]
+        U1 = (L.*exp10.(range(110, 0; length=4))')[4:-1:1, :]
         A = [cis(0.3i * j) / (i + j) for i in 1:4, j in 1:4]
         W = A + A'
         @test FFS.plasma_energy_matrix(cat(U1, W * U1; dims=3), 2.0) ≈ W / 4 rtol = 1e-12
