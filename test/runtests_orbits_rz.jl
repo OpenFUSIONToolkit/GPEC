@@ -208,5 +208,33 @@ using FastInterpolations
         @test sum(walled.wall_strikes[:, 3]) ≈ walled.exterior_fraction[2] rtol = 1e-12
         @test all(abs(wall(r[1:2])) < 1e-8 for r in eachrow(walled.wall_strikes))
         @test isnan(walled.exterior_psi_max) || walled.exterior_psi_max > dg.psi_max
+
+        @testset "prompt loss and the torque of its return current" begin
+            # A uniform source of 80 keV deuterons inside the last closed flux surface, on a coarse birth grid.
+            r = KF.first_orbit_loss(dc, ψ -> 1.0; energy=80keV, mass, chrg, nR=16, nZ=24, nxi=6)
+            c = r.counts
+            total = c.confined + c.wall + c.box + c.unclosed
+            # Every birth has one outcome, and the births add up to the plasma volume (the grid's staircase error).
+            @test r.birth_rate[end] ≈ total rtol = 1e-12
+            ψs = range(0.0, 1.0, 4001)
+            V = sum(dequil.profiles.dVdpsi_spline.(ψs[1:end-1] .+ step(ψs) / 2)) * step(ψs)
+            @test r.birth_rate[end] ≈ V rtol = 0.05
+            @test 0 < c.wall < total
+            @test r.loss_rate[end] ≈ c.wall rtol = 1e-12
+            @test sum(r.strikes[:, 4]) ≈ c.wall rtol = 1e-12
+            @test all(abs(wall(row[1:2])) < 1e-8 for row in eachrow(r.strikes))
+            # The torque is the integral of its density, counter to the plasma current (I_p along +φ when s > 0),
+            # and P_φ conservation, the error of the identity, holds along every lost orbit.
+            Δ = diff(r.psi)
+            @test r.torque ≈ sum(Δ .* r.torque_density[2:end]) rtol = 0.05
+            @test sign(r.torque) == -sign(dc.s)
+            @test r.pphi_error < 1e-7
+            @test r.torque ≈ -chrg * dc.s * dc.psio * sum((1 - row[3]) * row[4] for row in eachrow(r.strikes)) rtol = 1e-12
+            # A wall placed outside every orbit loses nothing.
+            far = KF.cylindrical_orbit_field(dequil, dg; wall=[1.0 -3.0; 4.0 -3.0; 4.0 3.0; 1.0 3.0])
+            rfar = KF.first_orbit_loss(far, ψ -> 1.0; energy=80keV, mass, chrg, nR=8, nZ=12, nxi=4)
+            @test rfar.counts.wall == 0
+            @test rfar.torque == 0
+        end
     end
 end
