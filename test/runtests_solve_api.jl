@@ -79,18 +79,18 @@ include("display_check.jl")
             @test api.solution !== nothing && api.solution.basis === :el_axis
             @test api.delta_prime !== nothing
             msing = length(api.surfaces)
-            @test size(api.delta_prime.matrix) == (msing, msing)
-            @test api.delta_prime.matrix ≈ FFS.pest3_decompose(api.delta_prime.raw).Δ
+            @test size(api.delta_prime.freeboundary.Delta) == (msing, msing)
+            @test api.delta_prime.freeboundary.Delta ≈ FFS.pest3_decompose(api.delta_prime.raw_freeboundary).Delta
 
             # Chunking is a decomposition of the same problem, so Δ′ tracks the TOML run.
-            @test size(reference.delta_prime.matrix) == size(api.delta_prime.matrix)
-            @test api.delta_prime.matrix ≈ reference.delta_prime.matrix rtol = 1e-6
+            @test size(reference.delta_prime.freeboundary.Delta) == size(api.delta_prime.freeboundary.Delta)
+            @test api.delta_prime.freeboundary.Delta ≈ reference.delta_prime.freeboundary.Delta rtol = 1e-6
 
             # With the deck's own (auto) chunking the two runs are the same computation.
             same = solve(prob, riccati)
-            @test same.delta_prime.matrix ≈ reference.delta_prime.matrix rtol = 1e-12
-            @test same.delta_prime.raw ≈ reference.delta_prime.raw rtol = 1e-12
-            @test same.delta_prime.coil ≈ reference.delta_prime.coil rtol = 1e-12
+            @test same.delta_prime.freeboundary.Delta ≈ reference.delta_prime.freeboundary.Delta rtol = 1e-12
+            @test same.delta_prime.raw_freeboundary ≈ reference.delta_prime.raw_freeboundary rtol = 1e-12
+            @test same.delta_prime.ef ≈ reference.delta_prime.ef rtol = 1e-12
         end
     end
 
@@ -102,7 +102,7 @@ include("display_check.jl")
         ideal = solve(equil, forward; nn=1, wall=wall, ffs_kwargs...)
 
         @test scaled.mats.kinetic !== nothing && ideal.mats.kinetic === nothing
-        @test scaled.closure === :regular && ideal.closure === :ideal && iszero(scaled.bpen)
+        @test scaled.closure === :regular && ideal.closure === :ideal && iszero(scaled.penetrated_area_weighted_field)
         @test !isapprox(scaled.free_boundary.et[1], ideal.free_boundary.et[1]; rtol=1e-6)
         @test factored.free_boundary.et[1] ≈ scaled.free_boundary.et[1] rtol = 1e-10
         @test factored.kinetic.kmsing == scaled.kinetic.kmsing
@@ -196,13 +196,13 @@ include("display_check.jl")
             @test api.integrator === :galerkin
             @test api.control.algorithm.nx == 32
             @test api.galerkin !== nothing
-            @test api.free_boundary === nothing        # galerkin computes no free-boundary energies
+            # The EF columns, always solved, and the vacuum give Δ_EF, the ideal solution and its free-boundary energies.
+            @test !isempty(api.delta_prime.ef) && api.solution !== nothing && api.free_boundary !== nothing
             dp = api.delta_prime
             @test dp !== nothing
             msing = api.galerkin.msing
-            @test size(dp.matrix) == (msing, msing)
-            @test dp.matrix ≈ FFS.pest3_decompose(dp.raw).Δ
-            @test dp.A !== nothing                     # the parity blocks the galerkin solve persists
+            @test size(dp.fixedboundary.Delta) == (msing, msing)
+            @test dp.fixedboundary.Delta ≈ FFS.pest3_decompose(dp.raw_fixedboundary).Delta
 
             reference =
                 GPEC.main([
@@ -210,10 +210,8 @@ include("display_check.jl")
                         extra_sections=Dict{String,Any}("Galerkin" => Dict{String,Any}("nx" => 32)))
                 ]).ffs
             @test reference.galerkin.msing == msing
-            @test dp.matrix ≈ reference.delta_prime.matrix rtol = 1e-12
-            @test dp.raw ≈ reference.delta_prime.raw rtol = 1e-12
-            # With no free-boundary δW, no plasma response can be built from it.
-            @test_throws ErrorException plasma_response(api)
+            @test dp.raw_fixedboundary ≈ reference.delta_prime.raw_fixedboundary rtol = 1e-12
+            @test dp.raw_freeboundary ≈ reference.delta_prime.raw_freeboundary rtol = 1e-12
         end
     end
 
@@ -241,7 +239,7 @@ include("display_check.jl")
             @test resp isa PlasmaResponse && pe.response === resp
             @test !isempty(resp.permeability)
             @test resp.permeability ≈ reference.response.permeability rtol = 1e-10
-            @test size(resp.C_delta_prime) == size(reference.response.C_delta_prime)
+            @test size(resp.C_delta_mn) == size(reference.response.C_delta_mn)
             @test !isempty(pe.resonant_area_weighted_field)
 
             # The deck reads and normalizes its forcing file exactly as a fresh RMPField does.
@@ -254,6 +252,16 @@ include("display_check.jl")
                       abs(pe.resonant_area_weighted_field[row]) rtol = 1e-8
             end
             @test pe.forcing_b ≈ reference.forcing_b rtol = 1e-10
+
+            # Every control-surface field is in tesla with its weight only inside the Fourier integral, so a bare normal-field
+            # spectrum given in tesla comes back as forcing_b, through the flux and b̃ and back.
+            bare = ComplexF64[1e-4 * exp(-((m - 2) / 2)^2) * cis(0.3m) for m in resp.m_modes]
+            flux = GPEC.PerturbedEquilibrium.convert_forcing_normalization(
+                [GPEC.ForcingTerms.ForcingMode(; n=1, m, amplitude=b) for (m, b) in zip(resp.m_modes, bare)], "normal_field_T", equil, 1,
+                ffs.mlow:ffs.mhigh; psi=ffs.psilim)
+            tesla = perturbed_equilibrium(resp, RMPField(flux); pe_kw...)
+            @test tesla.forcing_b ≈ bare rtol = 1e-3
+            @test tesla.forcing_b_area ≈ resp.rootarea_to_area_weight * tesla.forcing_b_rootarea rtol = 1e-10
 
             # One response serves any number of fields: forcing it again reproduces the result.
             again = perturbed_equilibrium(resp, RMPField(forcing); pe_kw...)
@@ -395,14 +403,14 @@ include("display_check.jl")
     @testset "solves leave their inputs untouched" begin
         snap = deepcopy(equil)
         mktempdir() do dir
-            gal = solve(equil, Galerkin(; nx=32, rpec_flag=true, cut_solution=true); nn=1, ffs_kwargs...)
+            gal = solve(equil, Galerkin(; nx=32, cut_solution=true); nn=1, ffs_kwargs...)
             @test first_diff(equil, snap) === nothing
             # Matching reuses the outer solve: repeated match solves must not alter it.
             gal_snap = deepcopy(gal)
             n = length(gal.surfaces)
             slow = solve(MatchProblem(gal; eta=1e-7, rho=1e-7, rotation=1.0), GGJModel())
             fast = solve(MatchProblem(gal; eta=fill(1e-7, n), rho=fill(1e-7, n), rotation=fill(10.0, n)), GGJModel())
-            @test slow.bpen != fast.bpen
+            @test slow.penetrated_area_weighted_field != fast.penetrated_area_weighted_field
             # The result records which model it was matched with.
             @test slow.match.model === GGJModel()
             @test first_diff(gal, gal_snap) === nothing
@@ -410,7 +418,7 @@ include("display_check.jl")
     end
 
     @testset "MatchProblem defaults its layer inputs from the kinetic data" begin
-        gal = solve(equil, Galerkin(; nx=32, rpec_flag=true, cut_solution=true); nn=1, ffs_kwargs...)
+        gal = solve(equil, Galerkin(; nx=32, cut_solution=true); nn=1, ffs_kwargs...)
         # Without kinetic data the error names exactly the inputs still to give.
         @test_throws "MatchProblem: give eta, rho and rotation, or load kinetic profiles" MatchProblem(gal)
         @test_throws "MatchProblem: give rho, or load kinetic profiles" MatchProblem(gal; eta=1e-7, rotation=1.0)
@@ -436,7 +444,7 @@ include("display_check.jl")
         @test given.eta == fill(1e-7, n) && given.rho == prob.rho && given.rotation == fill(3.0, n)
         # The derived inputs solve the same as those values given explicitly.
         explicit = MatchProblem(kgal; eta=prob.eta, rho=prob.rho, rotation=prob.rotation)
-        @test solve(prob, GGJModel()).bpen == solve(explicit, GGJModel()).bpen
+        @test solve(prob, GGJModel()).penetrated_area_weighted_field == solve(explicit, GGJModel()).penetrated_area_weighted_field
         # Data without an E×B rotation need an explicit rotation.
         attach_kinetic_profiles!(kgal.equil, KineticProfileData(; psi, n_e=flat(5e19), n_i=flat(5e19), T_e=flat(1e3), T_i=flat(1e3)))
         @test_throws "give rotation" MatchProblem(kgal)
@@ -449,9 +457,9 @@ include("display_check.jl")
         layer = (eta=1e-7, rho=1e-7, rotation=1.0)
         ggj = solve(MatchProblem(ric; layer...), GGJModel())
         # Q* = 0, M⊥/M = 1 is the GGJ layer, through CCC's own Wasow basis and splitting solve.
-        @test solve(MatchProblem(ric; layer...), CCCModel(; Qstar=0.0)).bpen ≈ ggj.bpen rtol = 1e-6
+        @test solve(MatchProblem(ric; layer...), CCCModel(; Qstar=0.0)).penetrated_area_weighted_field ≈ ggj.penetrated_area_weighted_field rtol = 1e-6
         drift = solve(MatchProblem(ric; layer...), CCCModel(; Qstar=0.05, mperp=1.2))
-        @test drift.closure === :matched && all(isfinite, drift.bpen) && drift.bpen != ggj.bpen
+        @test drift.closure === :matched && all(isfinite, drift.penetrated_area_weighted_field) && drift.penetrated_area_weighted_field != ggj.penetrated_area_weighted_field
         @test drift.match.model === CCCModel(; Qstar=0.05, mperp=1.2) && all(p -> p.Qstar == 0.05 && p.mperp == 1.2, drift.match.inner_params)
         # Without kinetic data CCC needs Q* given.
         @test_throws "give Qstar, or load kinetic profiles" solve(MatchProblem(ric; layer...), CCCModel())
@@ -507,13 +515,13 @@ include("display_check.jl")
 
     @testset "matched inner profiles: opt-in, and parity columns agree across inner models" begin
         mktempdir() do dir
-            gal = solve(equil, Galerkin(; nx=32, rpec_flag=true, cut_solution=true); nn=1, ffs_kwargs...)
+            gal = solve(equil, Galerkin(; nx=32, cut_solution=true); nn=1, ffs_kwargs...)
             prob = MatchProblem(gal; eta=1e-7, rho=1e-7, rotation=1.0)
             center = solve(prob, GGJModel()).match
             ray = solve(prob, GGJModel(; real_profiles=true)).match
             galm = solve(prob, GGJModel(; solver=:galerkin)).match
             # Δ and the penetrated field come from the rotated solve whether or not profiles are requested.
-            @test ray.deltar == center.deltar && ray.bpen == center.bpen
+            @test ray.deltar == center.deltar && ray.penetrated_area_weighted_field == center.penetrated_area_weighted_field
             @test isempty(center.inner_psi) && isempty(center.inner_xi) && isempty(center.inner_b)
             @test !isempty(ray.inner_xi) && !isempty(galm.inner_xi)
             # At ψ_s the composite ξ is the even (Δ₊) column and b the odd (Δ₋) one, so a parity swap in the
@@ -528,24 +536,55 @@ include("display_check.jl")
         end
     end
 
-    @testset "a resistive match keeps its coefficients and drops the ideal δW" begin
+    @testset "a Riccati match keeps its coefficients and publishes its matched edge response" begin
         mktempdir() do dir
             ric = solve(equil, riccati; nn=1, ffs_kwargs...)
-            @test ric.free_boundary !== nothing && !isempty(ric.delta_prime.coil)
+            @test ric.free_boundary !== nothing && !isempty(ric.delta_prime.ef)
             matched = solve(MatchProblem(ric; eta=1e-7, rho=1e-7, rotation=1.0), GGJModel())
             @test matched.closure === :matched
-            @test matched.match !== nothing && matched.bpen == matched.match.bpen
-            @test matched.wp === nothing && matched.free_boundary === nothing
+            @test matched.match !== nothing && matched.penetrated_area_weighted_field == matched.match.penetrated_area_weighted_field
             # The matched ξ is built from the Riccati solve's own outer solutions, on its stored grid.
             @test ric.basis !== nothing && size(ric.basis.xi, 3) == 2 * length(ric.surfaces) + ric.numpert_total
             @test matched.solution.basis === :unit_edge && matched.solution.psi_store == ric.basis.psi
             @test matched.solution.u_store[:, :, 1, :] == permutedims(matched.match.xi, (1, 3, 2))
             # A Riccati basis always carries its cut solution, so the composite inner profiles need no option.
             @test length(solve(MatchProblem(ric; eta=1e-7, rho=1e-7, rotation=1.0), GGJModel(; real_profiles=true)).match.inner_xi) == length(ric.surfaces)
-            # It carries no ideal δW, so no plasma response can be built from it.
-            @test_throws ErrorException plasma_response(matched)
+            # The edge response is W_P plus the big-solution edge momenta weighted by cout; the layers make it non-Hermitian.
+            ψ₀² = ric.equil.psio^2
+            @test matched.wp ≈ ric.wp + ric.delta_prime.edge_response * matched.match.cout / ψ₀² rtol = 1e-12
+            @test norm(matched.wp - matched.wp') > 1e-8 * norm(matched.wp)
+            @test matched.free_boundary.wt0 ≈ matched.wp + ric.free_boundary.wv rtol = 1e-12
+            # Its anti-Hermitian part is the dissipation in the layers. With the per-surface energy weight w read off Δ′, W·Δ′ᵀ is
+            # Hermitian and the edge momenta are κ·(W·Δ_EF)ᴴ, so Im(xᴴ·wp·x)·ψ₀² = −κ·Σ_s 2w_s·Im(Δ₊|d₊|² + Δ₋|d₋|²) for any edge x.
+            dp = ric.delta_prime
+            D = dp.raw_fixedboundary
+            ns = length(ric.surfaces)
+            W = Diagonal(repeat([real(D[2s, 1] / conj(D[1, 2s])) for s in 1:ns]; inner=2))
+            @test W * transpose(D) ≈ (W * transpose(D))' rtol = 1e-6
+            adjoint_ef = Matrix((W * dp.ef)')
+            κ = real(dot(adjoint_ef, dp.edge_response) / dot(adjoint_ef, adjoint_ef))
+            @test dp.edge_response ≈ κ * adjoint_ef rtol = 1e-6
+            x = ComplexF64[(1 + k % 3) * cis(0.7k) for k in 1:matched.numpert_total]
+            d, Δ = matched.match.cin * x, matched.match.deltar
+            layers = sum(2W[2s, 2s] * (Δ[s, 1] * abs2(d[2s-1]) + Δ[s, 2] * abs2(d[2s])) for s in 1:ns)
+            @test imag(dot(x, matched.wp * x)) * ψ₀² ≈ -κ * imag(layers) rtol = 1e-6
+            # The matched small coefficients are the inner layers' response Δ₊d₊ ∓ Δ₋d₋ (Wang et al. 2020 Eqs. 11c–d).
+            m = matched.match
+            for i in eachindex(ric.surfaces)
+                dplus, dminus = m.cin[2i-1, :], m.cin[2i, :]
+                @test m.small_coefficients[2i-1, :] ≈ m.deltar[i, 1] .* dplus .- m.deltar[i, 2] .* dminus rtol = 1e-8
+                @test m.small_coefficients[2i, :] ≈ m.deltar[i, 1] .* dplus .+ m.deltar[i, 2] .* dminus rtol = 1e-8
+            end
+            # A matched response carries only the asymptotic metrics, built from those coefficients, and drives a forcing.
+            resp = plasma_response(matched)
+            @test isempty(resp.C_delta_mn) && isempty(resp.C_resonant_area_weighted_field)
+            @test size(resp.C_delta_mn_asymptotic) == (length(resp.rational_psi), matched.numpert_total)
+            @test resp.C_delta_mn_asymptotic != plasma_response(ric).C_delta_mn_asymptotic
+            pe = perturbed_equilibrium(resp, RMPField(joinpath(@__DIR__, "..", "examples", "TJ_ideal_example", "forcing.dat")))
+            @test isempty(pe.delta_mn) && length(pe.delta_mn_asymptotic) == length(resp.rational_psi)
+            @test all(isfinite, pe.island_half_width_asymptotic)
             # A matched result is a new solution, not an outer solve to match again.
-            @test_throws ErrorException MatchProblem(matched; ideal=true)
+            @test_throws ErrorException MatchProblem(matched; eta=1e-7, rho=1e-7, rotation=1.0)
         end
     end
 
@@ -553,24 +592,61 @@ include("display_check.jl")
         mktempdir() do dir
             # A Forward result carries no Δ′ payload, so the problem is unconstructible.
             fwd = solve(equil, forward; nn=1, ffs_kwargs...)
-            @test_throws ErrorException MatchProblem(fwd; ideal=true)
+            @test_throws ErrorException MatchProblem(fwd; eta=1e-7, rho=1e-7, rotation=1.0)
             # A slab model can never close a matched solution.
-            gal = solve(equil, Galerkin(; nx=32, rpec_flag=true); nn=1, ffs_kwargs...)
-            prob = MatchProblem(gal; ideal=true)
+            gal = solve(equil, Galerkin(; nx=32); nn=1, ffs_kwargs...)
+            prob = MatchProblem(gal; eta=1e-7, rho=1e-7, rotation=1.0)
             @test_throws ErrorException solve(prob, SLAYERModel())
             # A resistive match needs every layer input.
             @test_throws "give rho and rotation" MatchProblem(gal; eta=1e-7)
             @test_throws ErrorException MatchProblem(gal; eta=fill(1e-7, length(gal.surfaces) + 1), rho=1e-7, rotation=1.0)
             # The tearing model is the solve argument, never a TearingProblem keyword.
             @test_throws MethodError TearingProblem(gal; inner_model=:ggj_ray)
-            # The ideal reference match keeps the ideal closure and replaces the solution with
-            # the bare coil columns in the identity-at-edge basis.
+            # The Galerkin solve is itself ideal-closed: its EF columns, identity at the edge, with their δW.
+            @test gal.closure === :ideal
+            @test gal.solution !== nothing && gal.solution.basis === :unit_edge
+            N = gal.numpert_total
+            @test gal.solution.u_store[:, :, 1, end] ≈ Matrix{ComplexF64}(I, N, N) atol = 1e-10
+            @test size(gal.wp) == (N, N) && norm(gal.wp - gal.wp') <= 1e-8 * norm(gal.wp)
+            # A matched Galerkin result keeps the identity-at-edge basis and publishes its complex edge response.
             matched = solve(prob, GGJModel())
-            @test matched.closure === :ideal
-            @test matched.match !== nothing
-            # The ideal reference keeps the ideal δW (only a :matched closure drops it).
-            @test matched.wp === gal.wp && matched.free_boundary === gal.free_boundary
-            @test matched.solution !== nothing && matched.solution.basis === :unit_edge
+            @test matched.closure === :matched
+            @test matched.solution.u_store[:, :, 1, end] ≈ Matrix{ComplexF64}(I, N, N) atol = 1e-10
+            ψ₀² = gal.equil.psio^2
+            F = gal.galerkin.edge_response
+            @test matched.wp ≈ gal.wp + F[:, 1:(2length(gal.surfaces))] * matched.match.cout / ψ₀² rtol = 1e-12
+            # Its free-boundary energies use the matched response with the solve's own vacuum.
+            @test matched.free_boundary.wt0 ≈ matched.wp + gal.free_boundary.wv rtol = 1e-12
+            @test isempty(plasma_response(matched).C_delta_mn)
+            @test gal.delta_prime.raw_fixedboundary != gal.delta_prime.raw_freeboundary
+            # Skipping the free-boundary solve leaves only the fixed-boundary Δ′: matching is unchanged, and tearing
+            # runs on the fixed boundary only when asked to.
+            nofree = solve(equil, Galerkin(; nx=32, free_boundary_delta_prime=false); nn=1, ffs_kwargs...)
+            @test isempty(nofree.delta_prime.raw_freeboundary) && nofree.delta_prime.freeboundary === nothing
+            @test nofree.delta_prime.raw_fixedboundary == gal.delta_prime.raw_fixedboundary && nofree.delta_prime.ef == gal.delta_prime.ef
+            @test solve(MatchProblem(nofree; eta=1e-7, rho=1e-7, rotation=1.0), GGJModel()).match.cout == matched.match.cout
+            @test_throws "free-boundary Δ′" solve(TearingProblem(nofree), SLAYERModel())
+        end
+    end
+
+    @testset "a Galerkin solve drives the plasma response like a forward solve" begin
+        mktempdir() do dir
+            fwd = solve(equil, forward; nn=1, ffs_kwargs...)
+            gal = solve(equil, Galerkin(; nx=32); nn=1, ffs_kwargs...)
+            @test gal.psilim == fwd.psilim
+            @test gal.wp ≈ fwd.wp rtol = 1e-5
+            @test gal.free_boundary.wt0 ≈ gal.wp + gal.free_boundary.wv rtol = 1e-12
+            @test gal.free_boundary.et[1] ≈ fwd.free_boundary.et[1] rtol = 1e-5
+            # The edge permeability P = Λ·L⁻¹ does not depend on the solution basis.
+            @test plasma_response(gal).permeability_flux ≈ plasma_response(fwd).permeability_flux rtol = 5e-4
+            # Without the vacuum there is no free-boundary δW to build Λ from.
+            novac = solve(equil, Galerkin(; nx=32); nn=1, merge(ffs_kwargs, Dict{Symbol,Any}(:vac_flag => false))...)
+            @test novac.wp !== nothing && novac.free_boundary === nothing
+            @test_throws "vac_flag=true" plasma_response(novac)
+            # The same holds for every integrator.
+            fwd_novac = solve(equil, forward; nn=1, merge(ffs_kwargs, Dict{Symbol,Any}(:vac_flag => false))...)
+            @test fwd_novac.free_boundary === nothing
+            @test_throws "vac_flag=true" plasma_response(fwd_novac)
         end
     end
 
@@ -657,20 +733,20 @@ include("display_check.jl")
                 "Match" => Dict{String,Any}("eta" => fill(layer.eta, n), "rho" => fill(layer.rho, n), "rotation" => fill(layer.rotation, n)))
 
             mktempdir() do dir
-                gal = solve(equil, Galerkin(; nx=32, rpec_flag=true); nn=1, wall=wall, ffs_kwargs...)
+                gal = solve(equil, Galerkin(; nx=32); nn=1, wall=wall, ffs_kwargs...)
                 # The galerkin inner model returns real-ψ profiles, so the inner profiles are compared too.
                 api = solve(MatchProblem(gal; layer...), GGJModel(; solver=:galerkin))
                 n = length(gal.surfaces)
-                sections = merge(Dict{String,Any}("Galerkin" => Dict{String,Any}("nx" => 32, "rpec_flag" => true)), match_sections(n, "galerkin"))
+                sections = merge(Dict{String,Any}("Galerkin" => Dict{String,Any}("nx" => 32)), match_sections(n, "galerkin"))
                 reference = GPEC.main([_stage_deck(dir; ffs_overrides=Dict{String,Any}("integrator" => "Galerkin"), extra_sections=sections)]).ffs
 
                 @test reference.closure === api.closure === :matched
                 @test h5open(f -> haskey(f, "Info/Runtimes/match"), joinpath(dir, "gpec.h5"))
-                @test api.bpen ≈ reference.bpen rtol = 1e-12
+                @test api.penetrated_area_weighted_field ≈ reference.penetrated_area_weighted_field rtol = 1e-12
                 @test api.match.xi ≈ reference.match.xi rtol = 1e-12
                 # The composite inner profiles need the cut solution, which Galerkin keeps only on request.
                 @test isempty(reference.match.inner_xi) && isempty(api.match.inner_xi)
-                cut = solve(equil, Galerkin(; nx=32, rpec_flag=true, cut_solution=true); nn=1, wall=wall, ffs_kwargs...)
+                cut = solve(equil, Galerkin(; nx=32, cut_solution=true); nn=1, wall=wall, ffs_kwargs...)
                 @test length(solve(MatchProblem(cut; layer...), GGJModel(; solver=:galerkin)).match.inner_xi) == n
             end
 
@@ -681,7 +757,7 @@ include("display_check.jl")
                     extra_sections=match_sections(length(ric.surfaces), "ray"))]).ffs
 
                 @test reference.closure === :matched
-                @test api.bpen ≈ reference.bpen rtol = 1e-12
+                @test api.penetrated_area_weighted_field ≈ reference.penetrated_area_weighted_field rtol = 1e-12
                 @test api.match.cout ≈ reference.match.cout rtol = 1e-12
                 @test !isempty(api.match.xi)
                 @test api.match.xi ≈ reference.match.xi rtol = 1e-12
@@ -698,7 +774,7 @@ include("display_check.jl")
                 reference = GPEC.main([_stage_deck(dir; ffs_overrides=Dict{String,Any}("integrator" => "Riccati"), extra_sections=sections)]).ffs
 
                 @test reference.closure === :matched && reference.match.model isa CCCModel{:ray} && reference.match.model.Qstar == fill(0.05, n)
-                @test api.bpen ≈ reference.bpen rtol = 1e-12
+                @test api.penetrated_area_weighted_field ≈ reference.penetrated_area_weighted_field rtol = 1e-12
                 @test api.match.cout ≈ reference.match.cout rtol = 1e-12
             end
 
@@ -724,8 +800,8 @@ include("display_check.jl")
 
             # A forward solve has no Δ′ to match against, so the deck stops at parse time instead of after the solve.
             mktempdir() do dir
-                deck_dir = _stage_deck(dir; extra_sections=Dict{String,Any}("Match" => Dict{String,Any}("ideal" => true)))
-                @test_throws "[Match] needs Δ′" GPEC.parse_deck(TOML.parsefile(joinpath(deck_dir, "gpec.toml")), deck_dir)
+                deck_dir = _stage_deck(dir; extra_sections=Dict{String,Any}("Match" => Dict{String,Any}("eta" => 1e-7, "rho" => 1e-7, "rotation" => 1.0)))
+                @test_throws "[Match] needs Δ_EF" GPEC.parse_deck(TOML.parsefile(joinpath(deck_dir, "gpec.toml")), deck_dir)
             end
 
             # A perturbed equilibrium with a wall stops at parse time.
@@ -735,6 +811,25 @@ include("display_check.jl")
                 deck_dir = _stage_deck(dir; extra_sections=walled)
                 @test_throws "without a wall" GPEC.parse_deck(TOML.parsefile(joinpath(deck_dir, "gpec.toml")), deck_dir)
             end
+
+            # Without the vacuum there is no free-boundary δW for the response, so the deck stops at parse time.
+            mktempdir() do dir
+                deck_dir = _stage_deck(dir; ffs_overrides=Dict{String,Any}("vac_flag" => false),
+                    extra_sections=Dict{String,Any}("PerturbedEquilibrium" => Dict{String,Any}("compute_singular_coupling" => true)))
+                @test_throws "[PerturbedEquilibrium] needs the free-boundary δW" GPEC.parse_deck(TOML.parsefile(joinpath(deck_dir, "gpec.toml")), deck_dir)
+            end
+        end
+
+        @testset "Riccati without the vacuum matches but has no response" begin
+            # The fixed-boundary Δ′ and Δ_EF need no vacuum and agree with the vacuum solve's; the free-boundary Δ′ is absent.
+            novac = solve(equil, Riccati(); nn=1, merge(ffs_kwargs, Dict{Symbol,Any}(:vac_flag => false))...)
+            withvac = solve(equil, Riccati(); nn=1, merge(ffs_kwargs, Dict{Symbol,Any}(:vac_flag => true))...)
+            @test novac.free_boundary === nothing && isempty(novac.delta_prime.raw_freeboundary)
+            @test novac.delta_prime.raw_fixedboundary ≈ withvac.delta_prime.raw_fixedboundary rtol = 1e-8
+            @test novac.delta_prime.ef ≈ withvac.delta_prime.ef rtol = 1e-8
+            matched = solve(MatchProblem(novac; eta=1e-7, rho=1e-7, rotation=1.0), GGJModel())
+            @test matched.closure === :matched && matched.free_boundary === nothing
+            @test_throws "free-boundary δW" plasma_response(matched)
         end
 
         @testset "modified Rutherford under [Tearing.ModifiedRutherford]" begin
