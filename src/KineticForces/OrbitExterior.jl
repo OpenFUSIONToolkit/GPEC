@@ -30,7 +30,6 @@ and imaginary parts on an (R, Z) grid over the wall's box.
   - `BR`, `Bphi`, `BZ`: (real, imaginary) interpolants of the R, ϕ and Z amplitudes in T
   - `psi_switch`: ψ_N at which the drive switches from Lagrangian to Eulerian (the control surface ψ_lim)
   - `nan_nodes`: grid nodes outside the wall where the coil field is singular, set to zero
-  - `taper`: the gauge blend across each outside stretch, `:linear` (the default) or `:sine` (see `_taper`)
 """
 struct ExteriorDrive{I}
     n::Int
@@ -39,7 +38,6 @@ struct ExteriorDrive{I}
     BZ::NTuple{2,I}
     psi_switch::Float64
     nan_nodes::Int
-    taper::Symbol
 end
 
 """
@@ -73,7 +71,7 @@ function exterior_drive(pe, c::CylindricalOrbitField, psi_switch::Float64; spaci
         end
         (cubic_interp((Rs, Zs), real.(A)), cubic_interp((Rs, Zs), imag.(A)))
     end
-    return ExteriorDrive(ffs.nlow, comps..., psi_switch, nbad ÷ 3, :linear)
+    return ExteriorDrive(ffs.nlow, comps..., psi_switch, nbad ÷ 3)
 end
 
 _ext_field(I::NTuple{2}, R, Z) = complex(I[1]((R, Z)), I[2]((R, Z)))
@@ -127,7 +125,7 @@ solution, and the action is the trapezoid sum over these nodes: Lagrangian insid
 """
 function _orbit_action_rz!(out, o::GuidingCenterOrbit, g::GuidingCenterField, c::CylindricalOrbitField, ext::ExteriorDrive,
     intr, lam::Float64, energy::Float64, mass::Float64, chrg::Float64, n::Int, lmax::Int, divxfac::Float64, flip::Bool,
-    nsample::Int; taper::Symbol=ext.taper)
+    nsample::Int; taper::Symbol=:linear)
     sol = o.sol
     τn = sol.t[end]
     v = sqrt(2 * energy / mass)

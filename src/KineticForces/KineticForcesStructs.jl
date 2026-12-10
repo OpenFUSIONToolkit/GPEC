@@ -257,7 +257,7 @@ perturbation and geometric-matrix interpolants. Equilibrium and kinetic profiles
     orbit_potential::Bool = false
     orbit_field_rz::Any = nothing
     orbit_exterior::Any = nothing
-    perturbed_state::Any = nothing
+    perturbed_state::Union{Nothing,PerturbedEquilibrium.PerturbedEquilibriumState} = nothing
     vacuum_wall::Union{Nothing,Matrix{Float64}} = nothing
 
     # θ knot grid (length mthsurf+1) read by the per-surface setup; never written after construction.

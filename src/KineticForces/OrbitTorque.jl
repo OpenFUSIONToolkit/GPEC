@@ -19,8 +19,8 @@ const ORBIT_NSAMPLE_EXTERIOR = 2048
 const ORBIT_NSCAN = 24
 # Class-scan points in √x across a segment lost at ψ_lim, for the orbits that return in (R, Z).
 const ORBIT_NSCAN_EXTERIOR = 12
-# Decay width of the profiles past ψ_N = 1 in units of each one's edge gradient length (`sol_profile`): w = L, a plain
-# exponential matched in value and slope.
+# Model assumption for f₀ past ψ_N = 1 (orbits that leave and return): each profile decays with a width equal to its edge
+# gradient length (`sol_profile`), a plain exponential matched in value and slope; the E×B frequency is held at ψ_N = 1.
 const ORBIT_SOL_WIDTH = 1.0
 const ORBIT_EDGE_TOL = 1e-3
 const ORBIT_MAXNODES = 64
@@ -129,12 +129,12 @@ end
     orbit_drive(prof, field, psi0, chrg, chi1; potential, f0type="maxwellian", ebirth=Inf) → OrbitDrive
 """
 function orbit_drive(prof, field, psi0::Float64, chrg::Float64, chi1::Float64; potential::Bool, f0type::String="maxwellian",
-    ebirth::Float64=Inf, sol_width::Float64=ORBIT_SOL_WIDTH)
+    ebirth::Float64=Inf)
     f0type in ("maxwellian", "slowingdown") || error("forb supports f0type maxwellian and slowingdown, got $f0type")
     fld = potential ? field : nothing
     return OrbitDrive(prof, fld, psi0, prof.ni_spline(psi0), prof.Ti_spline(psi0), fld === nothing ? 0.0 : _phi(fld, psi0), chrg, chi1,
         f0type == "slowingdown", ebirth,
-        (prof.ni_spline(1.0), prof.ni_deriv(1.0), prof.Ti_spline(1.0), prof.Ti_deriv(1.0), prof.omegaE_spline(1.0), sol_width))
+        (prof.ni_spline(1.0), prof.ni_deriv(1.0), prof.Ti_spline(1.0), prof.Ti_deriv(1.0), prof.omegaE_spline(1.0), ORBIT_SOL_WIDTH))
 end
 
 # Density, its ψ-derivative, temperature, its derivative and ω_E at ψ_N, continued past ψ_N = 1 by `sol_profile`.

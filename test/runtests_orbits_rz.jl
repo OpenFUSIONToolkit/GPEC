@@ -215,7 +215,7 @@ using FastInterpolations
             Rs, Zs = collect(range(extrema(lim[:, 1])...; length=80)), collect(range(extrema(lim[:, 2])...; length=120))
             comp(f) = (cubic_interp((Rs, Zs), [real(f(R, Z)) for R in Rs, Z in Zs]), cubic_interp((Rs, Zs), [imag(f(R, Z)) for R in Rs, Z in Zs]))
             BR, Bφ, BZ = comp((R, Z) -> 1e-4 * cis(Z)), comp((R, Z) -> 2e-4 * (R - 1.7) * im), comp((R, Z) -> -1e-4 * cis(R))
-            xd(ψs) = KF.ExteriorDrive(1, BR, Bφ, BZ, ψs, 0, :linear)
+            xd(ψs) = KF.ExteriorDrive(1, BR, Bφ, BZ, ψs, 0)
             # With the switch past the plasma the (R, Z) action, through the (R, Z) → (ψ, θ) inversion, is the flux one.
             for (ψ0, frac, x, σ) in ((0.5, 0.9, 10.0, 1), (0.6, 0.2, 20.0, -1))
                 lam, ek = frac * dg.bo / dg.B((ψ0, 0.0)), x * keV
