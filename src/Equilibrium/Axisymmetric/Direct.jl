@@ -668,7 +668,6 @@ function _eqfun_from_geometry(profiles, rzphi_rsquared, rzphi_offset, rzphi_nu, 
     theta_nodes = grid2d[2]
     mtheta = length(theta_nodes) - 1
     eqfun_fs_nodes = zeros(Float64, mpsi + 1, mtheta + 1, 3)
-    v = @MMatrix zeros(Float64, 2, 3)
     for ipsi in 1:(mpsi+1)
         q = profiles.q_spline.y[ipsi]
         f_val = profiles.F_spline.y[ipsi]
@@ -693,18 +692,9 @@ function _eqfun_from_geometry(profiles, rzphi_rsquared, rzphi_offset, rzphi_nu, 
                 rzphi_nu.nodal_derivs.partials[3, ipsi, itheta],
                 rzphi_jac.nodal_derivs.partials[3, ipsi, itheta]
             )
-            rfac = sqrt(max(0.0, f[1]))  # guard against spline overshoot near separatrix
-            eta = 2π * (theta_norm + f[2])
-            r = ro + rfac * cos(eta)
+            v = metric_rows(ro, theta_norm, f[1], f[2]; r2_x=fx[1], deta_x=fx[2], nu_x=fx[3], r2_y=fy[1], deta_y=fy[2], nu_y=fy[3])
+            (; rfac, r) = v
             jacfac = f[4]
-
-            v[1, 1] = (rfac > 0) ? fx[1] / (2.0 * rfac) : 0.0  # 1/(2rfac) * d(rfac)/d(psi_norm)
-            v[1, 2] = fx[2] * 2π * rfac                          # 2π*rfac * d(eta)/d(psi_norm)
-            v[1, 3] = fx[3] * r                                   # r * d(phi_s)/d(psi_norm)
-            v[2, 1] = (rfac > 0) ? fy[1] / (2.0 * rfac) : 0.0  # 1/(2rfac) d(rfac)/d(theta_new)
-            v[2, 2] = (1.0 + fy[2]) * 2π * rfac                  # 2π*rfac * d(eta)/d(theta_new)
-            v[2, 3] = fy[3] * r                                   # r * d(phi_s)/d(theta_new)
-            v33 = 2π * r
             w11 = (jacfac != 0) ? (1.0 + fy[2]) * (2π)^2 * rfac * r / jacfac : 0.0
             w12 = (jacfac * rfac != 0) ? -fy[1] * π * r / (rfac * jacfac) : 0.0
             delpsi_norm = sqrt(w11^2 + w12^2)
@@ -713,9 +703,9 @@ function _eqfun_from_geometry(profiles, rzphi_rsquared, rzphi_offset, rzphi_nu, 
             eqfun_fs_nodes[ipsi, itheta, 1] = modB
             denom = jacfac * modB^2
             if abs(denom) > 1e-20
-                numerator_2 = dot(v[1, :], v[2, :]) + q * v33 * v[1, 3]  # gyrokinetic C1
+                numerator_2 = v.v11 * v.v21 + v.v12 * v.v22 + v.v13 * v.v23 + q * v.v33 * v.v13  # gyrokinetic C1
                 eqfun_fs_nodes[ipsi, itheta, 2] = numerator_2 / denom
-                numerator_3 = v[2, 3] * v33 + q * v33^2                  # gyrokinetic C2
+                numerator_3 = v.v23 * v.v33 + q * v.v33^2                                       # gyrokinetic C2
                 eqfun_fs_nodes[ipsi, itheta, 3] = numerator_3 / denom
             else
                 eqfun_fs_nodes[ipsi, itheta, 2] = 0.0
