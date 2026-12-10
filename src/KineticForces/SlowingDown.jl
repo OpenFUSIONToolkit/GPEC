@@ -22,6 +22,21 @@ function dt_reactivity(T_keV::Real)
 end
 
 """
+    alpha_birth_rate(species, kp) → Function
+
+The D–T fusion source S(ψ_N) = n_D n_T ⟨σv⟩(T_i) in m⁻³ s⁻¹ of a resolved species set `species` with shared profiles `kp`,
+the birth rate of the alphas of [`alpha_species`](@ref). D and T are the species with (z, m) = (1, 2) and (1, 3).
+"""
+function alpha_birth_rate(species::AbstractVector{<:Equilibrium.ResolvedNTVSpecies}, kp::Equilibrium.KineticProfileSplines)
+    ions = [sp for sp in species if !sp.electron]
+    iD = findfirst(sp -> (sp.z, sp.m) == (1, 2), ions)
+    iT = findfirst(sp -> (sp.z, sp.m) == (1, 3), ions)
+    (iD === nothing || iT === nothing) && error("the alpha species needs D (z = 1, m = 2) and T (z = 1, m = 3) in ion_species")
+    nD, nT = ions[iD].profiles.ni_spline, ions[iT].profiles.ni_spline
+    return ψ -> nD(ψ) * nT(ψ) * dt_reactivity(kp.Ti_spline(ψ) / (1e3 * eV))
+end
+
+"""
     alpha_species(species, kp; ebirth=3.52e6*eV) → ResolvedNTVSpecies
 
 The fusion-alpha species (Z = 2, A = 4) of a resolved D–T species set `species` with electron and shared profiles `kp`.
@@ -39,20 +54,17 @@ D and T are the species with (z, m) = (1, 2) and (1, 3).
 function alpha_species(species::AbstractVector{<:Equilibrium.ResolvedNTVSpecies}, kp::Equilibrium.KineticProfileSplines;
     ebirth::Float64=3.52e6 * eV)
     ions = [sp for sp in species if !sp.electron]
-    iD = findfirst(sp -> (sp.z, sp.m) == (1, 2), ions)
-    iT = findfirst(sp -> (sp.z, sp.m) == (1, 3), ions)
-    (iD === nothing || iT === nothing) && error("the alpha species needs D (z = 1, m = 2) and T (z = 1, m = 3) in ion_species")
+    source = alpha_birth_rate(species, kp)
     zα, mα = 2, 4 * mp
     xs = kp.xs
     nα, Ec, nu = (zeros(length(xs)) for _ in 1:3)
     for (k, ψ) in enumerate(xs)
         ne, Te, lnΛ = kp.ne_spline(ψ), kp.Te_spline(ψ), kp.loglam_spline(ψ)
-        nD, nT = ions[iD].profiles.ni_spline(ψ), ions[iT].profiles.ni_spline(ψ)
         nz2 = sum(sp.profiles.ni_spline(ψ) * sp.z^2 for sp in ions)
         nz2a = sum(sp.profiles.ni_spline(ψ) * sp.z^2 / sp.m for sp in ions)
         Ec[k] = 14.8 * 4 * Te * (nz2a / ne)^(2 / 3)
         τs = 3 * (2π)^1.5 * ε₀^2 * mα * Te^1.5 / (ne * zα^2 * e^4 * sqrt(me) * lnΛ)
-        S = nD * nT * dt_reactivity(kp.Ti_spline(ψ) / (1e3 * eV))
+        S = source(ψ)
         nα[k] = S * τs * log1p((ebirth / Ec[k])^1.5) / 3
         vc = sqrt(2 * Ec[k] / mα)
         nu[k] = nz2 * zα^2 * e^4 * lnΛ / (4π * ε₀^2 * mα^2 * vc^3)
