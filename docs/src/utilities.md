@@ -37,6 +37,7 @@ Modules = [GeneralizedPerturbedEquilibrium.Utilities.TrappedFraction]
 The flux-surface-averaged bootstrap current ``\langle j_{bs}\cdot B\rangle`` from the Redl et al. (2021) closure, assembled as OpenFUSIONToolkit TokaMaker assembles it: exact Redl coefficients with ``L_{34}=L_{31}``, the Koh ion collisionality, NRL Coulomb logarithms floored at 10, and the trapped fraction of [Trapped fraction](#Trapped-fraction): the exact pitch-angle integral by default, or `trapped_fraction_method = LinLiuMiller()` for TokaMaker's own form.
 ψ is the poloidal flux per radian, increasing from the axis to the edge, so ``\psi = \psi_o\hat\psi``; ``I(\psi)=RB_\phi`` is signed and the result is co-directed with the equilibrium ``\langle j\cdot B\rangle`` of the same convention.
 Temperatures are in eV and densities in m⁻³.
+`bootstrap_current` evaluates a grid of surfaces with second-order finite-difference profile gradients, as TokaMaker does; `bootstrap_current_surface` evaluates one surface with the gradients of the profile splines, which agree with the grid result to within the finite-difference error.
 See Redl et al., Phys. Plasmas **28**, 022502 (2021).
 
 ```@autodocs

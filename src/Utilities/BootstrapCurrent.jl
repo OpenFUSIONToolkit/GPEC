@@ -229,7 +229,8 @@ end
     bootstrap_current_surface(equil, psi_N, kinetic=equil.kinetic; trapped_fraction_method=HirshmanSigmar(), Z_dom=1) -> NamedTuple
 
 Redl ⟨j_bs·B⟩ on the single surface `psi_N` ∈ (0, 1), as [`bootstrap_current`](@ref) assembles it but with the profile gradients taken
-from the cubic splines of the kinetic columns, so no grid of neighbouring surfaces is needed. Returns `jdotB` [T A/m²], `jphi_bs` [A/m²],
+from the cubic splines of the kinetic columns, so no grid of neighbouring surfaces is needed. The spline gradient differs from the
+second-order finite difference of `bootstrap_current` by that difference's O(h²) error, largest where the profiles are steep. Returns `jdotB` [T A/m²], `jphi_bs` [A/m²],
 `f_t`, `nu_e_star`, `nu_i_star`, `Z_eff`, `L31`, `L32`, `L34`, `alpha` and the surface geometry `geometry` of [`surface_moments`](@ref).
 """
 function bootstrap_current_surface(equil, psi_N::Real, kinetic=equil.kinetic; trapped_fraction_method::TrappedFractionMethod=HirshmanSigmar(), Z_dom::Real=1)

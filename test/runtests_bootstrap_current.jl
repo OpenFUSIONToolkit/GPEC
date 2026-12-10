@@ -111,7 +111,7 @@ using GeneralizedPerturbedEquilibrium
         # One surface with spline gradients agrees with the profile's finite differences on a fine grid
         xf = collect(range(0.05, 0.95; length=361))
         rf = BC.bootstrap_current(equil; psi_N=xf)
-        for k in (61, 181, 301)
+        for k in (61, 181, 301, 353)   # ψ_N = 0.2, 0.5, 0.8 and 0.93, the last in the pedestal
             s1 = BC.bootstrap_current_surface(equil, xf[k])
             @test s1.f_t == rf.f_t[k]
             @test s1.jdotB ≈ rf.jdotB[k] rtol = 1e-2
