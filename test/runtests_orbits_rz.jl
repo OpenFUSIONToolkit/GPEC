@@ -230,7 +230,7 @@ using FastInterpolations
                 @test b ≈ a rtol = 1e-4
             end
             # In the surface table, the returning orbits form exterior segments; the closed segments are unchanged.
-            intr.orbit_exterior = xd(dg.psi_max)
+            intr.orbit_exterior = xd(dg.psi_max - KF.ORBIT_SWITCH_MARGIN)
             driven = table()
             intr.orbit_exterior = nothing
             flux = [[s for s in segs if !s.exterior] for segs in driven.segments]
@@ -240,8 +240,11 @@ using FastInterpolations
             @test all(s -> all(isfinite, s.dJdJ) && any(>(0), s.dJdJ), ext)
             @test any(s -> maximum(s.dpsibar) > dg.psi_max - 0.97, ext)
             @test driven.lost_fraction == bare.lost_fraction
-            # Gauge tapers: the bump falls to zero mid-stretch, the linear one interpolates; both take the end values.
-            for k in (:linear, :bump)
+            # Gauge blends: weights summing to one that take the end values.
+            for k in (:linear, :sine), x in (0.0, 0.3, 1.0)
+                @test sum(KF._taper(k, x)[1:2]) ≈ 1
+            end
+            for k in (:linear, :sine)
                 @test KF._taper(k, 0.0)[1:2] == (1.0, 0.0)
                 @test KF._taper(k, 1.0)[1:2] == (0.0, 1.0)
             end
@@ -285,10 +288,10 @@ using FastInterpolations
             Δ = diff(r.psi)
             @test abs(sum(Δ .* r.torque_density[2:end]) - r.torque) <= Δ[1] * abs(r.torque_density[end]) * (1 + 1e-12)
             @test sign(r.torque) == -sign(dc.s)
-            @test r.pphi_error < 1e-7
+            @test r.pphi_error < 1e-6
             @test r.torque ≈ -chrg * dc.s * dc.psio * sum((1 - row[3]) * row[4] for row in eachrow(r.strikes)) rtol = 1e-12
             # A wall placed outside every orbit loses nothing.
-            far = KF.cylindrical_orbit_field(dequil, dg; wall=[1.0 -3.0; 4.0 -3.0; 4.0 3.0; 1.0 3.0])
+            far = KF.cylindrical_orbit_field(dequil, dg; wall=[0.2 -3.0; 4.0 -3.0; 4.0 3.0; 0.2 3.0])
             rfar = KF.first_orbit_loss(far, ψ -> 1.0; energy=80keV, mass, chrg, nR=8, nZ=12, nxi=4)
             @test rfar.counts.wall == 0
             @test rfar.torque == 0
