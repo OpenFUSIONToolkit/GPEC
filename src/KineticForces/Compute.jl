@@ -372,6 +372,14 @@ function compute_torque_all_methods!(state::KineticForcesState, intr::KineticFor
         wall = orbit_wall(equil; fallback=intr.vacuum_wall)
         wall === nothing && @warn "forb: no wall (a g-file limiter enclosing the plasma, or a [Wall] shape); orbits reaching ψ_lim are lost there"
         intr.orbit_field_rz = wall === nothing ? nothing : cylindrical_orbit_field(equil, intr.orbit_field; wall)
+        pe = intr.perturbed_state
+        if intr.orbit_field_rz !== nothing && pe !== nothing
+            if isempty(pe.response_b_rootarea)
+                @warn "forb: no free-boundary response, so no field outside ψ_lim; orbits that cross it are not followed back"
+            else
+                intr.orbit_exterior = exterior_drive(pe, intr.orbit_field_rz, intr.orbit_field.psi_max)
+            end
+        end
     end
 
     for entry in METHOD_REGISTRY

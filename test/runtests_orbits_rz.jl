@@ -209,6 +209,58 @@ using FastInterpolations
         @test all(abs(wall(r[1:2])) < 1e-8 for r in eachrow(walled.wall_strikes))
         @test isnan(walled.exterior_psi_max) || walled.exterior_psi_max > dg.psi_max
 
+        @testset "orbits that cross ψ_lim and return are driven" begin
+            # A synthetic exterior field on an (R, Z) grid over the limiter box, and a displacement for the gauge term.
+            intr.xs_m = [cubic_interp(ψg, Series(ComplexF64[ψ * (1 - ψ) * (m == 2 ? 1e-2 : 1e-3) for ψ in ψg, m in 1:4]); extrap=ExtendExtrap())]
+            Rs, Zs = collect(range(extrema(lim[:, 1])...; length=80)), collect(range(extrema(lim[:, 2])...; length=120))
+            comp(f) = (cubic_interp((Rs, Zs), [real(f(R, Z)) for R in Rs, Z in Zs]), cubic_interp((Rs, Zs), [imag(f(R, Z)) for R in Rs, Z in Zs]))
+            BR, Bφ, BZ = comp((R, Z) -> 1e-4 * cis(Z)), comp((R, Z) -> 2e-4 * (R - 1.7) * im), comp((R, Z) -> -1e-4 * cis(R))
+            xd(ψs) = KF.ExteriorDrive(1, BR, Bφ, BZ, ψs, 0, :linear)
+            # With the switch past the plasma the (R, Z) action, through the (R, Z) → (ψ, θ) inversion, is the flux one.
+            for (ψ0, frac, x, σ) in ((0.5, 0.9, 10.0, 1), (0.6, 0.2, 20.0, -1))
+                lam, ek = frac * dg.bo / dg.B((ψ0, 0.0)), x * keV
+                o = KF.guiding_center_orbit(dg, ψ0, lam, ek, σ; mass, chrg, theta0=0.0, rtol=1e-10)
+                orz = KF.guiding_center_orbit_rz(dc, dg.R((ψ0, 0.0)), dg.Z((ψ0, 0.0)), lam, ek, σ; mass, chrg, rtol=1e-10)
+                @test o.status == orz.status
+                flip = o.status == :passing && o.dir_theta > 0
+                a, b = zeros(5), zeros(5)
+                buf = (dbob=zeros(ComplexF64, 4), divx=zeros(ComplexF64, 4), A=zeros(ComplexF64, 1024), u=zeros(6))
+                KF._orbit_action!(a, o, dg, intr, lam, 1, 2, 1.0, flip, buf)
+                KF._orbit_action_rz!(b, orz, dg, dc, xd(2.0), intr, lam, ek, mass, chrg, 1, 2, 1.0, flip, 1024)
+                @test b ≈ a rtol = 1e-4
+            end
+            # In the surface table, the returning orbits form exterior segments; the closed segments are unchanged.
+            intr.orbit_exterior = xd(dg.psi_max)
+            driven = table()
+            intr.orbit_exterior = nothing
+            flux = [[s for s in segs if !s.exterior] for segs in driven.segments]
+            @test all(all(same.(a, b)) for (a, b) in zip(bare.segments, flux))
+            ext = [s for segs in driven.segments for s in segs if s.exterior]
+            @test !isempty(ext)
+            @test all(s -> all(isfinite, s.dJdJ) && any(>(0), s.dJdJ), ext)
+            @test any(s -> maximum(s.dpsibar) > dg.psi_max - 0.97, ext)
+            @test driven.lost_fraction == bare.lost_fraction
+            # Gauge tapers: the bump falls to zero mid-stretch, the linear one interpolates; both take the end values.
+            for k in (:linear, :bump)
+                @test KF._taper(k, 0.0)[1:2] == (1.0, 0.0)
+                @test KF._taper(k, 1.0)[1:2] == (0.0, 1.0)
+            end
+        end
+
+        @testset "profiles past ψ_N = 1" begin
+            # Matched in value and slope at the edge, positive, and decaying as e^{−x/w} far out.
+            y1, dy1 = 2.0, -40.0
+            for wfac in (0.5, 1.0, 2.0)
+                @test KF.sol_profile(y1, dy1, 0.0, wfac) == (y1, dy1)
+                h = 1e-6
+                @test (KF.sol_profile(y1, dy1, 2h, wfac)[1] - KF.sol_profile(y1, dy1, h, wfac)[1]) / h ≈ KF.sol_profile(y1, dy1, 1.5h, wfac)[2] rtol = 1e-6
+                y, dy = KF.sol_profile(y1, dy1, 1.0, wfac)
+                @test y > 0
+                @test dy / y ≈ -1 / (wfac * y1 / -dy1) rtol = 1e-8
+            end
+            @test KF.sol_profile(y1, 3.0, 0.2, 1.0) == (y1, 0.0)
+        end
+
         @testset "prompt loss and the torque of its return current" begin
             # A uniform source of 80 keV deuterons inside the last closed flux surface, on a coarse birth grid.
             r = KF.first_orbit_loss(dc, ψ -> 1.0; energy=80keV, mass, chrg, nR=16, nZ=24, nxi=6)

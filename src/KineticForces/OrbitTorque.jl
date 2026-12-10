@@ -12,8 +12,16 @@ const ORBIT_U_MAX = 6.5
 const ORBIT_U_MIN = 0.02
 # Uniform time samples per orbit period for δJ_ℓ (the integrand is periodic, so the trapezoid is spectral).
 const ORBIT_NSAMPLE = 256
+# Time samples for an orbit that crosses ψ_lim: its Lagrangian amplitude just inside ψ_lim is rough at the closely spaced
+# rational surfaces, and 2048 samples bring |δJ_ℓ|² to ~1 % where 256 leave tens of per cent.
+const ORBIT_NSAMPLE_EXTERIOR = 2048
 # Class-scan points in √x per pitch and sign, the class-edge bisection width as a fraction of umax, and the node cap per segment.
 const ORBIT_NSCAN = 24
+# Class-scan points in √x across a segment lost at ψ_lim, for the orbits that return in (R, Z).
+const ORBIT_NSCAN_EXTERIOR = 12
+# Decay width of the profiles past ψ_N = 1 in units of each one's edge gradient length (`sol_profile`): w = L, a plain
+# exponential matched in value and slope.
+const ORBIT_SOL_WIDTH = 1.0
 const ORBIT_EDGE_TOL = 1e-3
 const ORBIT_MAXNODES = 64
 # Fixed t nodes per segment on which the pitch interpolation runs.
@@ -45,6 +53,7 @@ One closed-class interval [`ua`, `ub`] in √x of a (pitch, sign of v∥) column
   - `gpsi`: the drive factor sgn(r)·∂ψ̄/∂ψ₀ at fixed (E, μ), r = (∂P_φ/∂ψ₀)/(−Z e s psio); 1 at zero width
   - `measure`: |r|, the phase-space measure relative to zero orbit width (it cancels from the torque except for its sign)
   - `weight`: 1/(crossings of the launch section per period): ½ for a banana, 1 for a passing orbit
+  - `exterior`: the orbits cross the control surface and return, followed in (R, Z) with the exterior drive
 
 The eight-argument constructor gives the surface drive (ψ̄ = ψ₀, unit factors) and the class weight.
 """
@@ -61,8 +70,11 @@ struct OrbitSegment
     gpsi::Vector{Float64}
     measure::Vector{Float64}
     weight::Float64
+    exterior::Bool
 end
 
+OrbitSegment(passing, dir, ua, ub, u, wb, wd, dJdJ, dpsibar, gpsi, measure, weight) =
+    OrbitSegment(passing, dir, ua, ub, u, wb, wd, dJdJ, dpsibar, gpsi, measure, weight, false)
 OrbitSegment(passing, dir, ua, ub, u, wb, wd, dJdJ) =
     OrbitSegment(passing, dir, ua, ub, u, wb, wd, dJdJ, zeros(length(u)), ones(length(u)), ones(length(u)), passing ? 1.0 : 0.5)
 
@@ -80,6 +92,8 @@ normalized like the surface path's numerator so that it reduces to (ω_E + ω_*n
   - `psi0`, `n0`, `T0`, `phi0`: launch surface, its density, temperature (J) and potential (V)
   - `chrg`, `chi1`: species charge (C) and 2π·psio
   - `slowing`: slowing-down distribution with birth energy `ebirth` (J); Maxwellian otherwise
+  - `edge`: the profiles past ψ_N = 1, where an orbit that crosses the separatrix can average ([`sol_profile`](@ref)):
+    n, n′, T, T′ and ω_E at ψ_N = 1, and the decay width as a multiple of each gradient length
 """
 struct OrbitDrive{K,G}
     prof::K
@@ -92,28 +106,61 @@ struct OrbitDrive{K,G}
     chi1::Float64
     slowing::Bool
     ebirth::Float64
+    edge::NTuple{6,Float64}
+end
+
+"""
+    sol_profile(y1, dy1, x, wfac) → (y, y′)
+
+A profile past ψ_N = 1 (x = ψ_N − 1 ≥ 0) matched in value `y1` and slope `dy1` at x = 0:
+y = y₁ exp[−x/w − (1/L − 1/w)L(1 − e^{−x/L})], with L = −y₁/y′₁ the edge gradient length and w = `wfac`·L, so it decays as
+e^{−x/w} far out. A profile not falling at the edge (y′₁ ≥ 0) is held at y₁.
+"""
+function sol_profile(y1::Float64, dy1::Float64, x::Float64, wfac::Float64)
+    dy1 < 0 || return (y1, 0.0)
+    L = -y1 / dy1
+    w = wfac * L
+    ex = exp(-x / L)
+    y = y1 * exp(-x / w - (1 / L - 1 / w) * L * (1 - ex))
+    return (y, y * (-1 / w - (1 / L - 1 / w) * ex))
 end
 
 """
     orbit_drive(prof, field, psi0, chrg, chi1; potential, f0type="maxwellian", ebirth=Inf) → OrbitDrive
 """
 function orbit_drive(prof, field, psi0::Float64, chrg::Float64, chi1::Float64; potential::Bool, f0type::String="maxwellian",
-    ebirth::Float64=Inf)
+    ebirth::Float64=Inf, sol_width::Float64=ORBIT_SOL_WIDTH)
     f0type in ("maxwellian", "slowingdown") || error("forb supports f0type maxwellian and slowingdown, got $f0type")
     fld = potential ? field : nothing
     return OrbitDrive(prof, fld, psi0, prof.ni_spline(psi0), prof.Ti_spline(psi0), fld === nothing ? 0.0 : _phi(fld, psi0), chrg, chi1,
-        f0type == "slowingdown", ebirth)
+        f0type == "slowingdown", ebirth,
+        (prof.ni_spline(1.0), prof.ni_deriv(1.0), prof.Ti_spline(1.0), prof.Ti_deriv(1.0), prof.omegaE_spline(1.0), sol_width))
+end
+
+# Density, its ψ-derivative, temperature, its derivative and ω_E at ψ_N, continued past ψ_N = 1 by `sol_profile`.
+function _drive_profiles(d::OrbitDrive, ψ::Float64)
+    p = d.prof
+    ψ <= 1 && return (p.ni_spline(ψ), p.ni_deriv(ψ), p.Ti_spline(ψ), p.Ti_deriv(ψ), p.omegaE_spline(ψ))
+    n1, dn1, T1, dT1, we1, wfac = d.edge
+    nb, dn = sol_profile(n1, dn1, ψ - 1, wfac)
+    Tb, dT = sol_profile(T1, dT1, ψ - 1, wfac)
+    return (nb, dn, Tb, dT, we1)
+end
+
+# Φ(ψ_N) of the orbit, continued linearly past the last knot of the field as in the (R, Z) pusher.
+function _drive_phi(g::GuidingCenterField, ψ::Float64)
+    ψp = last(g.B.grids[1])
+    ψ <= ψp && return _phi(g, ψ)
+    return _phi(g, ψp) + g.phi(ψp; deriv=DerivOp(1)) * (ψ - ψp)
 end
 
 # Normalized drive times f̂ at launch energy x = E_k/T₀, for an orbit with ψ̄ = ψ₀ + dψ̄ and drive factor gs (no x^{5/2}).
 function (d::OrbitDrive)(x::Float64, dpsibar::Float64, gs::Float64)
     ψ = d.psi0 + dpsibar
-    p = d.prof
-    nb, Tb = p.ni_spline(ψ), p.Ti_spline(ψ)
-    wn = -twopi * Tb * p.ni_deriv(ψ) / (d.chrg * d.chi1 * nb)
-    wt = -twopi * p.Ti_deriv(ψ) / (d.chrg * d.chi1)
-    we = p.omegaE_spline(ψ)
-    xbar = (x * d.T0 + (d.field === nothing ? 0.0 : d.chrg * (d.phi0 - _phi(d.field, ψ)))) / Tb
+    nb, dn, Tb, dT, we = _drive_profiles(d, ψ)
+    wn = -twopi * Tb * dn / (d.chrg * d.chi1 * nb)
+    wt = -twopi * dT / (d.chrg * d.chi1)
+    xbar = (x * d.T0 + (d.field === nothing ? 0.0 : d.chrg * (d.phi0 - _drive_phi(d.field, ψ)))) / Tb
     xbar > 0 || return 0.0
     scale = gs * (nb / d.n0) * (d.T0 / Tb)^2.5
     d.slowing || return scale * exp(-xbar) * (we + wn + wt * (xbar - 1.5))
@@ -163,7 +210,7 @@ Guiding-center orbit segments on one flux surface.
     (each segment weighted by the share of its nodes that do); `NaN` when not computed
   - `exterior_fraction`: with a wall, the shares of the same phase space whose lost orbits, followed in (R, Z) past the
     control surface, return to close (trapped or passing), strike the wall, or leave the ψ grid; `NaN`s without a wall.
-    Diagnostic only: these orbits still carry no torque
+    With the field outside ψ_lim (`intr.orbit_exterior`) the returning orbits are driven and form the exterior segments
   - `exterior_psi_max`: largest ψ_N reached by a returning orbit; `NaN` when none returns
   - `wall_strikes`: one row (R, Z, share of the launch phase space) per sampled wall strike
 """
@@ -201,7 +248,10 @@ Below the response's first surface ψ_low (above the axis when it starts at `qlo
 ∇·ξ⊥ is its ψ_low value times (ψ/ψ_low)^{|m|/2}, the r^|m| of a field regular on axis.
 δJ_ℓ = R₀∮dτ [w²∇·ξ⊥ + (w² − ½λB/B₀)δB/B] e^{−in(2πζ − ⟨φ̇⟩t)} e^{−iℓω_b t}, with w = v∥/v and ζ = (φ − ν)/2π the
 straight-field-line toroidal angle, so the resonance is Ω = ℓω_b − n⟨φ̇⟩. With `potential`, `g` carries Φ and ω_E is
-part of ⟨φ̇⟩, so it is taken out of `wd`. Lost and axis segments carry nothing. Each sample also carries ψ̄, the drive
+part of ⟨φ̇⟩, so it is taken out of `wd`. Axis segments carry nothing, and lost ones nothing unless `intr.orbit_exterior` is
+set: then the orbits of a lost segment are followed in (R, Z) past ψ_lim and those that return to close form exterior
+segments of their own, driven by [`_orbit_action_rz!`](@ref) and averaging the profiles continued past ψ_N = 1
+([`sol_profile`](@ref)); those that strike the wall or leave the ψ grid carry nothing. Each sample also carries ψ̄, the drive
 factor ∂ψ̄/∂ψ₀ at fixed (E, μ) from status-only orbits at ψ₀ ± `ORBIT_DPSI` (shorter steps where one changes class),
 and the launch measure (see [`OrbitSegment`](@ref)). A finite `ebirth` (J) caps the energy range at the birth energy, √x ≤ √(ebirth/T_s).
 """
@@ -219,7 +269,8 @@ function orbit_surface_table(g::GuidingCenterField, geo::BounceGeometry, intr, p
     Bθ0 = g.B((psi, theta0))
     lost_w, core_w, all_w = zeros(nl), zeros(nl), zeros(nl)
     coreshare = Ref(0.0)
-    rz = intr.orbit_field_rz
+    rz, xdrive = intr.orbit_field_rz, intr.orbit_exterior
+    R0, Z0 = g.R((psi, theta0)), g.Z((psi, theta0))
     ext_w, ext_max, strikes = [zeros(3) for _ in 1:nl], Ref(NaN), Tuple{Int,Float64,Float64,Float64}[]
     for il in 1:nl
         geo.valid[il] || continue
@@ -237,6 +288,21 @@ function orbit_surface_table(g::GuidingCenterField, geo::BounceGeometry, intr, p
                 return guiding_center_orbit(g, ψn, lam * ek / ekn, ekn, sv; mass, chrg, theta0, rtol=ORBIT_RTOL, dense=false)
             end
             measure(u) = launch_measure(g, psi, theta0, lam, u^2 * T_s, sv; mass, chrg)
+            action!(dj, o, x) = _orbit_action!(dj, o, g, intr, lam, n, lmax, divxfac, o.status == :passing && o.dir_theta > 0, buf)
+            # The same orbits in (R, Z), past ψ_lim to the wall, for the segments lost in flux coordinates.
+            rzorbit(u; dense=true) = guiding_center_orbit_rz(rz, R0, Z0, lam, u^2 * T_s, sv; mass, chrg, rtol=ORBIT_RTOL, dense)
+            rzcode(o) = o === nothing ? Int8(-1) : o.status == :trapped ? Int8(1) : o.status == :passing ? Int8(2) : Int8(3)
+            function rzneighbour(u, δ)
+                ψn = psi + δ
+                g.psi_min < ψn < g.psi_max || return nothing
+                ek = u^2 * T_s
+                ekn = ek + (potential ? chrg * (_phi(g, psi) - _phi(g, ψn)) : 0.0)
+                ekn > 0 || return nothing
+                return guiding_center_orbit_rz(rz, g.R((ψn, theta0)), g.Z((ψn, theta0)), lam * ek / ekn, ekn, sv; mass, chrg, rtol=ORBIT_RTOL,
+                    dense=false)
+            end
+            rzaction!(dj, o, x) = _orbit_action_rz!(dj, o, g, rz, xdrive, intr, lam, x * T_s, mass, chrg, n, lmax, divxfac,
+                o.status == :passing && o.dir_theta > 0, max(nsample, ORBIT_NSAMPLE_EXTERIOR))
             function orbit(u; dense=true)
                 o = gco(u; dense)
                 o !== nothing && o.status == :unclosed && (o = gco(u; dense, tau_max=2e4 * ORBIT_TAU_RETRY))
@@ -251,9 +317,21 @@ function orbit_surface_table(g::GuidingCenterField, geo::BounceGeometry, intr, p
                     lost_w[il] += w
                     rz === nothing || _exterior_split!(ext_w[il], strikes, ext_max, il, rz, g, psi, theta0, lam, sv, ua, ub, w, T_s, mass, chrg, fhat)
                 end
+                if c == 3 && xdrive !== nothing
+                    # Lost at ψ_lim in flux coordinates: followed in (R, Z), the orbits that return form their own segments.
+                    for (va, vb, cr) in _class_segments(u -> rzcode(rzorbit(u; dense=false)), u -> rzcode(rzorbit(u; dense=false)), ub, zeros(Int, 8);
+                        umin=ua, nscan=ORBIT_NSCAN_EXTERIOR)
+                        cr in (1, 2) || continue
+                        seg = _sample_segment(rzorbit, rzneighbour, measure, rzaction!, psi, cr == 2, va, vb, lam, q, welec, potential, n,
+                            lmax, nenergy, energy_tol, nstatus, coreshare, intr.psilow; exterior=true)
+                        seg === nothing && continue
+                        push!(segments[il], seg)
+                        core_w[il] += densw(va, vb) * coreshare[]
+                    end
+                end
                 c in (1, 2) || continue
-                seg = _sample_segment(orbit, neighbour, measure, c == 2, ua, ub, lam, q, welec, potential, n, lmax, divxfac, g, intr, buf,
-                    nenergy, energy_tol, nstatus, coreshare)
+                seg = _sample_segment(orbit, neighbour, measure, action!, psi, c == 2, ua, ub, lam, q, welec, potential, n, lmax,
+                    nenergy, energy_tol, nstatus, coreshare, intr.psilow)
                 seg === nothing && continue
                 push!(segments[il], seg)
                 core_w[il] += w * coreshare[]
@@ -302,12 +380,12 @@ function _exterior_split!(acc, strikes, ext_max, il, rz, g, psi, theta0, lam, sv
     return nothing
 end
 
-# Class segments [(ua, ub, code)] of one column in √x ∈ [0, umax]: a scan with `cls`, then bisection of each class change with `edge`.
-function _class_segments(cls, edge, umax::Float64, nstatus)
-    scan = range(ORBIT_U_MIN, umax, ORBIT_NSCAN)
+# Class segments [(ua, ub, code)] of one column in √x ∈ [umin, umax]: a scan with `cls`, then bisection of each class change with `edge`.
+function _class_segments(cls, edge, umax::Float64, nstatus; umin::Float64=0.0, nscan::Int=ORBIT_NSCAN)
+    scan = range(max(umin, ORBIT_U_MIN), umax, nscan)
     c = map(cls, scan)
     foreach(ci -> ci >= 0 && (nstatus[ci+1] += 1), c)
-    edges, codes = [0.0], [c[1]]
+    edges, codes = [umin], [c[1]]
     for j in 2:length(scan)
         c[j] == c[j-1] && continue
         lo, hi = scan[j-1], scan[j]
@@ -323,8 +401,8 @@ function _class_segments(cls, edge, umax::Float64, nstatus)
 end
 
 # Orbit quantities on one closed segment, refined until a spline through every other node reproduces the rest.
-function _sample_segment(orbit, neighbour, measure, passing::Bool, ua, ub, lam, q, welec, potential, n, lmax, divxfac, g, intr, buf,
-    nenergy, energy_tol, nstatus, coreshare)
+function _sample_segment(orbit, neighbour, measure, action!, psi0::Float64, passing::Bool, ua, ub, lam, q, welec, potential, n, lmax,
+    nenergy, energy_tol, nstatus, coreshare, psilow::Float64; exterior::Bool=false)
     nh = 2 * lmax + 1
     incore = Dict{Float64,Bool}()
     cls = passing ? :passing : :trapped
@@ -338,7 +416,7 @@ function _sample_segment(orbit, neighbour, measure, passing::Bool, ua, ub, lam, 
         end
         x = u^2
         dj = zeros(nh)
-        _orbit_action!(dj, o, g, intr, lam, n, lmax, divxfac, passing && o.dir_theta > 0, buf)
+        action!(dj, o, x)
         wd = (-o.wphi + (passing ? o.dir_theta * q * o.wb : 0.0) - (potential ? welec : 0.0)) / x
         # ∂ψ̄/∂ψ₀ at fixed (E, μ): each side takes the largest step of ORBIT_DPSI_STEPS whose neighbour keeps the class; a
         # three-point difference where both sides do, else one-sided, else the sample is dropped.
@@ -360,8 +438,8 @@ function _sample_segment(orbit, neighbour, measure, passing::Bool, ua, ub, lam, 
         end
         (isnan(hp) || isnan(hm)) && (nstatus[7] += 1)
         r = measure(u)
-        incore[u] = o.psi_range[1] < intr.psilow
-        samples[u] = (o.wb / u, wd, dj, passing ? Int(o.dir_theta) : 0, o.psibar - o.sol.u[1][1], sign(r) * dψ, abs(r), o.ncross)
+        incore[u] = o.psi_range[1] < psilow
+        samples[u] = (o.wb / u, wd, dj, passing ? Int(o.dir_theta) : 0, o.psibar - psi0, sign(r) * dψ, abs(r), o.ncross)
         return nothing
     end
     foreach(sample!, orbit_energy_nodes(max(ua, ORBIT_U_MIN), ub, max(nenergy, 7)))
@@ -397,7 +475,8 @@ function _sample_segment(orbit, neighbour, measure, passing::Bool, ua, ub, lam, 
     nstatus[8] += count(!=(ncs), nc)
     coreshare[] = count(u -> incore[u], us) / length(us)
     col(k) = [samples[u][k] for u in us]
-    return OrbitSegment(passing, dir, ua, ub, us, col(1), col(2), reduce(vcat, [samples[u][3]' for u in us]), col(5), col(6), col(7), 1 / ncs)
+    return OrbitSegment(passing, dir, ua, ub, us, col(1), col(2), reduce(vcat, [samples[u][3]' for u in us]), col(5), col(6), col(7), 1 / ncs,
+        exterior)
 end
 
 # |δJ_ℓ|² of one orbit for ℓ = -lmax:lmax (the surface path's labels; `flip` maps them to −ℓ along the orbit).
@@ -477,7 +556,7 @@ function calculate_orbit(tab::OrbitSurfaceTable, n::Int, l::Int, q::Float64, eps
     t = orbit_energy_nodes(0.0, 1.0, ORBIT_NT)
     keep(seg) = !(classes == :passing && !seg.passing) && !(classes == :trapped && seg.passing)
     # Per pitch node: segment signature, and per segment [u_a; u_b; ω_b/√x, wd, |δJ_ℓ|², ψ̄ − ψ₀, drive factor on the t nodes].
-    sig = [[(seg.passing, seg.dir, seg.weight) for seg in tab.segments[il]] for il in 1:nl]
+    sig = [[(seg.passing, seg.dir, seg.weight, seg.exterior) for seg in tab.segments[il]] for il in 1:nl]
     rows = map(1:nl) do il
         map(tab.segments[il]) do seg
             # Smooth frequencies are cubic; |δJ_ℓ|², ψ̄ − ψ₀ and the drive factor are PCHIP so a step in them cannot ring.
@@ -500,7 +579,7 @@ function calculate_orbit(tab::OrbitSurfaceTable, n::Int, l::Int, q::Float64, eps
     function kernel(λ)
         gr = groups[clamp(searchsortedlast([g.λa for g in groups], λ), 1, length(groups))]
         total = zero(ComplexF64)
-        for (j, (passing, dir, weight)) in enumerate(gr.sig)
+        for (j, (passing, dir, weight, _)) in enumerate(gr.sig)
             r = gr.segs[j](λ)
             ua, ub = max(r[1], 0.0), r[2]
             ub > ua || continue
