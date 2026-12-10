@@ -207,7 +207,7 @@ using FastInterpolations: cubic_interp, CubicFit, LinearBinarySearch, Series, Ex
         kctrl = FFS.ForceFreeStatesControl(; qlow=1.5, singfac_min=1e-4, kinetic=FFS.TestKineticMatrices(; scale=1.0))
         @test (@test_logs FFS.sing_min!(intr, kctrl, equil)) == pr.xs[1]
         ctrl = FFS.ForceFreeStatesControl(; qlow=1.5, singfac_min=1e-4)
-        @test_logs (:warn, r"lands on the q=1.5000 rational surface") match_mode=:any FFS.sing_min!(intr, ctrl, equil)
+        @test_logs (:warn, r"lands on the q=1.5000 rational surface") match_mode = :any FFS.sing_min!(intr, ctrl, equil)
         @test intr.psilow ≈ pr.xs[1] + 1e-4 / abs(2 * intr.sing[1].q1)
         FFS.remove_singular_surfs!(intr; psimin=intr.psilow)
         @test intr.msing == 0
