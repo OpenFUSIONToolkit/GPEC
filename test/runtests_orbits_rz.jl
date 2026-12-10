@@ -221,6 +221,7 @@ using FastInterpolations
             @test r.birth_rate[end] ≈ V rtol = 0.05
             @test 0 < c.wall < total
             @test r.loss_rate[end] ≈ c.wall rtol = 1e-12
+            @test c.wall <= r.crossing <= c.wall + c.confined
             @test sum(r.strikes[:, 4]) ≈ c.wall rtol = 1e-12
             @test all(abs(wall(row[1:2])) < 1e-8 for row in eachrow(r.strikes))
             # The torque is the integral of its density, counter to the plasma current (I_p along +φ when s > 0),
