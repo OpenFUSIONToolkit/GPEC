@@ -36,7 +36,7 @@ transport width and `W_b` the ion banana width, both in the `(r − r_s)/r_s` re
 """
 function fitzpatrick_bootstrap_term(D_B::Real, D_I::Real, K::Real, W_d::Real, W_b::Real, w::Real; model::Symbol=:mercier_power)
     x = w / K
-    rs_delta = 2 * FITZPATRICK_I2 * D_B * (x / (x^2 + W_d^2) + x / (x^2 + 28 * W_b^2))
+    rs_delta = 2 * FITZPATRICK_I2 * D_B * (x / (x^2 + W_d^2) + x / (x^2 + 28 * W_b^2))   # Urso et al. (2010) Eq. 1
     return classical_term(K^(-2 * sqrt(-D_I)) * rs_delta, D_I, w; model)
 end
 

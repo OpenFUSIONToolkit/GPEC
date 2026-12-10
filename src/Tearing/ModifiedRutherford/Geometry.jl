@@ -69,6 +69,8 @@ Bootstrap coefficient of Fitzpatrick (2023) Eq. 14.197, `D_B = q μ₀ R₀³ �
 the magnetic axis [m], `I = F = R B_φ` [T m], `⟨j_bs·B⟩` [T A/m²], and the magnetic shear `s = r q′/q = K q1/q` from
 dq/dψ_N `q1` and `K = r_s dψ_N/dr` of the radial label. Written `(q/q1)|q| μ₀ R₀³ (⟨j_bs·B⟩/I)/(K|I|)`, which equals
 Eq. 14.197 for q, I > 0 and does not depend on their signs (⟨j_bs·B⟩ ∝ I). Tends to `μ₀ L_q j_bs/B_θ` at large aspect ratio.
+Fitzpatrick's `R₀` is the major radius of a large-aspect-ratio torus; the axis radius used here differs from the geometric
+centre by the Shafranov shift, a few percent of `R₀`.
 """
 fitzpatrick_bootstrap_coefficient(q::Real, q1::Real, K::Real, R0::Real, F::Real, jdotB::Real) = (q / q1) * abs(q) * MU_0 * R0^3 * (jdotB / F) / (K * abs(F))
 
