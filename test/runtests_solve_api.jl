@@ -712,6 +712,37 @@ include("display_check.jl")
             end
         end
 
+        @testset "magnetic material forcing" begin
+            mktempdir() do dir
+                gfile = "TkMkr_D3Dlike_Hmode.geqdsk"
+                cp(joinpath(@__DIR__, "..", "examples", "DIIID-like_ideal_example", gfile), joinpath(dir, gfile))
+                # Three magnetized boxes outboard, between the separatrix and the flux grid's edge, as one broken ring (n = 1).
+                corners = [-1 1 1 -1 -1 1 1 -1; -1 -1 1 1 -1 -1 1 1; -1 -1 -1 -1 1 1 1 1]
+                faces = [1 4 3; 1 3 2; 5 6 7; 5 7 8; 1 2 6; 1 6 5; 2 3 7; 2 7 6; 3 4 8; 3 8 7; 4 1 5; 4 5 8]'
+                rot(φ) = [cos(φ) -sin(φ) 0; sin(φ) cos(φ) 0; 0 0 1]
+                boxes = [rot(φ) * ([2.38, 0.0, 0.0] .+ [0.015, 0.04, 0.05] .* corners) for φ in (0.0, π / 2, π)]
+                plates = GPEC.ForcingTerms.MagneticMaterial("plates", reduce(hcat, boxes), reduce(hcat, [faces .+ 8(k - 1) for k in 1:3]), [0, 12, 24, 36], 1.6, 0.8)
+                GPEC.ForcingTerms.write_magnetic_material_h5(joinpath(dir, "plates.h5"), [plates])
+                block = Dict{String,Any}("name" => "plates", "h5_file" => "plates.h5", "saturation_field" => 1.6, "fill_fraction" => 0.8)
+                deck_in = Dict{String,Any}(
+                    "Equilibrium" => Dict{String,Any}("eq_filename" => gfile, "eq_type" => "efit", "jac_type" => "hamada",
+                        "grid_type" => "core_edge_packed", "psilow" => 0.01, "psihigh" => 0.99, "mpsi" => 64, "mtheta" => 128),
+                    "ForceFreeStates" => Dict{String,Any}("vac_flag" => true, "nn" => 1, "delta_mlow" => 4, "delta_mhigh" => 4,
+                        "mtheta_vacuum" => 128, "integrator" => "Forward", "truncate_at_rational_offset" => true),
+                    "Forward" => Dict{String,Any}("eulerlagrange_tolerance" => 1e-8),
+                    "ForcingTerms" => Dict{String,Any}("mtheta_coil" => 96, "nzeta_coil" => 32, "magnetic_material" => [block]),
+                    "PerturbedEquilibrium" => Dict{String,Any}("compute_singular_coupling" => false))
+                open(io -> TOML.print(io, deck_in), joinpath(dir, "gpec.toml"), "w")
+                reference = GPEC.main([dir])
+                resp = plasma_response(reference.ffs; compute_singular_coupling=false, verbose=false)
+                pe = perturbed_equilibrium(resp, ForcingField(plates; mtheta_coil=96, nzeta_coil=32); verbose=false)
+
+                @test reference.pe.source_names == pe.source_names == ["plates"]
+                @test maximum(abs, pe.forcing_b) > 0
+                @test pe.forcing_b ≈ reference.pe.forcing_b rtol = 1e-10
+            end
+        end
+
         @testset "ThinCurr forcing" begin
             mktempdir() do dir
                 # A tilted current strip outboard of the plasma, in the ThinCurr plot-file layout.
