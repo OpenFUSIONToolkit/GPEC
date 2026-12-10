@@ -8,9 +8,14 @@ field). The two differ by a total derivative along the orbit (with s, psio and �
     −A_L = μ b·δB − Ze v_gc·δA + Ze δΦ + e^{inϕ} d/dt[G e^{−inϕ}],   G = Ze s psio ξ^ψ/(in),   δΦ = −Φ′ ξ^ψ,
 
 with δA = (R/(in)) ϕ̂ × δB, which has no toroidal component, so the action is unchanged when the drive switches at a
-crossing provided G is continuous there. Across each outside stretch G runs from its value where the orbit leaves to its
-value where it returns along a taper; at a resonance (Ω = 0) the taper drops out of the action. δΦ is zero outside ψ_lim.
+crossing provided G is continuous there. Across each outside stretch G blends the two gauges that cancel the Eulerian drive from the exit and from the entry, so
+the stretch contributes its net action spread over its duration; at a resonance (Ω = 0) the blend drops out of the
+action. δΦ is zero outside ψ_lim.
 """
+
+# Margin in ψ_N between the edge of the flux grid and the switch to the Eulerian drive, so every Lagrangian node inverts
+# inside the grid; the cylindrical ψ(R, Z) and the flux-grid map differ by ~1e-4 m at the grid edge.
+const ORBIT_SWITCH_MARGIN = 2e-3
 
 """
     ExteriorDrive
@@ -25,7 +30,7 @@ and imaginary parts on an (R, Z) grid over the wall's box.
   - `BR`, `Bphi`, `BZ`: (real, imaginary) interpolants of the R, ϕ and Z amplitudes in T
   - `psi_switch`: ψ_N at which the drive switches from Lagrangian to Eulerian (the control surface ψ_lim)
   - `nan_nodes`: grid nodes outside the wall where the coil field is singular, set to zero
-  - `taper`: the gauge taper across each outside stretch, `:linear` (the default) or `:bump` (see `_taper`)
+  - `taper`: the gauge blend across each outside stretch, `:linear` (the default) or `:sine` (see `_taper`)
 """
 struct ExteriorDrive{I}
     n::Int
@@ -104,13 +109,12 @@ end
 # Inside the response domain: closed flux surfaces below the switch surface.
 _inside_response(c::CylindricalOrbitField, ext::ExteriorDrive, ψN, Z) = _inside_lcfs(c, ψN, Z) && ψN < ext.psi_switch
 
-# Gauge taper across one outside stretch, s ∈ [0, 1]: weights of the exit and entry values and their s-derivatives.
-# `:linear` interpolates; `:bump` lets each end's value fall to zero by mid-stretch (cos²), for the gauge check.
+# Blend across one outside stretch, s ∈ [0, 1]: weights a, b = 1 − a of the gauges from the exit and the entry, and their
+# s-derivatives. `:linear` spreads the stretch's net action uniformly in time, `:sine` as a half sine (the gauge check).
 function _taper(kind::Symbol, s::Float64)
     kind === :linear && return (1 - s, s, -1.0, 1.0)
-    a, da = s < 0.5 ? (cospi(s)^2, -π * sinpi(2s)) : (0.0, 0.0)
-    b, db = s > 0.5 ? (cospi(1 - s)^2, π * sinpi(2 * (1 - s))) : (0.0, 0.0)
-    return (a, b, da, db)
+    kind === :sine || throw(ArgumentError("unknown taper $kind"))
+    return (cospi(s / 2)^2, sinpi(s / 2)^2, -π / 2 * sinpi(s), π / 2 * sinpi(s))
 end
 
 """
@@ -208,29 +212,41 @@ function _orbit_action_rz!(out, o::GuidingCenterOrbit, g::GuidingCenterField, c:
     u0, uend = sol.u[1], sol.u[end]
     Δφ = uend[3] - u0[3]
     phase(τ) = cis(-n * (sol(ub, τ)[3] - u0[3] - Δφ * τ / τn))
-    # Gauge term on each outside stretch: −(dĜ/dt)/(2E), Ĝ = G e^{−inϕ}, tapered between its values at the two ends;
-    # stored as an amplitude (divided by e^{−inϕ}) so the phase above applies to it as to the drive.
-    eφ(τ) = cis(-n * sol(ub, τ)[3])
+    # Gauge on each outside stretch. With K = (v/R₀)G e^{−inϕ}/(2E), the outside integrand in the rotating frame is h − dK/dτ,
+    # h the Eulerian drive times e^{−inϕ}. K = a K₊ + b K₋ blends the two gauges that cancel h from either end (K₊ from the
+    # exit value, K₋ from the entry value); with a + b = 1 the integrand becomes −(da/dτ)C, C = K(exit) − K(entry) + ∫h dτ
+    # the net action of the stretch, and K is continuous at both crossings. A stretch through the start of the period is
+    # one stretch, its head taken one period later (τ + τn, ϕ + Δϕ).
     gauge = zeros(ComplexF64, length(vals))
-    k = 1
-    while k <= length(vals)
-        if vals[k][4]
-            k += 1
-            continue
+    stretches = Vector{Int}[]
+    for k in eachindex(vals)
+        vals[k][4] && continue
+        if k > 1 && !vals[k-1][4]
+            push!(stretches[end], k)
+        else
+            push!(stretches, [k])
         end
-        k2 = k
-        while k2 < length(vals) && !vals[k2+1][4]
-            k2 += 1
+    end
+    if length(stretches) > 1 && stretches[1][1] == 1 && stretches[end][end] == length(vals)
+        append!(stretches[end], popfirst!(stretches))
+    end
+    nin = count(x -> x[4], vals)
+    for idx in stretches
+        nin == 0 && break
+        # unwrapped time and toroidal angle along the stretch
+        wrap = [i > 1 && idx[i] < idx[i-1] for i in eachindex(idx)]
+        wrap = cumsum(wrap) .> 0
+        τu = [vals[j][1] + (w ? τn : 0.0) for (j, w) in zip(idx, wrap)]
+        rotu = [cis(-n * (sol(ub, vals[j][1])[3] + (w ? Δφ : 0.0))) for (j, w) in zip(idx, wrap)]
+        τa, τb = τu[1], τu[end]
+        τb > τa || continue
+        K(i) = vals[idx[i]][3] * rotu[i] * (v / c.ro) / (2 * energy)
+        h(i) = vals[idx[i]][2] * rotu[i]
+        C = K(1) - K(length(idx)) + sum((h(i) + h(i + 1)) * (τu[i+1] - τu[i]) / 2 for i in 1:length(idx)-1; init=zero(ComplexF64))
+        for (i, j) in enumerate(idx)
+            _, _, da, _ = _taper(taper, (τu[i] - τa) / (τb - τa))
+            gauge[j] = -da / (τb - τa) * C / rotu[i] - vals[j][2]
         end
-        τa, τb = vals[k][1], vals[k2][1]
-        Ga, Gb = vals[k][3] * eφ(τa), vals[k2][3] * eφ(τb)
-        for j in k:k2
-            s = τb > τa ? (vals[j][1] - τa) / (τb - τa) : 0.0
-            _, _, da, db = _taper(taper, s)
-            # d/dt = (v/R₀) d/dτ; the stretch is (τb − τa) long in τ
-            gauge[j] = -(Ga * da + Gb * db) / (τb - τa) * (v / c.ro) / (2 * energy) / eφ(vals[j][1])
-        end
-        k = k2 + 1
     end
     wbbar = twopi / τn
     for (i, l) in enumerate(-lmax:lmax)
