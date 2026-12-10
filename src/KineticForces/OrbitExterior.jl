@@ -10,7 +10,7 @@ field). The two differ by a total derivative along the orbit (with s, psio and �
 with δA = (R/(in)) ϕ̂ × δB, which has no toroidal component, so the action is unchanged when the drive switches at a
 crossing provided G is continuous there. Across each outside stretch G blends the two gauges that cancel the Eulerian drive from the exit and from the entry, so
 the stretch contributes its net action spread over its duration; at a resonance (Ω = 0) the blend drops out of the
-action. δΦ is zero outside ψ_lim.
+action. δΦ is taken as zero beyond the switch surface, which sits `ORBIT_SWITCH_MARGIN` inside ψ_lim.
 """
 
 # Margin in ψ_N between the edge of the flux grid and the switch to the Eulerian drive, so every Lagrangian node inverts
@@ -177,7 +177,7 @@ function _orbit_action_rz!(out, o::GuidingCenterOrbit, g::GuidingCenterField, c:
         end
         eν = cis(n * g.nu((ψ, θ)))
         A = (w^2 * divxfac * sd + (w^2 - 0.5 * lam * g.B((ψ, θ)) / g.bo) * sb) * eν
-        return A, chrg * c.s * c.psio * sx * eν / (im * n)
+        return A, chrg * c.s * c.psio * sx * eν / (im * n), ψ
     end
     # Outside: −(μ b·δB − Ze v_gc·δA)/(2E) on ϕ = 0, without the gauge term.
     function eulerian(u)
@@ -188,6 +188,11 @@ function _orbit_action_rz!(out, o::GuidingCenterOrbit, g::GuidingCenterField, c:
         VR, VZ = du[1] * sc, du[2] * sc
         XR, Xφ, XZ = _ext_field(ext.BR, R, Z), _ext_field(ext.Bphi, R, Z), _ext_field(ext.BZ, R, Z)
         AP = mu * (f.BR * XR + f.Bφ * Xφ + f.BZ * XZ) / f.B + chrg * R / (im * n) * (VZ * XR - VR * XZ)
+        # Ze δΦ = −ZeΦ′ξ^ψ where the displacement is defined (inside the flux grid less the margin), zero beyond.
+        if g.phi !== nothing && f.ψN < g.psi_max - ORBIT_SWITCH_MARGIN && _inside_lcfs(c, f.ψN, Z)
+            _, G, ψ = lagrangian(u, f.ψN)
+            AP -= _dphi(g, ψ) * G * (im * n) / (c.s * c.psio)
+        end
         return -AP / (2 * energy)
     end
     # Values on the nodes: (τ, integrand without the gauge term, G at the node), one per side at a crossing.
