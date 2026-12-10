@@ -62,7 +62,7 @@ function get_commit_info(commit_hash::String, repo_root::String)
     msg = strip(read(`git -C $repo_root log -1 --format=%s $commit_hash`, String))
     # Truncate message to 60 chars
     if length(msg) > 60
-        msg = msg[1:57] * "..."
+        msg = first(msg, 57) * "..."
     end
     return (short=short, date=date, msg=msg)
 end
