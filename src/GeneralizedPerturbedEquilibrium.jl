@@ -234,7 +234,7 @@ function main_from_inputs(
     end
 
     # The perturbed equilibrium needs a forward solve, so a computed Δ′ for the MRE comes from its own Riccati solve.
-    has_delta_prime = ffs !== nothing && ffs.delta_prime !== nothing && !isempty(ffs.delta_prime.matrix)
+    has_delta_prime = ffs !== nothing && ffs.delta_prime !== nothing && ffs.delta_prime.freeboundary !== nothing
     ric = has_delta_prime ? ffs : nothing
     if !has_delta_prime && deck.modified_rutherford !== nothing && get(deck.modified_rutherford, :delta_prime_source, :computed) === :computed
         ric = _timed_stage(runtimes, "tearing_delta_prime", "Tearing Δ′ (Riccati)") do

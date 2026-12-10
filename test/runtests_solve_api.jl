@@ -981,7 +981,7 @@ include("display_check.jl")
                 ric = reference.modified_rutherford.problem.ffs
                 @test ric isa ForceFreeStatesResult
                 @test ric !== reference.ffs
-                @test !isempty(ric.delta_prime.matrix)
+                @test ric.delta_prime.freeboundary !== nothing
                 mre = solve(ModifiedRutherfordProblem(ric; pe=reference.pe, MRE.CALLEN_PRESET..., nw=400))
                 @test mre.F ≈ reference.modified_rutherford.F rtol = 1e-10
 

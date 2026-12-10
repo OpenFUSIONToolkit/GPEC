@@ -429,7 +429,7 @@ function _surface_inputs(prob::ModifiedRutherfordProblem, ctx, k, s)
 
     # Cylindrical: r_s Δ′ = −2m, referred back to ψ_N by K^(−2α), K = r_s dψ_N/dr, α = √(−D_I) (as delta_prime_to_rs_reference).
     K = r_at(psi) / abs(dr_dpsi(psi))
-    dp_complex = prob.delta_prime_source === :computed ? prob.ffs.delta_prime.matrix[k, k] : complex(-2 * m * K^(-2 * sqrt(max(-D_I, 0.0))))
+    dp_complex = prob.delta_prime_source === :computed ? prob.ffs.delta_prime.freeboundary.Delta[k, k] : complex(-2 * m * K^(-2 * sqrt(max(-D_I, 0.0))))
     # Saturation coefficients from the equilibrium current in the same radial label.
     sc = saturation_coefficient(ctx.J_z, r_at, x -> abs(dr_dpsi(x)), x -> Float64(equil.profiles.q_spline(x)),
         x -> Float64(equil.profiles.q_deriv(x)), psi; window=prob.saturation_window, ctx.psi_lim)
