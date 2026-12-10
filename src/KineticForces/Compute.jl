@@ -377,7 +377,7 @@ function compute_torque_all_methods!(state::KineticForcesState, intr::KineticFor
             if isempty(pe.response_b_rootarea)
                 @warn "forb: no free-boundary response, so no field outside ψ_lim; orbits that cross it are not followed back"
             else
-                intr.orbit_exterior = exterior_drive(pe, intr.orbit_field_rz, intr.orbit_field.psi_max - ORBIT_SWITCH_MARGIN)
+                intr.orbit_exterior = exterior_drive(pe, intr.orbit_field_rz, orbit_switch_surface(intr.orbit_field.psi_max, intr.sing_psis))
             end
         end
     end

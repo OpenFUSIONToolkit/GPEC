@@ -298,4 +298,10 @@ using FastInterpolations
             @test rfar.flr.loss == 0
         end
     end
+    @testset "switch surface keeps rational surfaces out of the Eulerian zone" begin
+        ψlim = 0.9939
+        @test KF.orbit_switch_surface(ψlim, [0.95, 0.98]) ≈ ψlim - KF.ORBIT_SWITCH_MARGIN
+        @test KF.orbit_switch_surface(ψlim, [0.98, 0.993]) ≈ (0.993 + ψlim) / 2
+        @test KF.orbit_switch_surface(ψlim, [0.9925, 0.993, 0.995]) ≈ (0.993 + ψlim) / 2
+    end
 end
