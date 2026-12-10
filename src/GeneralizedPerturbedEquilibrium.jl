@@ -78,7 +78,7 @@ using .Tearing: TearingProblem, TearingConfig, TearingResult, CriticalResonantFi
 using .LocalStability: LocalStabilityProblem, Ballooning, LocalStabilityResult
 using .Equilibrium: PlasmaEquilibrium, KineticProfileData, IonSpecies, attach_kinetic_profiles!
 using .ForcingTerms: RMPField
-using .PerturbedEquilibrium: plasma_response, perturbed_equilibrium, PlasmaResponse
+using .PerturbedEquilibrium: plasma_response, perturbed_equilibrium, PlasmaResponse, AxisShiftResult, compute_axis_shift, transform_coil_sets, auto_center_frame
 using .KineticForces: kinetic_torque, KineticForcesControl, KineticForcesResult
 using .ErrorFields: error_fields, ErrorFieldsResult
 # The plots and `available_plots`, so one `using` reaches every figure.
@@ -310,9 +310,10 @@ function write_imas(dd, result)
 end
 
 export main, write_imas
-export solve, plasma_response, perturbed_equilibrium, kinetic_torque, error_fields
+export solve, plasma_response, perturbed_equilibrium, compute_axis_shift, transform_coil_sets, auto_center_frame, kinetic_torque, error_fields
 export KineticProfileData, IonSpecies, attach_kinetic_profiles!
-export PlasmaEquilibrium, ForceBalanceProblem, Forward, Riccati, Galerkin, TestKineticMatrices, KineticMatrices, kinetic_matrices, ForceFreeStatesResult, RMPField, PlasmaResponse
+export PlasmaEquilibrium, ForceBalanceProblem, Forward, Riccati, Galerkin, TestKineticMatrices, KineticMatrices, kinetic_matrices
+export ForceFreeStatesResult, RMPField, PlasmaResponse, AxisShiftResult
 export MatchProblem, TearingProblem, TearingConfig, TearingResult, GGJModel, CCCModel, SLAYERModel
 export LocalStabilityProblem, Ballooning, LocalStabilityResult
 export KineticForcesControl, KineticForcesResult, ErrorFieldsResult

@@ -409,11 +409,16 @@ function gal_assemble_rhs!(ws::GalWorkspace, mpert::Int)
 end
 
 """
-    gal_set_boundary!(ws, mpert, wv_edge; nef=ws.nsol - 2msing)
+    gal_set_boundary!(ws, mpert, wv_edge; nef=ws.nsol - 2msing, W_cap=nothing, set_axis=true)
 
-Apply the axis (`u(0)=0` identity) and edge boundary conditions to the boundary cells' `mat`, plus the
-error-field (EF) source RHS injection, before global assembly. Port of `gal_set_boundary` (gal.f). The edge
-branch is one of:
+Apply the axis and edge boundary conditions to the boundary cells' `mat`, plus the error-field (EF)
+source RHS injection, before global assembly. Port of `gal_set_boundary` (gal.f).
+
+When `set_axis` is true: if `W_cap !== nothing`, add the variational core-cap stiffness `W_cap` to
+the axis value DOF (natural BC `u₂(ψ₀) = W_cap u₁(ψ₀)`); otherwise enforce the fixed Dirichlet BC
+`u(ψ₀) = 0`. Pass `set_axis=false` when re-applying only the edge BC (e.g. `gal_vacuum_edge_solve`).
+
+The edge branch is one of:
 
   - EF columns (`nef > 0`): identity edge and a unit source at the edge value DOF of EF
     column `2*msing+ipert` for each poloidal mode `ipert`. `gal_assemble_rhs!` only fills columns
@@ -421,14 +426,23 @@ branch is one of:
   - free boundary (`wv_edge !== nothing`): add the vacuum block `wvac·psio²` at the edge value DOF.
   - fixed boundary (else): identity edge.
 """
-function gal_set_boundary!(ws::GalWorkspace, mpert::Int, wv_edge::Union{Nothing,Matrix{ComplexF64}}; nef::Int=ws.nsol - 2 * (length(ws.intvl) - 1))
+function gal_set_boundary!(ws::GalWorkspace, mpert::Int, wv_edge::Union{Nothing,Matrix{ComplexF64}};
+    nef::Int=ws.nsol - 2 * (length(ws.intvl) - 1),
+    W_cap::Union{Nothing,Matrix{ComplexF64}}=nothing,
+    set_axis::Bool=true)
     msing = length(ws.intvl) - 1
 
-    # axis u(0): first cell of interval 0, Hermite value DOF ip=0 (Julia index 1)
-    cell = ws.intvl[1].cells[1]
-    cell.mat[:, :, 1, :] .= 0
-    for idx in 1:mpert
-        cell.mat[idx, idx, 1, 1] = 1
+    # axis u(ψ₀): first cell of interval 0, Hermite value DOF ip=0 (Julia index 1)
+    if set_axis
+        cell = ws.intvl[1].cells[1]
+        if W_cap !== nothing
+            @views cell.mat[:, :, 1, 1] .+= W_cap
+        else
+            cell.mat[:, :, 1, :] .= 0
+            for idx in 1:mpert
+                cell.mat[idx, idx, 1, 1] = 1
+            end
+        end
     end
 
     # edge u(1): last cell of last interval, edge-value DOF ip=3 (Julia index 4, see gauss_quad swap)

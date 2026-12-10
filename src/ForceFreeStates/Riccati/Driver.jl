@@ -14,6 +14,7 @@ function riccati_eulerlagrange_integration(
     mats::MatrixSplines, intr::ForceFreeStatesInternal
 )
     odet = _initialize_parallel_odet(ctrl, equil, mats, intr)
+    axis_u0 = copy(odet.u)
     chunks = balance_integration_chunks(chunk_el_integration_bounds(odet, ctrl, intr; bidirectional=true), ctrl, intr)
     bases = asymptotic_bases(chunks, ctrl, equil, mats, intr)
     # Each crossed surface publishes the exponent its series used.
@@ -36,8 +37,7 @@ function riccati_eulerlagrange_integration(
             start = propagator_start(chunks, rebuild, bases, intr.numpert_total)
             propagators[rebuild] = chunk_propagator(chunks[rebuild], start, rtol, equil, mats, ModeIndices(intr))
         end
-        fill!(odet.u, 0)
-        initialize_el_at_axis!(odet, ctrl, mats, equil.profiles, intr)
+        odet.u .= axis_u0
         columns = _assemble_propagators_serially!(odet, propagators, chunks, ctrl, equil, intr)
     end
     compute_delta_prime_from_ca!(odet, intr, equil)
@@ -45,7 +45,7 @@ function riccati_eulerlagrange_integration(
     if intr.verbose
         @info "Evaluating fixed-boundary stability criterion"
     end
-    odet.nzero = evaluate_stability_criterion!(odet, equil.profiles)
+    odet.nzero = odet.core_nneg + evaluate_stability_criterion!(odet, equil.profiles)
     restore_solution_columns!(odet, propagators, chunks, columns)
     fill_crossings!(odet, bases, crossing_fill_fractions(ctrl), equil, intr)
 
@@ -82,12 +82,15 @@ function chunk_propagators(chunks::Vector{IntegrationChunk}, bases::AbstractDict
 end
 
 # Solver steps of a chunk whose states are stored, in increasing ψ: every `save_interval`-th, all from
-# `dW_edge_scan_start` on, and the upper end. `after_crossing` adds the first, the state right of the surface.
-function stored_step_indices(prop::ChunkPropagator, chunk::IntegrationChunk, after_crossing::Bool, ctrl::ForceFreeStatesControl)
+# `dW_edge_scan_start` on, and the upper end. `include_start` includes the chunk's lower endpoint (the axis
+# start on chunk 1, or the state right of a crossing); `force_start` keeps it even when `save_interval > 1`.
+function stored_step_indices(prop::ChunkPropagator, chunk::IntegrationChunk, include_start::Bool, ctrl::ForceFreeStatesControl;
+    force_start::Bool=false)
     nstep = length(prop.psi)
-    order = chunk.direction == 1 ? ((after_crossing ? 1 : 2):1:nstep) : ((nstep-1):-1:1)
+    start_included = include_start || force_start
+    order = chunk.direction == 1 ? ((start_included ? 1 : 2):1:nstep) : ((start_included ? nstep : nstep-1):-1:1)
     return [k for (i, k) in enumerate(order) if
-            i == length(order) || i % ctrl.algorithm.save_interval == 0 || prop.psi[k] >= ctrl.dW_edge_scan_start]
+                  (force_start && i == 1) || i == length(order) || i % ctrl.algorithm.save_interval == 0 || prop.psi[k] >= ctrl.dW_edge_scan_start]
 end
 
 # Multiply the chunk propagators from the axis outward, crossing each singular surface, and fill `odet`'s stores
@@ -99,7 +102,7 @@ function _assemble_propagators_serially!(odet::OdeState, propagators::Vector{Chu
     chunks::Vector{IntegrationChunk}, ctrl::ForceFreeStatesControl,
     equil::Equilibrium.PlasmaEquilibrium, intr::ForceFreeStatesInternal)
     N = intr.numpert_total
-    stored = [stored_step_indices(propagators[i], chunks[i], i > 1 && chunks[i-1].needs_crossing, ctrl) for i in eachindex(chunks)]
+    stored = [stored_step_indices(propagators[i], chunks[i], i == 1 || chunks[i-1].needs_crossing, ctrl; force_start=(i == 1)) for i in eachindex(chunks)]
     slots = cumsum([0; length.(stored)])
     odet.step = slots[end]
     odet.psi_store = Vector{Float64}(undef, odet.step)
@@ -129,7 +132,7 @@ function _assemble_propagators_serially!(odet::OdeState, propagators::Vector{Chu
     odet.q = equil.profiles.q_spline(odet.psifac)
     for (i, prop) in enumerate(propagators), (j, k) in enumerate(stored[i])
         odet.psi_store[slots[i]+j] = prop.psi[k]
-        odet.q_store[slots[i]+j] = equil.profiles.q_spline(prop.psi[k])
+        odet.q_store[slots[i]+j] = equil.profiles.q_spline(prop.psi[k]; hint=odet.spline_hint)
     end
     store_propagated!(odet.u_store, propagators, starts, stored, slots; reduce=true)
     return (; axis_state, starts, stored, slots, continuations)
