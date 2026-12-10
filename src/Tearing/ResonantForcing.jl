@@ -55,7 +55,7 @@ The resonant forcing on every resonant row of the single-n, coil-driven perturbe
   - `rational_psi`, `rational_q`, `m`, `n`, `surface_idx` - Surface identity; `surface_idx` indexes `pe.response.ffs.surfaces`.
   - `rho`, `drho` - Toroidal-flux radius and dρ/dψ_N [m] ([`toroidal_flux_radius`](@ref)).
   - `b_res`, `b_vac` - |total| and |vacuum| resonant area-weighted field [T].
-  - `delta_rmp` - Δ_RMP = |Δ|/(2πR₀q) B₀/|B_res| [1/m of ρ], Δ the singular-current jump over 2πχ₁.
+  - `delta_rmp` - Δ_RMP = |Δ_mn|/(2πR₀q) B₀/|B_res| [1/m of ρ], Δ_mn the singular-current jump over 2πχ₁ (`pe.delta_mn`).
   - `hw_isl`, `hw_v` - Total-field and vacuum island half-widths in ψ_N, hw_v = (4 B_vac A/(2π n q′ χ₁))^(1/2).
 
 In ψ_N the forcing of a full width w is then Δ_RMP (dρ/dψ_N) (2 hw_v/w)², which scales with B_vac.
@@ -75,7 +75,7 @@ function resonant_forcing(pe)
         rho, drho = toroidal_flux_radius(equil, psi, q)
         b_res = abs(pe.resonant_area_weighted_field[row])
         b_vac = _vacuum_resonant_field(pe, equil, psi, n, m, area)
-        return (; rational_psi=psi, rational_q=q, m, n, surface_idx=idx, rho, drho, b_res, b_vac, delta_rmp=abs(pe.delta_prime[row]) / (2π * R0 * q) * B0 / b_res,
+        return (; rational_psi=psi, rational_q=q, m, n, surface_idx=idx, rho, drho, b_res, b_vac, delta_rmp=abs(pe.delta_mn[row]) / (2π * R0 * q) * B0 / b_res,
             hw_isl=pe.island_half_width[row], hw_v=sqrt(abs(4 * b_vac * area / (2π * n * q1 * chi1))))
     end
     keys = (:rational_psi, :rational_q, :m, :n, :surface_idx, :rho, :drho, :b_res, :b_vac, :delta_rmp, :hw_isl, :hw_v)
