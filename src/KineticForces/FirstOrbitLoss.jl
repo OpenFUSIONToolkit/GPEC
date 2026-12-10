@@ -24,6 +24,8 @@ Prompt loss of a source of ions born isotropically at one energy, and its torque
   - `torque`: total torque in N·m on the plasma, along +φ
   - `counts`: births per second by orbit outcome, `(; confined, wall, box, unclosed)`; `box` leaves the ψ grid and
     `unclosed` neither closes nor strikes within the time limit, so both are counted and carry no torque
+  - `crossing`: births per second on orbits that cross the last closed flux surface, the wall strikes included; the
+    loss counted by orbit codes that stop at the LCFS. Taken from the integrator's steps, so a graze between steps is missed
   - `strikes`: one row (R, Z, ψ_N at birth, births per second) per lost sample, at the guiding centre's wall crossing
   - `pphi_error`: largest relative change of P_φ along a lost orbit, which is the error of the torque identity
 """
@@ -34,6 +36,7 @@ struct FirstOrbitLossResult
     torque_density::Vector{Float64}
     torque::Float64
     counts::NamedTuple{(:confined, :wall, :box, :unclosed),NTuple{4,Float64}}
+    crossing::Float64
     strikes::Matrix{Float64}
     pphi_error::Float64
 end
@@ -67,18 +70,20 @@ function first_orbit_loss(c::CylindricalOrbitField, source; energy::Real, mass::
     outcome = Vector{Symbol}(undef, length(jobs))
     strike = fill((NaN, NaN), length(jobs))
     perr = zeros(length(jobs))
+    crosses = falses(length(jobs))
     Threads.@threads for jj in eachindex(jobs)
         (b, k) = jobs[jj]
         R, Z, _, _ = births[b]
         f = cylindrical_field(c, R, Z)
         ξ = ξs[k]
         lam = (1 - ξ^2) * c.bo / f.B
-        o = guiding_center_orbit_rz(c, R, Z, lam, energy, sign(ξ); mass, chrg, rtol, tau_max, dense=false)
+        o = guiding_center_orbit_rz(c, R, Z, lam, energy, sign(ξ); mass, chrg, rtol, tau_max)
         if o === nothing
             outcome[jj] = :unclosed
             continue
         end
         outcome[jj] = o.status in (:trapped, :passing) ? :confined : o.status
+        crosses[jj] = o.status == :wall || o.psi_range[2] > 1
         if o.status == :wall
             strike[jj] = (o.sol.u[end][1], o.sol.u[end][2])
             perr[jj] = o.pphi_error
@@ -88,10 +93,12 @@ function first_orbit_loss(c::CylindricalOrbitField, source; energy::Real, mass::
     birth_rate, loss_rate = zeros(npsi), zeros(npsi)
     counts = Dict(:confined => 0.0, :wall => 0.0, :box => 0.0, :unclosed => 0.0)
     rows = NTuple{4,Float64}[]
+    crossing = 0.0
     for (jj, (b, k)) in enumerate(jobs)
         _, _, ψb, wb = births[b]
         w = wb * wξ[k] / 2
         counts[outcome[jj]] = get(counts, outcome[jj], 0.0) + w
+        crosses[jj] && (crossing += w)
         above = searchsortedfirst(psi, ψb)
         birth_rate[above:end] .+= w
         if outcome[jj] == :wall
@@ -104,7 +111,7 @@ function first_orbit_loss(c::CylindricalOrbitField, source; energy::Real, mass::
     # Γ is piecewise constant between births, so the torque is the sum of each lost birth's flux distance to ψ_N = 1.
     torque = qs * sum((1 - r[3]) * r[4] for r in rows; init=0.0)
     return FirstOrbitLossResult(psi, birth_rate, loss_rate, torque_density, torque,
-        (; confined=counts[:confined], wall=counts[:wall], box=counts[:box], unclosed=counts[:unclosed]),
+        (; confined=counts[:confined], wall=counts[:wall], box=counts[:box], unclosed=counts[:unclosed]), crossing,
         isempty(rows) ? zeros(0, 4) : [r[m] for r in rows, m in 1:4], maximum(perr; init=0.0))
 end
 
