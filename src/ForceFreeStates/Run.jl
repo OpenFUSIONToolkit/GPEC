@@ -88,7 +88,7 @@ function run_force_free_states(
                 wall_desc = intr.wall_settings === nothing ? "no wall" : nameof(typeof(intr.wall_settings))
                 @info "Computing free boundary energies ($wall_desc)"
             end
-            free_energies = free_run((odet.u[:, :, 2] / odet.u[:, :, 1]) ./ equil.psio^2, ctrl, equil, mats, intr; verbose=intr.verbose)
+            free_energies = free_run(plasma_energy_matrix(odet.u, equil.psio), ctrl, equil, mats, intr; verbose=intr.verbose)
             normalize_eigenfunctions!(odet, free_energies.wt, equil.psio)
             if real(free_energies.et[1]) < 0
                 if intr.verbose

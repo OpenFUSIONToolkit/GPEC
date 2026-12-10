@@ -237,7 +237,7 @@ function build_result(
     wp = if free_energies !== nothing
         free_energies.wp
     elseif odet !== nothing
-        (odet.u[:, :, 2] / odet.u[:, :, 1]) ./ equil.psio^2
+        plasma_energy_matrix(odet.u, equil.psio)
     elseif !isempty(gal_ef)
         gal_wp(gal_data, equil.psio)
     else
