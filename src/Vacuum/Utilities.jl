@@ -1,63 +1,25 @@
 """
     extract_plasma_surface_at_psi(equil::Equilibrium.PlasmaEquilibrium, ψ::Float64) -> (r, z, ν)
 
-Extract plasma surface geometry from equilibrium at specified flux coordinate.
-
-Evaluates equilibrium bicubic spline around the flux surface to get R, Z coordinates
-and computes the toroidal angle offset ν for vacuum calculations.
-
-## Arguments
-
-  - `equil`: Equilibrium solution with rzphi bicubic spline
-  - `ψ`: Normalized flux coordinate (0 at axis, 1 at edge)
-
-## Returns
-
-Tuple of:
-
-  - `r::Vector{Float64}`: R-coordinates around flux surface [mtheta]
-  - `z::Vector{Float64}`: Z-coordinates around flux surface [mtheta]
-  - `ν::Vector{Float64}`: Toroidal angle offset ν [mtheta]
-
-## Implementation
-
-The equilibrium bicubic spline `rzphi` stores:
-
-  - rzphi.f[1] = r² (or rfac²)
-  - rzphi.f[2] = offset (straight-fieldline poloidal angle offset from geometric poloidal angle)
-  - rzphi.f[3] = ν (toroidal angle offset from geometric toroidal angle)
-  - rzphi.f[4] = jac (Jacobian)
-
-From these we compute:
-
-  - r_minor = √(rzphi.f[1])
-  - θ_cyl = 2π*(θ_sfl + rzphi.f[2])
-  - R = R₀ + r_minor * cos(θ_cyl)
-  - Z = Z₀ + r_minor * sin(θ_cyl)
-
-## Reference
-
-[Chance Phys. Plasmas 1997 2161]
-Matches GPEC's ahg_write and gpvacuum_flxsurf approach (gpvacuum.f line 291-296)
+Evaluate the `rzphi` splines on the straight-field-line θ grid at normalized flux `ψ` (0 at axis, 1 at edge),
+returning the surface `R`, `Z` and toroidal angle offset `ν`, each of length `mtheta`.
+`R = R₀ + r cos θ_cyl`, `Z = Z₀ + r sin θ_cyl` with `r = √rzphi_rsquared` and `θ_cyl = 2π(θ + rzphi_offset)`.
+Reference: Chance, Phys. Plasmas 1997 2161. Follows Fortran `gpvacuum_flxsurf` (gpvacuum.f).
 """
 function extract_plasma_surface_at_psi(equil::Equilibrium.PlasmaEquilibrium, ψ::Float64)
 
-    # Allocate output arrays
     mtheta = length(equil.rzphi_ys)
     r_minor = zeros(mtheta)
     θ_cyl = zeros(mtheta)
     ν = zeros(mtheta)
 
-    # Evaluate equilibrium around the flux surface
     hint2d = (Ref(1), Ref(1))
     for (i, θ_sfl) in enumerate(equil.rzphi_ys)
-        # Get minor radius, geometric poloidal angle, and toroidal angle offset
         r_minor[i] = sqrt(equil.rzphi_rsquared((ψ, θ_sfl); hint=hint2d))
         θ_cyl[i] = 2π * (θ_sfl + equil.rzphi_offset((ψ, θ_sfl); hint=hint2d))
         ν[i] = equil.rzphi_nu((ψ, θ_sfl); hint=hint2d)
     end
 
-    # Compute R and Z using the computed cylindrical coordinates
     r = equil.ro .+ r_minor .* cos.(θ_cyl)
     z = equil.zo .+ r_minor .* sin.(θ_cyl)
     return r, z, ν
@@ -87,20 +49,8 @@ end
 """
     distribute_to_equal_arc_grid(xin, zin)
 
-Given a set of points (xin, zin) that define a closed curve in 2D, redistribute these points to be equally spaced
-in terms of arc length along the curve. This is useful for ensuring that points on a wall or plasma surface are
-uniformly distributed in space rather than in the parameter θ. This performs the same function as eqarcw in the
-Fortran code. We now use FastInterpolations instead of a manual Lagrange interpolation.
-
-# Arguments
-
-  - `xin::Vector{Float64}`: x-coordinates of the original points defining the curve (endpoint not included)
-  - `zin::Vector{Float64}`: z-coordinates of the original points defining the curve (endpoint not included)
-
-# Returns
-
-  - `xout::Vector{Float64}`: x-coordinates of the redistributed points, equally spaced in arc length
-  - `zout::Vector{Float64}`: z-coordinates of the redistributed points, equally spaced in arc length
+Resample the closed curve `(xin, zin)` (endpoint not repeated) to the same number of points equally spaced
+in arc length, returning `(xout, zout)`. Same role as Fortran `eqarcw`, using periodic cubic splines.
 """
 function distribute_to_equal_arc_grid(xin::Vector{Float64}, zin::Vector{Float64})
 
@@ -115,17 +65,16 @@ function distribute_to_equal_arc_grid(xin::Vector{Float64}, zin::Vector{Float64}
     # Calculate cumulative arc length using numerical integration
     arc_length = zeros(mtheta + 1)
     for i in 1:mtheta
-        # Use a mid-point derivative approximation
+        # Midpoint rule for ds/dθ
         theta_mid = θ_grid[i] + dθ / 2.0
         d_xin = spline_x(theta_mid; deriv=DerivOp(1))
         d_zin = spline_z(theta_mid; deriv=DerivOp(1))
-        # Accumulate length: ds = (ds/dt) * dt
         ds_dθ = sqrt(d_xin^2 + d_zin^2)
         arc_length[i+1] = arc_length[i] + ds_dθ * dθ
     end
 
-    # Re-parameterize based on equal arc-length segments by interpolate the original (x,z) data at the equal arc length points
-    arc_length_targets = range(; start=0, length=mtheta, step=arc_length[end]/mtheta)
+    # Interpolate the original (x, z) at equal arc-length targets
+    arc_length_targets = range(; start=0, length=mtheta, step=arc_length[end] / mtheta)
     # arc_length is an uneven grid so we have to specify the period explicitly
     periodic_bc = PeriodicBC(; endpoint=:exclusive, period=arc_length[end])
     xout = cubic_interp(arc_length[1:(end-1)], xin, arc_length_targets; bc=periodic_bc)
@@ -134,25 +83,88 @@ function distribute_to_equal_arc_grid(xin::Vector{Float64}, zin::Vector{Float64}
 end
 
 """
+    trig_derivative_matrix(n) -> Matrix{Float64}
+
+Derivative at the nodes of the trigonometric interpolant on `n` equispaced periodic nodes.
+For even `n` the Nyquist mode is a cosine, whose derivative vanishes at the nodes.
+"""
+function trig_derivative_matrix(n::Int)
+    D = zeros(n, n)
+    for j in 1:n, i in 1:n
+        r = mod(i - j, n)
+        r == 0 && continue
+        # Symmetric range keeps sin(πr/n) away from π, where it loses relative precision; the sign factor absorbs the shift
+        r > n ÷ 2 && (r -= n)
+        s, c = sincospi(r / n)
+        D[i, j] = (isodd(r) ? -0.5 : 0.5) * (iseven(n) ? c / s : 1 / s)
+    end
+    return D
+end
+
+"""
+    trig_tangents(r, mtheta, nzeta) -> (dr_dθ, dr_dζ)
+
+Tangents of the trigonometric interpolant of the `(mtheta * nzeta, 3)` grid samples `r`.
+"""
+function trig_tangents(r::Matrix{Float64}, mtheta::Int, nzeta::Int)
+    Dθ, Dζ = trig_derivative_matrix(mtheta), trig_derivative_matrix(nzeta)
+    dr_dθ, dr_dζ = similar(r), similar(r)
+    for k in 1:3
+        R = reshape(r[:, k], mtheta, nzeta)
+        dr_dθ[:, k] = vec(Dθ * R)
+        dr_dζ[:, k] = vec(R * transpose(Dζ))
+    end
+    return dr_dθ, dr_dζ
+end
+
+"""
+    trig_interp_matrix(n_in, n_out) -> Matrix{Float64}
+
+Values at `n_out` equispaced periodic nodes of the trigonometric interpolant on `n_in` such nodes.
+"""
+function trig_interp_matrix(n_in::Int, n_out::Int)
+    T = zeros(n_out, n_in)
+    N = n_in * n_out
+    for j in 1:n_in, i in 1:n_out
+        # Offset of node i from node j is 2πp/N; integer p keeps coincident nodes exact
+        p = mod((i - 1) * n_in - (j - 1) * n_out, N)
+        if p == 0
+            T[i, j] = 1
+        else
+            # Symmetric range, as in `trig_derivative_matrix`; cot for even n_in (Nyquist cosine), csc for odd
+            p > N ÷ 2 && (p -= N)
+            s, c = sincospi(p / N)
+            T[i, j] = sinpi(p / n_out) * (iseven(n_in) ? c / s : 1 / s) / n_in
+        end
+    end
+    return T
+end
+
+"""
+    trig_upsample(a, Uθ, Uζ, mtheta, nzeta) -> Matrix{Float64}
+
+Columns of the `(mtheta * nzeta, k)` grid samples `a` on the 2× finer grid; `Uθ`, `Uζ` from [`trig_interp_matrix`](@ref).
+"""
+function trig_upsample(a::AbstractMatrix{Float64}, Uθ::Matrix{Float64}, Uζ::Matrix{Float64}, mtheta::Int, nzeta::Int)
+    # 2× in θ and 2× in ζ → 4× the nodes, still θ-fastest
+    a_up = Matrix{Float64}(undef, 4 * mtheta * nzeta, size(a, 2))
+    for k in axes(a, 2)
+        a_up[:, k] = vec(Uθ * reshape(a[:, k], mtheta, nzeta) * transpose(Uζ))
+    end
+    return a_up
+end
+
+"""
     periodic_wrap(x, n) -> Int
 
-Inline function for fast periodic wrapping for indices near the valid range [1, n].
-Equivalent to `mod1(x, n)` but avoids division for small offsets.
-Only valid when `x` is within one period of the valid range (i.e., `1-n < x < 2n`).
+`mod1(x, n)` without a division. Only valid for `1 - n ≤ x ≤ 2n`.
 """
 @inline periodic_wrap(x::Int, n::Int) = x < 1 ? x + n : (x > n ? x - n : x)
 
 """
     cross3!(c, a, b, idx)
 
-Inline function for fast cross product of two 3D vectors at a given index.
-
-# Arguments
-
-  - `c::AbstractMatrix`: Output matrix
-  - `a::AbstractMatrix`: First input vector
-  - `b::AbstractMatrix`: Second input vector
-  - `idx`: Index of the output vector
+Write the cross product of rows `idx` of the `(N, 3)` matrices `a` and `b` into row `idx` of `c`.
 """
 @inline function cross3!(
     c::AbstractMatrix,
@@ -168,8 +180,8 @@ Inline function for fast cross product of two 3D vectors at a given index.
         b2 = b[idx, 2]
         b3 = b[idx, 3]
 
-        c[idx, 1] = a2*b3 - a3*b2
-        c[idx, 2] = a3*b1 - a1*b3
-        c[idx, 3] = a1*b2 - a2*b1
+        c[idx, 1] = a2 * b3 - a3 * b2
+        c[idx, 2] = a3 * b1 - a1 * b3
+        c[idx, 3] = a1 * b2 - a2 * b1
     end
 end

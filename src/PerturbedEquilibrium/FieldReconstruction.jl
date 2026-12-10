@@ -7,20 +7,16 @@ field perturbations in mode space, following the GPEC gpeq module approach.
 Displacement components from ODE integration (u_store/du_store/xi_s_store):
 - ξ_ψ: radial displacement (u_store[:,:,1,:])
 - dξ_ψ/dψ: radial derivative (du_store)
-- ξ_s: toroidal displacement (xi_s_store, Glasser 2016 eq. 18)
+- ξ_s: surface displacement ξ_s = J(ξ×B)·(∇θ×∇ζ) = χ₁(q ξ^θ - ξ^ζ), the in-surface
+  displacement across B (binormal Clebsch component); it is not a toroidal displacement
+  (xi_s_store; Glasser 2016 Phys. Plasmas 23, 072505, eqs. 9 and 18)
 
 Contravariant perturbed field from ideal MHD (matches Fortran gpeq_sol):
-    b^ψ =  χ₁·(m - n·q)·2πi·ξ_ψ
+    J·b^ψ =  χ₁·(m - n·q)·2πi·ξ_ψ
     b^θ = -(χ₁·dξ_ψ/dψ + 2πi·n·ξ_s)
     b^ζ = -(χ₁·(q'·ξ_ψ + q·dξ_ψ/dψ) + 2πi·m·ξ_s)
 
 where χ₁ = 2π·Ψ₀ [Park Phys. Plasmas 14, 052110 (2007) eq. 8-10].
-
-Clebsch displacement components for PENTRC (matches Fortran gpout_xclebsch):
-    ξ^ψ         = xsp_mn    (unregularized)
-    ∂ξ^ψ/∂ψ    = xmp1_mn   (regularized: xsp1 * singfac²/(singfac² + reg_spot²))
-                           regularization_width = 0 in kinetic runs — no ideal singularity to smooth
-    ξ^α         = xms_mn    (regularized: -A⁻¹(B·xmp1 + C·xsp) ideal, ξ_s·singfac factor kinetic; divided by χ₁ in output)
 
 Contravariant displacement from Jacobian convolution (matches Fortran gpeq_contra):
     ξ^ψ·J(m) = Σ_dm jmat(dm) · xsp(m+dm)
@@ -28,11 +24,6 @@ Contravariant displacement from Jacobian convolution (matches Fortran gpeq_contr
                 + 2πi·n/χ₁·jmat(dm)·xms(m+dm)] / (2πi·(m - n·q))
     ξ^ζ(m)   = -Σ_dm [q·jmat(dm)·xsp1(m+dm) + q·jmat1(dm)·xsp(m+dm)
                 + 2πi·m/χ₁·jmat(dm)·xms(m+dm)] / (2πi·(m - n·q))
-
-Covariant components from metric tensor contraction (matches Fortran gpeq_cova):
-    ξ_ψ(m) = Σ_dm g¹¹J(dm)·ξ^ψJ(m+dm) + g¹²J(dm)·ξ^θ_m(m+dm) + g³¹J(dm)·ξ^ζ_m(m+dm)
-    ξ_θ(m) = Σ_dm g¹²J(dm)·ξ^ψJ(m+dm) + g²²J(dm)·ξ^θ_m(m+dm) + g²³J(dm)·ξ^ζ_m(m+dm)
-    ξ_ζ(m) = Σ_dm g³¹J(dm)·ξ^ψJ(m+dm) + g²³J(dm)·ξ^θ_m(m+dm) + g³³J(dm)·ξ^ζ_m(m+dm)
 
 Mode-space arrays are [npsi, numpert_total] in the ForceFreeStates ordering (m fastest, one
 block of mpert columns per n). The equilibrium is axisymmetric, so every poloidal convolution
@@ -45,13 +36,11 @@ _mode_mn(ffs::ForceFreeStatesResult, j::Int) = (ffs.mlow + (j - 1) % ffs.mpert, 
 """
     reconstruct_physical_fields(
         response_vector, flux_matrix, solution,
-        equil, ffs, intr, metric, mats, ctrl
+        equil, ffs, metric, mats, regularization_width
     ) -> (xi_modes, b_modes)
 
-Reconstruct displacement and perturbed magnetic field from eigenmode response.
-
-Implements the full Fortran gpeq pipeline: gpeq_sol → gpeq_contra → gpeq_cova.
-All fields returned in mode space [npsi, numpert_total].
+Reconstruct the displacement and perturbed magnetic field of the control-surface response
+`response_vector` (Φ_tot) in mode space `[npsi, numpert_total]`, following Fortran gpeq_sol → gpeq_contra → gpeq_cova.
 
 # Returns
 
@@ -67,12 +56,13 @@ Tuple of (xi_modes, b_modes) NamedTuples:
   - `xi_modes.theta_reg`: ξ^θ regularized (= xmt, from gpeq_contra with reg_spot smoothing)
   - `xi_modes.zeta_reg`: ξ^ζ regularized (= xmz, from gpeq_contra with reg_spot smoothing)
   - `xi_modes.cova_psi/theta/zeta`: covariant displacement (from gpeq_cova)
-  - `b_modes.psi`: b^ψ [npsi, numpert_total]
-  - `b_modes.b_psi_area_weighted`: b^ψ / ⟨J·|∇ψ|⟩_θ (area-normalized, for b_n computation)
+  - `b_modes.psi`: J·b^ψ [npsi, numpert_total]; b^ψ itself would need the jmat convolution
+  - `b_modes.b_psi_area_weighted`: J·b^ψ / ⟨J·|∇ψ|⟩_θ (area-normalized, for b_n computation)
   - `b_modes.theta`: b^θ [npsi, numpert_total]
   - `b_modes.zeta`: b^ζ [npsi, numpert_total]
   - `b_modes.theta_reg/zeta_reg`: regularized b^θ, b^ζ (from gpeq_sol with reg_spot smoothing)
   - `b_modes.cova_psi/theta/zeta`: covariant field (from gpeq_cova)
+  - `xi_modes.R/Z/phi`, `b_modes.R/Z/phi`: cylindrical components (from gpeq_rzphi)
 """
 function reconstruct_physical_fields(
     response_vector::Vector{ComplexF64},
@@ -80,19 +70,15 @@ function reconstruct_physical_fields(
     solution::SolutionProfiles,
     equil::Equilibrium.PlasmaEquilibrium,
     ffs::ForceFreeStatesResult,
-    intr::PerturbedEquilibriumInternal,
     metric::MetricData,
     mats::MatrixSplines,
-    ctrl::PerturbedEquilibriumControl
+    regularization_width::Float64
 )
     npsi = size(solution.u_store, 4)
     psi_grid = solution.psi_store[1:npsi]
 
-    # Pin BLAS to a single thread for the per-surface reconstruction below. Each threaded
-    # loop over ψ calls only small BLAS kernels (per-surface mpert×mpert solves and mode
-    # DFTs), so leaving BLAS multi-threaded oversubscribes the cores against the Julia
-    # `@threads` over ψ and destroys thread scaling. Restored in a `finally` so an exception
-    # in any of the threaded loops cannot leak the pinned count into the rest of the session.
+    # Pin BLAS to one thread: the ψ loops are already threaded and call only small BLAS kernels,
+    # so a threaded BLAS oversubscribes the cores. Restored in `finally`.
     _blas_nthreads = BLAS.get_num_threads()
     BLAS.set_num_threads(1)
     try
@@ -114,7 +100,7 @@ function reconstruct_physical_fields(
         # Compute Clebsch displacements with regularization (matches Fortran gpeq_sol + gpout_xclebsch)
         clebsch_psi, clebsch_psi1, clebsch_alpha = compute_clebsch_displacements(
             xi_psi_modes, xi_psi1_modes, xi_s_modes,
-            psi_grid, equil, ffs, mats, ctrl
+            psi_grid, equil, ffs, mats, regularization_width
         )
 
         # Compute regularized (modified) b-field components (matches Fortran gpeq_sol bmt/bmz)
@@ -126,7 +112,7 @@ function reconstruct_physical_fields(
         # Compute contravariant displacement via Jacobian convolution (matches Fortran gpeq_contra)
         xwp_modes, xwt_modes, xwz_modes, xmt_modes, xmz_modes = compute_contra_displacements(
             xi_psi_modes, clebsch_psi1, clebsch_alpha,
-            psi_grid, equil, ffs, metric, ctrl
+            psi_grid, equil, ffs, metric, regularization_width
         )
 
         # Compute covariant components via metric tensor contraction (matches Fortran gpeq_cova)
@@ -137,41 +123,16 @@ function reconstruct_physical_fields(
             psi_grid, ffs, metric
         )
 
-        # Compute b^ψ / area for HDF5 output — matches Fortran gpout_xbnormal fast path
-        # area = <J·|∇ψ|>_θ (Hamada: J is const over θ)
-        ro = equil.ro
+        # J·b^ψ / area for HDF5 output — matches Fortran gpout_xbnormal fast path; area = <J·|∇ψ|>_θ
         mthsurf = length(equil.rzphi_ys) - 1
-        thetas_for_avg = [(k - 1) / mthsurf for k in 1:mthsurf]
         Jb_psi_modes = similar(b_psi_modes)
         # Surfaces are independent; :static keeps threadid() stable for any per-thread state.
         Threads.@threads :static for ipsi in 1:npsi
-            psi = psi_grid[ipsi]
-            hint2d = (Ref(1), Ref(1))
-            area = 0.0
-            for k in 1:mthsurf
-                theta = thetas_for_avg[k]
-                r2 = equil.rzphi_rsquared((psi, theta); hint=hint2d)
-                deta = equil.rzphi_offset((psi, theta); hint=hint2d)
-                jac = equil.rzphi_jac((psi, theta); hint=hint2d)
-                r2_y = equil.rzphi_rsquared((psi, theta); deriv=DerivOp(0, 1), hint=hint2d)
-                deta_y = equil.rzphi_offset((psi, theta); deriv=DerivOp(0, 1), hint=hint2d)
-                rfac = sqrt(abs(r2))
-                eta = 2π * (theta + deta)
-                r = ro + rfac * cos(eta)
-                w11 = (1.0 + deta_y) * 4π^2 * rfac * r / jac
-                w12 = -r2_y * π * r / (rfac * jac)
-                delpsi = sqrt(w11^2 + w12^2)
-                area += jac * delpsi
-            end
-            area /= mthsurf
-            Jb_psi_modes[ipsi, :] = b_psi_modes[ipsi, :] ./ area
+            Jb_psi_modes[ipsi, :] = b_psi_modes[ipsi, :] ./ Equilibrium.flux_surface_area(equil, psi_grid[ipsi], mthsurf)
         end
 
-        # R,Z,φ cylindrical components (Fortran gpeq_rzphi)
-        # ξ: uses J-weighted psi (xwp from gpeq_contra) and regularized theta (xmt)
-        # b: uses raw psi (bwp from gpeq_sol, no Jacobian convolution) and regularized theta (bmt)
-        # Build the (ψ,θ) flux→cylindrical geometry once and reuse it for both ξ and b: the
-        # transform matrices depend only on equilibrium geometry, not on the perturbed field.
+        # R,Z,φ cylindrical components (Fortran gpeq_rzphi): ξ uses J·ξ^ψ (xwp) and regularized ξ^θ (xmt),
+        # b uses J·b^ψ (bwp, no Jacobian convolution) and regularized b^θ (bmt). The geometry is shared by both.
         mlow = ffs.mlow
         mpert_rz = ffs.mpert
         mtheta_rz = max(2 * (abs(mlow) + mpert_rz), 512)
@@ -196,8 +157,8 @@ function reconstruct_physical_fields(
             R=xi_R, Z=xi_Z, phi=xi_phi
         )
         b_modes = (
-            psi=b_psi_modes,      # b^ψ (no Jacobian) — used for b_n normal projection
-            b_psi_area_weighted=Jb_psi_modes,     # b^ψ / ⟨J·|∇ψ|⟩_θ (area-normalized, for b_n)
+            psi=b_psi_modes,      # J·b^ψ — used for b_n normal projection
+            b_psi_area_weighted=Jb_psi_modes,     # J·b^ψ / ⟨J·|∇ψ|⟩_θ (area-normalized, for b_n)
             theta=b_theta_modes,    # b^θ unregularized
             zeta=b_zeta_modes,     # b^ζ unregularized
             theta_reg=b_theta_reg,      # b^θ regularized (from gpeq_sol with reg_spot)
@@ -219,22 +180,15 @@ end
         response_vector, flux_matrix, solution, ffs
     ) -> (xi_psi_modes, xi_psi1_modes, xi_s_modes)
 
-Sum eigenmode contributions weighted by response coefficients.
-
-`response_vector` (= P * Phi_x) is in mode (m,n) basis. To reconstruct physical
-fields from eigenmode solutions in u_store/du_store/xi_s_store, first project to eigenmode amplitudes:
-alpha = flux_matrix \\ response_vector
-
-Then sum eigenmode contributions at each radial point (matches Fortran gpeq_sol):
-xi_psi[ipsi, :]  = u_store[:, :, 1, ipsi]  * alpha   # Ξ_ψ
-xi_psi1[ipsi, :] = du_store[:, :, ipsi] * alpha   # dΞ_ψ/dψ
-xi_s[ipsi, :]    = xi_s_store[:, :, ipsi] * alpha    # Ξ_s (toroidal, Glasser 2016 eq. 18)
+Project the mode-basis response `response_vector` (Φ_tot = P·Φ_x) onto eigenmode amplitudes
+`α = flux_matrix \\ response_vector` and sum the stored eigenmode profiles `u_store`, `du_store` and
+`xi_s_store` weighted by α on every surface (Fortran gpeq_sol).
 
 # Returns
 
   - `xi_psi_modes`: Radial displacement ξ_ψ(ψ, m) [npsi, numpert_total]
   - `xi_psi1_modes`: Radial derivative dξ_ψ/dψ(ψ, m) [npsi, numpert_total]
-  - `xi_s_modes`: Toroidal displacement ξ_s(ψ, m) = -A⁻¹(B·dξ_ψ/dψ + C·ξ_ψ) [npsi, numpert_total]
+  - `xi_s_modes`: Surface displacement ξ_s(ψ, m) = χ₁(q ξ^θ - ξ^ζ) = -A⁻¹(B·dξ_ψ/dψ + C·ξ_ψ) [npsi, numpert_total]
 """
 function sum_eigenmode_contributions(
     response_vector::Vector{ComplexF64},
@@ -263,7 +217,7 @@ function sum_eigenmode_contributions(
         mul!(view(xi_psi1_modes, ipsi, :),
             @view(solution.du_store[:, :, ipsi]),
             alpha)
-        # xi_s_store = Ξ_s = -A⁻¹(B·Ξ'_ψ + C·Ξ_ψ) (toroidal displacement, Glasser 2016 eq. 18)
+        # xi_s_store = Ξ_s = -A⁻¹(B·Ξ'_ψ + C·Ξ_ψ) (surface displacement, Glasser 2016 eqs. 9, 18)
         mul!(view(xi_s_modes, ipsi, :),
             @view(solution.xi_s_store[:, :, ipsi]),
             alpha)
@@ -281,7 +235,7 @@ Compute contravariant perturbed B-field from displacement using ideal MHD relati
 
 Matches Fortran `gpeq_sol` bwp/bwt/bwz (unregularized) [Park 2007 eq. 8-10]:
 
-    b^ψ =  χ₁·(m - n·q)·2πi·ξ_ψ
+    J·b^ψ =  χ₁·(m - n·q)·2πi·ξ_ψ
     b^θ = -(χ₁·∂ξ_ψ/∂ψ + 2πi·n·ξ_s)
     b^ζ = -(χ₁·(q'·ξ_ψ + q·∂ξ_ψ/∂ψ) + 2πi·m·ξ_s)
 """
@@ -327,7 +281,7 @@ end
 """
     compute_clebsch_displacements(
         xi_psi_modes, xi_psi1_modes, xi_s_modes,
-        psi_grid, equil, ffs, mats, ctrl
+        psi_grid, equil, ffs, mats, regularization_width
     ) -> (clebsch_psi, clebsch_psi1, clebsch_alpha)
 
 Compute Clebsch displacement components for PENTRC output.
@@ -351,7 +305,7 @@ function compute_clebsch_displacements(
     equil::Equilibrium.PlasmaEquilibrium,
     ffs::ForceFreeStatesResult,
     mats::MatrixSplines,
-    ctrl::PerturbedEquilibriumControl
+    regularization_width::Float64
 )
     npsi, mpert = size(xi_psi_modes)
     chi1 = 2π * equil.psio
@@ -361,7 +315,7 @@ function compute_clebsch_displacements(
     clebsch_psi1 = copy(xi_psi1_modes)        # will be regularized below
     clebsch_alpha = xi_s_modes ./ chi1         # ξ^α/χ₁ (will be regularized below)
 
-    reg_spot = ctrl.regularization_width  # Fortran gpec reg_spot
+    reg_spot = regularization_width  # Fortran gpec reg_spot
     @assert reg_spot >= 0 "regularization_width must be non-negative (got $reg_spot)"
 
     if reg_spot == 0
@@ -420,10 +374,9 @@ function compute_clebsch_displacements(
         mats.ideal.B_spline(view(bmat, :), psi_norm; hint=hint)
         mats.ideal.C_spline(view(cmat_buf, :), psi_norm; hint=hint)
 
-        # xms = -(A\B)*xmp1 - (A\C)*xsp
         xsp_vec = view(xi_psi_modes, ipsi, :)
         mul!(xms_vec, bmat, xmp1_vec)                     # xms = B*xmp1
-        mul!(xms_vec, cmat_buf, xsp_vec, 1.0+0.0im, 1.0+0.0im)  # xms += C*xsp
+        mul!(xms_vec, cmat_buf, xsp_vec, 1.0 + 0.0im, 1.0 + 0.0im)  # xms += C*xsp
         # ideal A only; the kinetic A is non-Hermitian and is treated separately above
         amat_fact = cholesky!(Hermitian(amat, :L))
         ldiv!(amat_fact, xms_vec)                          # xms = A\(B*xmp1 + C*xsp)
@@ -484,20 +437,12 @@ end
 """
     compute_contra_displacements(
         xi_psi_modes, clebsch_psi1, clebsch_alpha,
-        psi_grid, equil, ffs, metric, ctrl
+        psi_grid, equil, ffs, metric, regularization_width
     ) -> (xwp_modes, xwt_modes, xwz_modes, xmt_modes, xmz_modes)
 
-Compute contravariant displacement via Jacobian mode coupling convolution.
-
-Matches Fortran `gpeq_contra`:
-ξ^ψ·J(m) = Σ_dm jmat(dm) · xsp(m+dm)
-ξ^θ(m)   = -Σ_dm [...] / (2πi·singfac)
-ξ^ζ(m)   = -Σ_dm [...] / (2πi·singfac)
-
-Uses regularized xmp1 and xms for the theta/zeta components, then optionally applies
-additional regularization to get xmt/xmz.
-
-Returns both unregularized (xwt, xwz) and regularized (xmt, xmz) versions.
+Contravariant displacement by Jacobian poloidal-mode convolution (Fortran `gpeq_contra`; formulas in
+the file header), using the regularized xmp1 and xms. Returns J·ξ^ψ (xwp), ξ^θ and ξ^ζ (xwt, xwz),
+and their `regularization_width`-regularized forms (xmt, xmz).
 """
 function compute_contra_displacements(
     xi_psi_modes::Matrix{ComplexF64},
@@ -507,12 +452,12 @@ function compute_contra_displacements(
     equil::Equilibrium.PlasmaEquilibrium,
     ffs::ForceFreeStatesResult,
     metric::MetricData,
-    ctrl::PerturbedEquilibriumControl
+    regularization_width::Float64
 )
     npsi, numpert_total = size(xi_psi_modes)
     (; mpert, mlow, nlow, npert) = ffs
     chi1 = 2π * equil.psio
-    reg_spot = ctrl.regularization_width  # Fortran gpec reg_spot
+    reg_spot = regularization_width  # Fortran gpec reg_spot
     fc = metric.fourier_coeffs
 
     xwp_modes = zeros(ComplexF64, npsi, numpert_total)
@@ -624,7 +569,7 @@ end
 Compute covariant displacement and B-field via metric tensor contraction.
 
 Matches Fortran `gpeq_cova`: contracts contravariant components with metric tensor
-Fourier coefficients (g^ij·J, quantities 1-6 in metric.fourier_coeffs) via poloidal
+Fourier coefficients (g_ij/J, quantities 1-6 in metric.fourier_coeffs) via poloidal
 mode coupling convolution.
 
 Uses regularized (modified) xmt/xmz and bmt/bmz for the theta/zeta contravariant inputs.
@@ -762,22 +707,10 @@ end
         xwp_modes, b_psi_modes, solution, equil, ffs
     ) -> (b_n_modes, xi_n_modes)
 
-Compute physical normal field b_n and displacement xi_n in mode space.
-
-Matches Fortran `gpeq_normal`:
-
-  - IDFT: reconstruct theta-space functions from mode amplitudes
-  - Divide by J·|∇ψ|(θ) at each theta point to get physical normal components
-  - Forward DFT back to mode space
-
-`xwp_modes` = J·ξ^ψ (Jacobian-weighted from gpeq_contra convolution).
-`b_psi_modes` = b^ψ (raw, not J-weighted).
-Both are divided by J·|∇ψ| in theta space, matching Fortran gpeq_normal.
-For xi_n: IDFT(J·ξ^ψ) / (J·|∇ψ|) = ξ^ψ/|∇ψ| = ξ_n.
-For b_n:  IDFT(b^ψ) / (J·|∇ψ|) [Park Phys. Plasmas 14, 052110 (2007)].
-
-DFT resolution: `mthsurf = mtheta = length(equil.rzphi_ys) - 1`. This is sufficient since
-Nyquist (mtheta/2) >> 2·max|m|, so no aliasing from the 1/(J·|∇ψ|) division.
+Physical normal field b_n and displacement ξ_n in mode space (Fortran `gpeq_normal`): the
+Jacobian-weighted `xwp_modes` (J·ξ^ψ) and `b_psi_modes` (J·b^ψ) are taken to θ space, divided by
+J·|∇ψ|, and transformed back, so ξ_n = ξ^ψ/|∇ψ| and b_n = b^ψ/|∇ψ| [Park Phys. Plasmas 14, 052110 (2007)].
+The θ grid is `mthsurf = length(equil.rzphi_ys) - 1` points.
 
 # Returns
 
@@ -793,7 +726,6 @@ function compute_b_n_xi_n_modes(
     npsi, numpert_total = size(b_psi_modes)
     (; mpert, mlow, npert) = ffs
     mthsurf = length(equil.rzphi_ys) - 1
-    ro = equil.ro
     twopi = 2π
 
     b_n_modes = zeros(ComplexF64, npsi, numpert_total)
@@ -813,28 +745,17 @@ function compute_b_n_xi_n_modes(
         delpsis = zeros(Float64, mthsurf)
         jacs = zeros(Float64, mthsurf)
         for k in 1:mthsurf
-            theta = thetas[k]
-            r2 = equil.rzphi_rsquared((psi, theta); hint=hint2d_psi)
-            deta = equil.rzphi_offset((psi, theta); hint=hint2d_psi)
-            jac = equil.rzphi_jac((psi, theta); hint=hint2d_psi)
-            r2_y = equil.rzphi_rsquared((psi, theta); deriv=DerivOp(0, 1), hint=hint2d_psi)
-            deta_y = equil.rzphi_offset((psi, theta); deriv=DerivOp(0, 1), hint=hint2d_psi)
-            rfac = sqrt(abs(r2))
-            eta = twopi * (theta + deta)
-            r = ro + rfac * cos(eta)
-            w11 = (1.0 + deta_y) * twopi^2 * rfac * r / jac
-            w12 = -r2_y * π * r / (rfac * jac)
-            delpsi = sqrt(w11^2 + w12^2)
-            delpsis[k] = delpsi
-            jacs[k] = jac
+            m = Equilibrium.flux_surface_metric(equil, psi, thetas[k]; hint=hint2d_psi)
+            delpsis[k] = m.delpsi
+            jacs[k] = m.jac
         end
 
         jd = jacs .* delpsis
 
         for in in 1:npert
-            blk = ((in - 1) * mpert + 1):(in * mpert)
+            blk = ((in-1)*mpert+1):(in*mpert)
             # IDFT: mode space → theta space
-            bwp_fun = phase_fwd * b_psi_modes[ipsi, blk]   # [mthsurf] — b^ψ (not J-weighted)
+            bwp_fun = phase_fwd * b_psi_modes[ipsi, blk]   # [mthsurf] — J·b^ψ
             xwp_fun = phase_fwd * xwp_modes[ipsi, blk]     # [mthsurf] — J·ξ^ψ (J-weighted from gpeq_contra)
 
             # Divide by J·|∇ψ| → physical normal components in theta space (matches Fortran gpeq_normal)
@@ -856,22 +777,11 @@ end
 
 Build the (ψ,θ) flux→cylindrical transformation geometry on the DFT θ grid: the
 transformation matrix entries t11/t12/t21/t22/t33 and the Jacobian J_theta, as
-`[mtheta, npsi]` arrays (one column per flux surface).
+`[mtheta, npsi]` arrays (one column per flux surface), shared by the ξ and b reconstructions.
 
-These depend only on equilibrium geometry, not on the perturbed field, so they are computed
-once and reused for both the ξ and b reconstructions (Fortran gpeq.f:458-475).
-
-The terms are smooth in ψ, so rather than evaluating the (expensive, 2-D) `rzphi` bicubic at
-every fine u_store ψ (npsi ≈ 1158), the *smooth* rzphi primitives (r², η-offset, J and their
-θ-derivatives) are sampled at the coarse equilibrium ψ-knots (`equil.rzphi_xs`, ≈ mpsi+1) and
-cubic-resampled onto the fine grid — replacing ~6×-redundant 2-D bicubic evaluations with
-cheap 1-D cubic evaluations. θ stays at the DFT resolution.
-
-The ψ-derivatives (dr²/dψ, dη/dψ) are obtained by differentiating the ψ-resample spline, NOT
-by resampling the bicubic's ψ-derivatives directly: the latter are only C¹ in ψ and a cubic
-fit through their knot samples rings badly near the axis/edge. The resampled function values
-reproduce the bicubic exactly on its native knots, so the spline derivative recovers the true
-ψ-derivative to machine precision. The trig / t-matrix assembly is done at the fine grid.
+The smooth rzphi primitives are sampled at the equilibrium ψ-knots and cubic-resampled onto
+`psi_grid`. Their ψ-derivatives come from differentiating that resample spline, not from
+resampling the bicubic's own ψ-derivatives, which are only C¹ and ring near the axis and edge.
 """
 function _build_rzphi_geometry(
     equil::Equilibrium.PlasmaEquilibrium,
@@ -900,13 +810,13 @@ function _build_rzphi_geometry(
 
         for itheta in 1:mtheta
             theta = (itheta - 1) / mtheta  # SFL theta ∈ [0, 1)
-            pt = (psi, theta)
+            g = Equilibrium.rzphi_primitives(equil, psi, theta; hint=hint)
 
-            knot_vals[ik, 0*mtheta+itheta] = equil.rzphi_rsquared(pt; hint=hint)
-            knot_vals[ik, 1*mtheta+itheta] = equil.rzphi_offset(pt; hint=hint)
-            knot_vals[ik, 2*mtheta+itheta] = equil.rzphi_jac(pt; hint=hint)
-            knot_vals[ik, 3*mtheta+itheta] = equil.rzphi_rsquared(pt; deriv=DerivOp(0, 1), hint=hint)
-            knot_vals[ik, 4*mtheta+itheta] = equil.rzphi_offset(pt; deriv=DerivOp(0, 1), hint=hint)
+            knot_vals[ik, 0*mtheta+itheta] = g.r2
+            knot_vals[ik, 1*mtheta+itheta] = g.deta
+            knot_vals[ik, 2*mtheta+itheta] = g.jac
+            knot_vals[ik, 3*mtheta+itheta] = g.r2_y
+            knot_vals[ik, 4*mtheta+itheta] = g.deta_y
         end
     end
 
@@ -1021,7 +931,7 @@ function _apply_rzphi_transform(
         zeta_fn = buf.ze
 
         for in in 1:npert
-            blk = ((in - 1) * mpert + 1):(in * mpert)
+            blk = ((in-1)*mpert+1):(in*mpert)
             # Inverse DFT: modes → theta-space (in place)
             Utilities.FourierTransforms.inverse_transform!(psi_fun, ft, view(psi_input, ipsi, blk))
             Utilities.FourierTransforms.inverse_transform!(theta_fn, ft, view(theta_input, ipsi, blk))
@@ -1055,133 +965,4 @@ function _apply_rzphi_transform(
     end
 
     return R_modes, Z_modes, phi_modes
-end
-
-"""
-    compute_modb_modes(xi_modes, psi_grid, equil, ffs, metric) -> (; dbob, divx)
-
-Lagrangian δ|B|/B and ∇·ξ_⊥ Fourier modes, `[npsi, mpert]`, on `psi_grid`.
-
-These are the two spectra a neoclassical-transport calculation is driven by: NTV is a
-functional of the Lagrangian perturbation of the field strength, not of the normal field.
-They are a property of the perturbed equilibrium alone — no kinetic quantity enters — so they
-are built here and merely consumed by `KineticForces`, which is what lets another NTV code be
-run on GPEC's perturbation without running ours. The Fortran parent writes them from the same
-stage (`gpec` `gpout_pmodb` under `pmodb_flag`, read back by `pentrc` `read_pmodb`); the
-algorithm below is the one `pentrc` `set_peq` uses on the Clebsch displacements.
-
-The JBB deweighting (Fortran `pentrc/inputs.f90:828-868`):
-
- 1. apply the geometric matrices S,T,X,Y,Z in m-space, giving the J·B²-weighted κ·ξ and ∇·ξ_⊥
- 2. inverse DFT to θ-space
- 3. divide by J·B² at each θ
- 4. forward DFT back to m-space
-
-Only the two independent spectra are returned. The curvature term follows from
-δB/B = −(∇·ξ_⊥ + κ·ξ), and the Eulerian δ|B|/B differs from the Lagrangian by ξ·∇|B|/|B|,
-which `Response/xi_clebsch_psi`, `Response/xi_clebsch_alpha` and the equilibrium geometry
-already determine — so neither is written.
-
-Single toroidal mode only: `build_kinetic_metric_matrices` assembles mpert×mpert matrices at
-`n = ffs.nlow`.
-"""
-function compute_modb_modes(xi_modes::NamedTuple, psi_grid::Vector{Float64},
-    equil::Equilibrium.PlasmaEquilibrium,
-    ffs::ForceFreeStatesResult,
-    metric::MetricData
-)
-    npsi = length(psi_grid)
-    mpert = ffs.mpert
-
-    # Geometric matrices (S,T,X,Y,Z) of the JBB-weighted Clebsch-to-physical transformation.
-    geom_mats = ForceFreeStates.build_kinetic_metric_matrices(equil, ffs, metric)
-
-    # The deweighting round-trip runs on the equilibrium's own poloidal grid.
-    mthsurf = length(equil.rzphi_ys) - 1
-    ft = Utilities.FourierTransforms.FourierTransform(mthsurf, mpert, ffs.mlow)
-
-    dbob = zeros(ComplexF64, npsi, mpert)
-    divx = zeros(ComplexF64, npsi, mpert)
-
-    smat_flat = Vector{ComplexF64}(undef, mpert^2)
-    tmat_flat = Vector{ComplexF64}(undef, mpert^2)
-    xmat_flat = Vector{ComplexF64}(undef, mpert^2)
-    ymat_flat = Vector{ComplexF64}(undef, mpert^2)
-    zmat_flat = Vector{ComplexF64}(undef, mpert^2)
-    jbb_kapx = Vector{ComplexF64}(undef, mpert)
-    jbb_divx = Vector{ComplexF64}(undef, mpert)
-    jbb_dbob = Vector{ComplexF64}(undef, mpert)
-    theta_buf = Vector{ComplexF64}(undef, mthsurf)
-
-    # Serial over ψ: the rows are independent, but the sticky bracket hints below are shared
-    # mutable state, and a threaded reassociation here would make the spectra depend on the
-    # thread count.
-    hint_s = Ref(1)
-    hint_t = Ref(1)
-    hint_x = Ref(1)
-    hint_y = Ref(1)
-    hint_z = Ref(1)
-
-    for ipsi in 1:npsi
-        psi = psi_grid[ipsi]
-
-        xsp = view(xi_modes.clebsch_psi, ipsi, :)        # ξ^ψ [mpert]
-        xmp1 = view(xi_modes.clebsch_psi1, ipsi, :)      # ∂ξ^ψ/∂ψ [mpert]
-        xms = view(xi_modes.clebsch_alpha, ipsi, :)      # ξ^α/χ₁ [mpert]
-
-        geom_mats.smats(smat_flat, psi; hint=hint_s)
-        geom_mats.tmats(tmat_flat, psi; hint=hint_t)
-        geom_mats.xmats(xmat_flat, psi; hint=hint_x)
-        geom_mats.ymats(ymat_flat, psi; hint=hint_y)
-        geom_mats.zmats(zmat_flat, psi; hint=hint_z)
-
-        smat = reshape(smat_flat, mpert, mpert)
-        tmat = reshape(tmat_flat, mpert, mpert)
-        xmat = reshape(xmat_flat, mpert, mpert)
-        ymat = reshape(ymat_flat, mpert, mpert)
-        zmat = reshape(zmat_flat, mpert, mpert)
-
-        # jbb_kapx = smat·xsp + tmat·xms;  jbb_divx = xmat·xmp1 + ymat·xsp + zmat·xms
-        mul!(jbb_kapx, smat, xsp)
-        mul!(jbb_kapx, tmat, xms, 1.0 + 0.0im, 1.0 + 0.0im)
-        mul!(jbb_divx, xmat, xmp1)
-        mul!(jbb_divx, ymat, xsp, 1.0 + 0.0im, 1.0 + 0.0im)
-        mul!(jbb_divx, zmat, xms, 1.0 + 0.0im, 1.0 + 0.0im)
-        @. jbb_dbob = -(jbb_divx + jbb_kapx)
-
-        _jbb_deweight!(view(dbob, ipsi, :), jbb_dbob, ft, psi, equil, mthsurf, theta_buf)
-        _jbb_deweight!(view(divx, ipsi, :), jbb_divx, ft, psi, equil, mthsurf, theta_buf)
-    end
-
-    return (; dbob, divx)
-end
-
-"""
-    _jbb_deweight!(out, jbb_modes, ft, psi, equil, mthsurf, theta_buf)
-
-JBB deweighting step: inverse DFT → divide by J(ψ,θ)·B(ψ,θ)² → forward DFT.
-
-Matches Fortran `set_peq` lines 859-868: transforms JBB-weighted m-space data to θ-space,
-removes the J·B² weighting at each poloidal angle, and transforms back.
-"""
-function _jbb_deweight!(out::AbstractVector{ComplexF64}, jbb_modes::Vector{ComplexF64},
-    ft::Utilities.FourierTransforms.FourierTransform,
-    psi::Float64, equil::Equilibrium.PlasmaEquilibrium,
-    mthsurf::Int, theta_buf::Vector{ComplexF64}
-)
-    # Inverse DFT: m-space → θ-space
-    theta_buf .= Utilities.FourierTransforms.inverse(ft, jbb_modes)
-
-    # Divide by J·B² at each θ point
-    for j in 1:mthsurf
-        theta_norm = (j - 1) / mthsurf   # θ ∈ [0, 1)
-        pt = (psi, theta_norm)
-        jac = equil.rzphi_jac(pt)
-        B = equil.eqfun_B(pt)
-        theta_buf[j] /= jac * B^2
-    end
-
-    # Forward DFT: θ-space → m-space
-    out .= ft(theta_buf)
-    return nothing
 end

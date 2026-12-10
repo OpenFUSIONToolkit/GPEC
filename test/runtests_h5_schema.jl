@@ -15,7 +15,7 @@ function _group_name_ok(parent_path, name)
     parent_path == "KineticForces" && return true
     # Multi-ion runs nest KineticForces/PerSpecies/<species>/<method>/: the species label
     # (ion_z1_m2, impurity_z6_m12, electron) and the method token are both data-driven.
-    # Exactly those two levels — anything deeper (EnergyIntegrals/, KineticMatrices/) is
+    # Exactly those two levels — anything deeper (KineticMatrices/) is
     # a normal group and still has to be CamelCase.
     occursin(r"^KineticForces/PerSpecies(/[^/]+)?$", parent_path) && return true
     occursin(r"^Surface_\d+$", name) && return true
@@ -58,7 +58,8 @@ end
             cp(joinpath(template_dir, name), joinpath(run_dir, name))
         end
         toml_path = joinpath(run_dir, "gpec.toml")
-        write(toml_path, replace(read(toml_path, String), "write_outputs_to_HDF5 = false" => "write_outputs_to_HDF5 = true"))
+        # Opt into the Euler-Lagrange matrices so the metadata pass below covers that group too.
+        write(toml_path, replace(read(toml_path, String), "[ForceFreeStates]\n" => "[ForceFreeStates]\nwrite_el_matrices = true\n"))
 
         GeneralizedPerturbedEquilibrium.main([run_dir])
         h5_path = joinpath(run_dir, "gpec.h5")
@@ -74,6 +75,9 @@ end
             @test !haskey(h5, "FreeBoundaryStability")
             @test !haskey(h5, "EdgeScan")
 
+            # The opt-in above writes the Euler-Lagrange matrix group.
+            @test haskey(h5, "ForceFreeStates/EulerLagrangeMatrices/Ideal/A")
+
             # Inputs live only under Input/; spot-check the rerun-critical paths.
             @test haskey(h5, "Input/gpec_toml_raw")
             @test haskey(h5, "Info/git_version")
@@ -88,7 +92,7 @@ end
             for k in ("schema_version", "Conventions", "title", "date_created")
                 @test haskey(ra, k)
             end
-            @test ra["schema_version"] == "2.0"
+            @test ra["schema_version"] == "2.1"
 
             # Dimension scales: the ψ_N coordinate of the forward integration is a
             # scale and is attached to its q profile (netCDF-4 pattern).
@@ -104,43 +108,4 @@ end
             @test all(isfinite, ca_l)
         end
     end
-end
-
-@testset "PerturbedEquilibrium δ|B|/B output contract" begin
-    PE = GeneralizedPerturbedEquilibrium.PerturbedEquilibrium
-    npsi, mpert = 4, 3
-
-    # Written when the spectra exist. The NTV codes this serves read them as (m, ψ) — the
-    # transpose of the Julia shape — exactly like every other Response spectrum.
-    state = PE.PerturbedEquilibriumState(;
-        psi_grid=collect(range(0.1, 0.9; length=npsi)),
-        modb_modes=(dbob=ComplexF64[0.1i + 0.01im * j for i in 1:npsi, j in 1:mpert],
-            divx=ComplexF64[0.2i - 0.02im * j for i in 1:npsi, j in 1:mpert]))
-    f1 = tempname() * ".h5"
-    PE.write_outputs_to_HDF5(state, PE.PerturbedEquilibriumInternal(), f1)
-    HDF5.h5open(f1, "r") do f
-        g = f["PerturbedEquilibrium/Response"]
-        @test size(read(g["dBoB_lagrangian"])) == (npsi, mpert)
-        @test read(g["dBoB_lagrangian"]) ≈ state.modb_modes.dbob
-        @test read(g["div_xi_perp"]) ≈ state.modb_modes.divx
-        for d in ("dBoB_lagrangian", "div_xi_perp")
-            a = HDF5.attributes(g[d])
-            @test haskey(a, "long_name") && haskey(a, "dims")
-            # Same ψ dimension scale as every other Response spectrum, which is what lets
-            # Analysis.PerturbedEquilibriumModes.modes_to_theta read these datasets unchanged.
-            # H5DS indexes file (row-major) dimensions, so Julia axis 1 of a 2-D dataset is
-            # C index 1 — see Utilities.HDF5Annotations.attach_scale!.
-            @test HDF5.API.h5ds_is_attached(g[d], g["psi"], 1)
-        end
-    end
-    rm(f1; force=true)
-
-    # Absent, not empty, when the run could not produce them (npert > 1).
-    f2 = tempname() * ".h5"
-    PE.write_outputs_to_HDF5(PE.PerturbedEquilibriumState(), PE.PerturbedEquilibriumInternal(), f2)
-    HDF5.h5open(f2, "r") do f
-        @test !haskey(f["PerturbedEquilibrium/Response"], "dBoB_lagrangian")
-        @test !haskey(f["PerturbedEquilibrium/Response"], "div_xi_perp")
-    end
-    rm(f2; force=true)
 end

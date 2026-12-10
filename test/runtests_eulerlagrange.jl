@@ -97,9 +97,9 @@ end
         F = GeneralizedPerturbedEquilibrium.ForceFreeStates
         ex = joinpath(@__DIR__, "test_data", "regression_solovev_ideal_example")
         inputs = TOML.parsefile(joinpath(ex, "gpec.toml"))
-        equil = GeneralizedPerturbedEquilibrium.Equilibrium.setup_equilibrium(
-            GeneralizedPerturbedEquilibrium.Equilibrium.EquilibriumConfig(inputs["Equilibrium"], ex),
-            GeneralizedPerturbedEquilibrium.Equilibrium.SolovevConfig(inputs["SOL_INPUT"]))
+        equil = GeneralizedPerturbedEquilibrium.Equilibrium.PlasmaEquilibrium(
+            GeneralizedPerturbedEquilibrium.equilibrium_config(inputs, ex),
+            GeneralizedPerturbedEquilibrium.analytic_config(inputs))
 
         mpert = 2
         intr = F.ForceFreeStatesInternal(; mpert=mpert, numpert_total=mpert)
@@ -135,18 +135,25 @@ end
 
     @testset "truncate_chunks! cuts the Riccati chunks back to the edge" begin
         F = GeneralizedPerturbedEquilibrium.ForceFreeStates
-        # Crossing chunks end just short of surfaces 1-3; the edge drops surface 3 (msing = 2).
+        # Backward crossing chunks end just short of surfaces 1-3; the edge drops surface 3 (msing = 2).
         chunks() = [
-            F.IntegrationChunk(; psi_start=a, psi_end=b, needs_crossing=i <= 3, ising=i <= 3 ? i : 0)
+            F.IntegrationChunk(; psi_start=a, psi_end=b, needs_crossing=i <= 3, ising=i <= 3 ? i : 0, direction=i <= 3 ? -1 : 1)
             for (i, (a, b)) in enumerate(((0.10, 0.29), (0.31, 0.59), (0.61, 0.89), (0.91, 0.99)))
         ]
         cs = chunks()
         @test F.truncate_chunks!(cs, 0.75, 2) == 3  # straddling chunk shortened, so re-integrate it
         @test length(cs) == 3 && cs[3].psi_end == 0.75 && count(c -> c.needs_crossing, cs) == 2
+        @test cs[3].direction == 1  # no surface left to cross: a forward chunk
 
+        # Edge exactly at a crossing chunk's end: its surface is dropped, so it turns forward and is re-integrated.
         cs = chunks()
-        @test F.truncate_chunks!(cs, 0.89, 2) === nothing  # edge exactly at a chunk end: nothing to re-integrate
-        @test count(c -> c.needs_crossing, cs) == 2  # but its crossing onto the dropped surface is still cleared
+        @test F.truncate_chunks!(cs, 0.89, 2) == 3
+        @test cs[3].psi_end == 0.89 && !cs[3].needs_crossing && cs[3].direction == 1
+
+        # Edge at the end of the last chunk with every surface kept: nothing changes.
+        cs = chunks()
+        @test F.truncate_chunks!(cs, 0.99, 3) === nothing
+        @test cs[3].needs_crossing && cs[3].direction == -1 && cs[4].psi_end == 0.99
     end
 
     @testset "transform_u!" begin
@@ -321,16 +328,15 @@ end
         @test FFS.column_abstol!(tol, u, 1e-6) === tol
         @test all(FFS.column_abstol(zeros(ComplexF64, 2, 2, 2), 1e-6) .> 0)
         # Pin the defaults: every shipped deck sets both, so the harness would not catch a revert
-        c = FFS.ForceFreeStatesControl()
-        @test c.renorm_threshold == 1e3
-        @test c.save_interval == 1
+        @test Forward().renorm_threshold == 1e3
+        @test Forward().save_interval == 1 && Riccati().save_interval == 1
     end
 
     @testset "compute_solution_norms!" begin
         mpert = 2
         odet = GeneralizedPerturbedEquilibrium.ForceFreeStates.OdeState(mpert, 10, 10, 10)
         intr = GeneralizedPerturbedEquilibrium.ForceFreeStates.ForceFreeStatesInternal(; mpert=mpert)
-        ctrl = GeneralizedPerturbedEquilibrium.ForceFreeStates.ForceFreeStatesControl(; renorm_threshold=10.0)
+        ctrl = GeneralizedPerturbedEquilibrium.ForceFreeStates.ForceFreeStatesControl(; algorithm=Forward(; renorm_threshold=10.0))
 
         # Case 1: Basic norm computation
         odet.u = zeros(ComplexF64, 2, 2, 2)
@@ -369,6 +375,48 @@ end
         odet.u[:, 2, 1] .= [1, 0]
         GeneralizedPerturbedEquilibrium.ForceFreeStates.compute_solution_norms!(odet.u, odet, ctrl, intr, true)
         @test odet.new == true  # fixup triggered
+
+        # Case 6: a singular call right after a reduction still reduces, keeping that reduction's pivot order
+        # rather than the raw-norm order [1, 2, 3]
+        FFS = GeneralizedPerturbedEquilibrium.ForceFreeStates
+        odet = FFS.OdeState(3, 10, 10, 1)
+        odet.u[:, :, 1] .= [6.0 0.4 0.2; 0.5 0.3 2.0; 0.1 5.0 1.5]
+        odet.u[:, :, 2] .= 1.0
+        odet.ifix = 1
+        odet.index[:, 1] .= [3, 1, 2]
+        odet.new = true
+        FFS.compute_solution_norms!(odet.u, odet, ctrl, FFS.ForceFreeStatesInternal(; numpert_total=3), true)
+        @test odet.ifix == 2
+        @test odet.new
+        @test odet.sing_flag[2]
+        @test odet.index[:, 2] == [3, 1, 2]
+    end
+
+    @testset "ideal-crossing reduction leaves each big solution in one column" begin
+        FFS = GeneralizedPerturbedEquilibrium.ForceFreeStates
+        # Asymptotic coefficients of three solutions; the resonance is basis row 3 and column 2 has most of its big solution.
+        ca0 = zeros(ComplexF64, 3, 3, 2)
+        ca0[:, 1, 1] .= [6.0, 0.5, 0.2]
+        ca0[:, 2, 1] .= [0.4, 0.3, 5.0]
+        ca0[:, 3, 1] .= [0.2, 2.0, 1.5]
+        ca0[:, :, 2] .= [1.0 2.0 3.0; 4.0 5.0 6.0; 7.0 8.0 9.0]
+        ca = copy(ca0)
+        pivots, factors = FFS.eliminate_big_solutions!(ca, [3])
+        @test pivots == [2] && factors[1, 2] == 0
+        @test ca[3, 1, 1] == 0 && ca[3, 3, 1] == 0 && ca[:, 2, :] == ca0[:, 2, :]
+        for j in (1, 3)
+            @test ca[:, j, :] ≈ ca0[:, j, :] .+ factors[1, j] .* ca0[:, 2, :]
+        end
+        # Forward records it in the form transform_u! undoes, with the pivot column ending at the surface.
+        odet = FFS.OdeState(3, 10, 10, 1)
+        odet.ifix = 1
+        FFS.record_crossing!(odet, pivots, factors)
+        @test odet.index[:, 1] == [2, 1, 3] && odet.sing_flag[1] && odet.zeroed_idx[1] == [1]
+        @test odet.fixfac[2, :, 1] == [factors[1, 1], 1, factors[1, 3]]
+        # Right of the surface the freed column is the small solution and no other column has a resonant coefficient.
+        FFS.start_small_solutions!(ca, [3], pivots)
+        @test all(iszero, ca[3, [1, 3], :])
+        @test ca[:, 2, 1] == zeros(3) && ca[:, 2, 2] == [0, 0, 1]
     end
 
     @testset "OdeState construction" begin
@@ -397,7 +445,6 @@ end
         @test size(odet.du_store) == (numpert_total, numpert_total, 0)
         @test size(odet.xi_s_store) == (numpert_total, numpert_total, 0)
         @test odet.du_store_populated == false
-        @test odet.u_store_el_basis == true
         @test length(odet.psi_store) == numsteps_init
         @test length(odet.q_store) == numsteps_init
         @test size(odet.ca_r) == (numpert_total, numpert_total, 2, msing)
@@ -411,14 +458,15 @@ end
         FFS = GeneralizedPerturbedEquilibrium.ForceFreeStates
         ex = joinpath(@__DIR__, "test_data", "regression_solovev_ideal_example")
         inputs = TOML.parsefile(joinpath(ex, "gpec.toml"))
-        inputs["ForceFreeStates"]["verbose"] = false
         function axis_state(psilow; kwargs...)
             eq_inputs = copy(inputs["Equilibrium"])
             eq_inputs["psilow"] = psilow
-            eq_config = GeneralizedPerturbedEquilibrium.Equilibrium.EquilibriumConfig(eq_inputs, ex)
-            equil = GeneralizedPerturbedEquilibrium.Equilibrium.setup_equilibrium(eq_config, GeneralizedPerturbedEquilibrium.Equilibrium.SolovevConfig(inputs["SOL_INPUT"]))
-            ctrl = FFS.ForceFreeStatesControl(; (Symbol(k) => v for (k, v) in inputs["ForceFreeStates"])..., kwargs...)
-            intr = FFS.ForceFreeStatesInternal(; dir_path=ex)
+            eq_config = GeneralizedPerturbedEquilibrium.equilibrium_config(merge(inputs, Dict{String,Any}("Equilibrium" => eq_inputs)), ex)
+            equil = GeneralizedPerturbedEquilibrium.Equilibrium.PlasmaEquilibrium(eq_config, GeneralizedPerturbedEquilibrium.analytic_config(inputs))
+            deck = deepcopy(inputs)
+            merge!(deck["ForceFreeStates"], Dict{String,Any}(String(k) => v for (k, v) in kwargs))
+            ctrl = GeneralizedPerturbedEquilibrium.force_balance_control(deck, ex)
+            intr = FFS.ForceFreeStatesInternal()
             intr.nlow = ctrl.nn_low
             intr.nhigh = ctrl.nn_high
             intr.npert = 1
@@ -429,7 +477,7 @@ end
             intr.mpert = intr.mhigh - intr.mlow + 1
             intr.numpert_total = intr.mpert * intr.npert
             mats = FFS.build_matrix_splines(equil, intr, FFS.make_metric(equil, intr.mpert))
-            odet = FFS.OdeState(intr.numpert_total, ctrl.numsteps_init, ctrl.numunorms_init, intr.msing)
+            odet = FFS.OdeState(intr.numpert_total, ctrl.algorithm.numsteps_init, ctrl.algorithm.numunorms_init, intr.msing)
             return odet, ctrl, mats, equil, intr
         end
         # The default threshold is 0: near the axis the fixed start is used, with no warning.
@@ -454,14 +502,14 @@ end
 
     @testset "chunk_el_integration_bounds tests" begin
         # Helper to build a minimal control and internal structs
-        ctrl = GeneralizedPerturbedEquilibrium.ForceFreeStates.ForceFreeStatesControl(; numsteps_init=10, numunorms_init=5, singfac_min=1e-4)
+        ctrl = GeneralizedPerturbedEquilibrium.ForceFreeStates.ForceFreeStatesControl(; algorithm=Forward(; numsteps_init=10, numunorms_init=5), singfac_min=1e-4)
 
         # Case 1: No singular surfaces -> single chunk to edge
         intr = GeneralizedPerturbedEquilibrium.ForceFreeStates.ForceFreeStatesInternal(; mpert=1, numpert_total=1)
         intr.msing = 0
         intr.psilim = 1.0
 
-        odet = GeneralizedPerturbedEquilibrium.ForceFreeStates.OdeState(1, ctrl.numsteps_init, ctrl.numunorms_init, intr.msing)
+        odet = GeneralizedPerturbedEquilibrium.ForceFreeStates.OdeState(1, ctrl.algorithm.numsteps_init, ctrl.algorithm.numunorms_init, intr.msing)
         odet.psifac = 0.0
 
         chunks = GeneralizedPerturbedEquilibrium.ForceFreeStates.chunk_el_integration_bounds(odet, ctrl, intr)
@@ -481,7 +529,7 @@ end
         intr.mlow = 1
         intr.mhigh = 1
 
-        odet = GeneralizedPerturbedEquilibrium.ForceFreeStates.OdeState(1, ctrl.numsteps_init, ctrl.numunorms_init, intr.msing)
+        odet = GeneralizedPerturbedEquilibrium.ForceFreeStates.OdeState(1, ctrl.algorithm.numsteps_init, ctrl.algorithm.numunorms_init, intr.msing)
         odet.psifac = 0.0
 
         chunks = GeneralizedPerturbedEquilibrium.ForceFreeStates.chunk_el_integration_bounds(odet, ctrl, intr)
@@ -500,9 +548,9 @@ end
         intr.psilim = 1.0
         intr.mlow = 1
         intr.mhigh = 1
-        odet = GeneralizedPerturbedEquilibrium.ForceFreeStates.OdeState(1, ctrl.numsteps_init, ctrl.numunorms_init, intr.msing)
+        odet = GeneralizedPerturbedEquilibrium.ForceFreeStates.OdeState(1, ctrl.algorithm.numsteps_init, ctrl.algorithm.numunorms_init, intr.msing)
         odet.psifac = 0.0
-        ctrl = GeneralizedPerturbedEquilibrium.ForceFreeStates.ForceFreeStatesControl(; numsteps_init=10, numunorms_init=5, singfac_min=1e-6)
+        ctrl = GeneralizedPerturbedEquilibrium.ForceFreeStates.ForceFreeStatesControl(; algorithm=Forward(; numsteps_init=10, numunorms_init=5), singfac_min=1e-6)
         chunks = GeneralizedPerturbedEquilibrium.ForceFreeStates.chunk_el_integration_bounds(odet, ctrl, intr)
         @test length(chunks) == 3
         @test all(c.needs_crossing == true for c in chunks[1:2])
@@ -513,12 +561,62 @@ end
         intr.sing = [GeneralizedPerturbedEquilibrium.ForceFreeStates.SingType(; psifac=0.4, n=[1], m=[1], q1=2.0)]
         intr.msing = 1
         intr.psilim = 1.0
-        odet = GeneralizedPerturbedEquilibrium.ForceFreeStates.OdeState(1, ctrl.numsteps_init, ctrl.numunorms_init, intr.msing)
+        odet = GeneralizedPerturbedEquilibrium.ForceFreeStates.OdeState(1, ctrl.algorithm.numsteps_init, ctrl.algorithm.numunorms_init, intr.msing)
         odet.psifac = 0.0
-        ctrl = GeneralizedPerturbedEquilibrium.ForceFreeStates.ForceFreeStatesControl(; numsteps_init=10, numunorms_init=5, singfac_min=0.0)
+        ctrl = GeneralizedPerturbedEquilibrium.ForceFreeStates.ForceFreeStatesControl(; algorithm=Forward(; numsteps_init=10, numunorms_init=5), singfac_min=0.0)
         chunks = GeneralizedPerturbedEquilibrium.ForceFreeStates.chunk_el_integration_bounds(odet, ctrl, intr)
         @test length(chunks) == 1
         @test chunks[1].needs_crossing == false
+
+        # Case 5: both crossings of q = 2 on q = (2 - ε) + a(ψ - ψ0)², at ψ0 ∓ √(ε/a) with q' = ∓2√(aε).
+        # With n = 1 their standoffs singfac_min/|q'| overlap exactly when 2ε ≤ singfac_min.
+        FFS = GeneralizedPerturbedEquilibrium.ForceFreeStates
+        ctrl = FFS.ForceFreeStatesControl(; algorithm=Forward(; numsteps_init=10, numunorms_init=5), singfac_min=1e-4)
+        function reverse_shear_pair(ε; a=3.0, psi0=0.4)
+            intr = FFS.ForceFreeStatesInternal(; mpert=1, numpert_total=1)
+            dpsi, q1 = sqrt(ε / a), 2 * sqrt(a * ε)
+            intr.sing = [FFS.SingType(; psifac=psi0 - dpsi, n=[1], m=[2], q=2.0, q1=-q1), FFS.SingType(; psifac=psi0 + dpsi, n=[1], m=[2], q=2.0, q1=q1)]
+            intr.msing = 2
+            intr.psilim = 1.0
+            intr.mlow = 1
+            intr.mhigh = 3
+            odet = FFS.OdeState(1, ctrl.algorithm.numsteps_init, ctrl.algorithm.numunorms_init, intr.msing)
+            odet.psifac = 0.0
+            return odet, intr
+        end
+        odet, intr = reverse_shear_pair(1e-3)
+        chunks = FFS.chunk_el_integration_bounds(odet, ctrl, intr)
+        @test length(chunks) == 3
+        @test all(c.needs_crossing for c in chunks[1:2])
+        odet, intr = reverse_shear_pair(1e-5)
+        @test_throws ErrorException FFS.chunk_el_integration_bounds(odet, ctrl, intr)
+
+        # Case 6: a surface tangent to q_min (q' = 0) has an unbounded standoff.
+        intr = FFS.ForceFreeStatesInternal(; mpert=1, numpert_total=1)
+        intr.sing = [FFS.SingType(; psifac=0.4, n=[1], m=[2], q=2.0, q1=0.0)]
+        intr.msing = 1
+        intr.psilim = 1.0
+        intr.mlow = 1
+        intr.mhigh = 3
+        odet = FFS.OdeState(1, ctrl.algorithm.numsteps_init, ctrl.algorithm.numunorms_init, intr.msing)
+        odet.psifac = 0.0
+        @test_throws ErrorException FFS.chunk_el_integration_bounds(odet, ctrl, intr)
+
+        # Case 7: the kinetic path skips the second of two overlapping crossings, with a warning naming it.
+        ctrl_kin = FFS.ForceFreeStatesControl(; algorithm=Forward(; numsteps_init=10, numunorms_init=5), singfac_min=1e-4, kinetic=FFS.TestKineticMatrices(; scale=1.0))
+        odet, intr = reverse_shear_pair(1e-5)
+        intr.kinsing, intr.kmsing = intr.sing, intr.msing
+        chunks = @test_logs (:warn, r"Skipping kinetic singular surface m/n=2/1") match_mode = :any FFS.chunk_el_integration_bounds(odet, ctrl_kin, intr)
+        @test length(chunks) == 2
+        @test chunks[1].needs_crossing && !chunks[2].needs_crossing
+    end
+
+    @testset "a kinetic run crosses closer by default" begin
+        FFS = GeneralizedPerturbedEquilibrium.ForceFreeStates
+        kinetic = FFS.TestKineticMatrices(; scale=1.0)
+        @test FFS.ForceFreeStatesControl().singfac_min == 5e-4
+        @test FFS.ForceFreeStatesControl(; kinetic).singfac_min == 1e-5
+        @test FFS.ForceFreeStatesControl(; kinetic, singfac_min=1e-4).singfac_min == 1e-4
     end
 
     @testset "EdgeScanState" begin
@@ -554,15 +652,12 @@ end
     function setup_solovev_run()
         example_dir = joinpath(@__DIR__, "test_data", "regression_solovev_ideal_example")
         inputs = TOML.parsefile(joinpath(example_dir, "gpec.toml"))
-        inputs["ForceFreeStates"]["verbose"] = false
-        inputs["ForceFreeStates"]["integrator"] = "forward"
-        inputs["ForceFreeStates"]["write_outputs_to_HDF5"] = false
-        intr = FFS.ForceFreeStatesInternal(; dir_path=example_dir)
-        ctrl = FFS.ForceFreeStatesControl(; (Symbol(k) => v for (k, v) in inputs["ForceFreeStates"])...)
-        eq_config = GeneralizedPerturbedEquilibrium.Equilibrium.EquilibriumConfig(inputs["Equilibrium"], example_dir)
-        sol_cfg = haskey(inputs, "SOL_INPUT") ? GeneralizedPerturbedEquilibrium.Equilibrium.SolovevConfig(inputs["SOL_INPUT"]) : nothing
-        equil = GeneralizedPerturbedEquilibrium.Equilibrium.setup_equilibrium(eq_config, sol_cfg)
-        intr.wall_settings = GeneralizedPerturbedEquilibrium.Vacuum.WallShapeSettings(; (Symbol(k) => v for (k, v) in inputs["Wall"])...)
+        intr = FFS.ForceFreeStatesInternal()
+        ctrl = GeneralizedPerturbedEquilibrium.force_balance_control(inputs, example_dir)
+        eq_config = GeneralizedPerturbedEquilibrium.equilibrium_config(inputs, example_dir)
+        sol_cfg = GeneralizedPerturbedEquilibrium.analytic_config(inputs)
+        equil = GeneralizedPerturbedEquilibrium.Equilibrium.PlasmaEquilibrium(eq_config, sol_cfg)
+        intr.wall_settings = GeneralizedPerturbedEquilibrium.Vacuum.parse_wall(get(inputs, "Wall", nothing))
         FFS.sing_lim!(intr, ctrl, equil)
         intr.nlow = ctrl.nn_low
         intr.nhigh = ctrl.nn_high
@@ -574,7 +669,7 @@ end
         intr.numpert_total = intr.mpert * intr.npert
         metric = FFS.make_metric(equil, intr.mpert)
         mats = FFS.build_matrix_splines(equil, intr, metric)
-        odet, _, _, _ = FFS.eulerlagrange_integration(ctrl, equil, mats, intr)
+        odet = first(FFS.eulerlagrange_integration(ctrl, equil, mats, intr))
         return odet, ctrl, equil, mats, intr
     end
 
@@ -630,13 +725,110 @@ end
             @test isapprox(odet_t.xi_s_store[:, :, istep], odet.xi_s_store[:, :, istep] * T; rtol=1e-10)
         end
     end
+end
 
-    @testset "refuses a solution outside the Euler-Lagrange basis" begin
-        odet.du_store_populated = false
-        odet.du_store = Array{ComplexF64}(undef, intr.numpert_total, intr.numpert_total, 0)
-        odet.u_store_el_basis = false
-        @test !FFS.materialize_derivative_stores!(odet, equil, mats, intr)
-        @test isempty(odet.du_store)
-        @test !odet.du_store_populated
+@testset "resonant block Frobenius exponents" begin
+    FFS = GeneralizedPerturbedEquilibrium.ForceFreeStates
+
+    @testset "traceless block reduces to ∓√(−det) on both sides" begin
+        m0 = ComplexF64[1 2; 3 -1]
+        α0 = sqrt(-(m0[1, 1] * m0[2, 2] - m0[2, 1] * m0[1, 2]))
+        for sig in (1.0, -1.0)
+            α, p_big, p_small = FFS.resonant_block_exponents(m0, sig)
+            @test α ≈ α0
+            @test p_big ≈ -α0
+            @test p_small ≈ α0
+        end
     end
+
+    @testset "nonzero trace uses the block eigenvalues" begin
+        m0 = ComplexF64[2 1; 0.5 4]
+        tr = m0[1, 1] + m0[2, 2]
+        block_det = m0[1, 1] * m0[2, 2] - m0[2, 1] * m0[1, 2]
+        α0 = sqrt(tr * tr / 4 - block_det)
+        α, p_big, p_small = FFS.resonant_block_exponents(m0, 1.0)
+        @test α === α0
+        @test p_big === tr / 2 - α0
+        @test p_small === tr / 2 + α0
+        @test abs(det(m0 - p_big * I)) < 1e-12
+        @test abs(det(m0 - p_small * I)) < 1e-12
+
+        α, p_big, p_small = FFS.resonant_block_exponents(m0, -1.0)
+        p_minus = -(tr / 2 - α0)
+        p_plus = -(tr / 2 + α0)
+        @test p_big === (real(p_minus) < real(p_plus) ? p_minus : p_plus)
+        @test p_small === (real(p_minus) < real(p_plus) ? p_plus : p_minus)
+        @test real(p_big) < real(p_small)
+        @test abs(det(m0 - (-p_big) * I)) < 1e-12
+        @test abs(det(m0 - (-p_small) * I)) < 1e-12
+    end
+
+    @testset "equal real parts keep the sig ≥ 0 ordering" begin
+        # tr = 2, det = 2 → α = √(−1). Both powers have the same real part.
+        m0 = ComplexF64[1 1; -1 1]
+        tr = m0[1, 1] + m0[2, 2]
+        block_det = m0[1, 1] * m0[2, 2] - m0[2, 1] * m0[1, 2]
+        α0 = sqrt(tr * tr / 4 - block_det)
+        @test real(α0) == 0
+        α, p_big, p_small = FFS.resonant_block_exponents(m0, 1.0)
+        @test p_big === tr / 2 - α0
+        @test p_small === tr / 2 + α0
+        α, p_big, p_small = FFS.resonant_block_exponents(m0, -1.0)
+        @test p_big === -(tr / 2 + α0)
+        @test p_small === -(tr / 2 - α0)
+    end
+
+    @testset "Hermitian-structured block: shared imaginary shift, real eigenvectors, same powers on both sides" begin
+        # Shape the assembly produces: [−κ+σ/2 φ; γ conj(κ)−σ/2] with φ, γ real and κ → −κ on the left side.
+        κ, φ, γ = 0.3 + 0.02im, 0.7, 2.5
+        m_right = ComplexF64[-κ+0.5 φ; γ conj(κ)-0.5]
+        m_left = ComplexF64[κ-0.5 φ; γ -conj(κ)+0.5]
+        α_right, big_right, small_right = FFS.resonant_block_exponents(m_right, 1.0)
+        α_left, big_left, small_left = FFS.resonant_block_exponents(m_left, -1.0)
+        @test α_right ≈ sqrt((real(κ) - 0.5)^2 + φ * γ)
+        @test α_left ≈ α_right
+        @test imag(big_right) ≈ -imag(κ)
+        @test imag(small_right) ≈ -imag(κ)
+        @test big_left ≈ big_right
+        @test small_left ≈ small_right
+        # ξ′ entries of both leading eigenvectors are real, so the big/small cross-Wronskian 2α/φ is real.
+        @test abs(imag(-(m_right[1, 1] - big_right) / φ)) < 1e-14
+        @test abs(imag(-(m_right[1, 1] - small_right) / φ)) < 1e-14
+        @test -(m_right[1, 1] - small_right) / φ + (m_right[1, 1] - big_right) / φ ≈ 2 * α_right / φ
+    end
+
+    @testset "Mercier-unstable block: round-off sign of Im(tr²/4 − det) does not flip α or the big root" begin
+        # tr²/4 − det = −0.36 ± 1e-17i; without canonicalisation α = ±0.6i, so the big root depends on that sign.
+        for δ in (1e-17, -1e-17)
+            m0 = ComplexF64[0.1im 1.0; -0.36+δ*im 0.1im]
+            α, p_big, p_small = FFS.resonant_block_exponents(m0, 1.0)
+            @test real(α) == 0 && α ≈ 0.6im
+            @test p_big ≈ -0.5im
+            @test p_small ≈ 0.7im
+        end
+    end
+
+    @testset "column scaling multiplies each column by dpsi^power" begin
+        dpsi = 1.3e-4
+        p_big = ComplexF64(-1.2 + 0.1im)
+        p_small = ComplexF64(1.8)
+        big = ones(ComplexF64, 1, 1)
+        small = ones(ComplexF64, 1, 1)
+        FFS._apply_column_powers!(big, small, p_big, p_small, dpsi)
+        big_ref = ones(ComplexF64, 1, 1)
+        small_ref = ones(ComplexF64, 1, 1)
+        big_ref .*= dpsi^p_big
+        small_ref .*= dpsi^p_small
+        @test big == big_ref
+        @test small == small_ref
+    end
+end
+
+@testset "solve_el reports an aborted integration" begin
+    FFS = GeneralizedPerturbedEquilibrium.ForceFreeStates
+    # du/dψ = u² blows up at ψ = 1, so the solver stops short of the interval's end.
+    blowup = FFS.ODEProblem((du, u, p, t) -> (du .= u .^ 2), ones(ComplexF64, 1, 1, 2), (0.0, 2.0))
+    @test_throws "Euler-Lagrange integration aborted" FFS.solve_el(blowup, 1e-8)
+    calm = FFS.ODEProblem((du, u, p, t) -> (du .= -u), ones(ComplexF64, 1, 1, 2), (0.0, 1.0))
+    @test FFS.solve_el(calm, 1e-8).u[end] ≈ fill(exp(-1), 1, 1, 2) rtol = 1e-6
 end

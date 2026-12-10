@@ -56,11 +56,13 @@ Modules, with the abbreviation to use in prose:
 | Area | Prose | Source |
 |---|---|---|
 | `Analysis` | — | `src/Analysis/` |
+| `Deck` | — | `src/Deck.jl` |
+| `Display` | — | `src/Display.jl` |
 | `Equilibrium` | EQUIL | `src/Equilibrium/` |
 | `ErrorFields` | EF | `src/ErrorFields/` |
 | `ForceFreeStates` | FFS | `src/ForceFreeStates/` |
 | `ForcingTerms` | FT | `src/ForcingTerms/` |
-| `HDF5Schema` | — | `src/HDF5Schema.jl` |
+| `HDF5Schema` | — | `src/Utilities/HDF5Schema.jl` |
 | `InnerLayer` | IL | `src/InnerLayer/` |
 | `KineticForces` | KF | `src/KineticForces/` |
 | `LocalStability` | LS | `src/LocalStability/` |
@@ -73,7 +75,7 @@ Modules, with the abbreviation to use in prose:
 
 `EQUIL`, `VAC`, `FFS`, and `PE` were already in common use; the rest are new. Short module names take no abbreviation.
 
-A submodule may be named where it helps triage: `ForceFreeStates.Galerkin`, `InnerLayer.GGJ`, `InnerLayer.SLAYER`, `Tearing.Dispersion`, `Tearing.Runner`. Only directories holding Julia sources qualify, so data directories are not Areas.
+A submodule may be named where it helps triage: `ForceFreeStates.Galerkin`, `InnerLayer.GGJ`, `InnerLayer.SLAYER`, `Tearing.Dispersion`. Only directories holding Julia sources qualify, so data directories are not Areas.
 
 Areas outside `src/`: `Benchmarks`, `Build`, `CI`, `Docs`, `Examples`, `Regression`, `Repo`, `Test`.
 
@@ -96,15 +98,18 @@ Every PR body carries one:
 - **Audience:** users | developers
 - **Numerical impact:** none | <what moved> _(harness @ <sha>)_
 - **Migration:** none | <what a user must change>
+- **Documentation:** <what you updated> | none needed (<what you checked>)
 
 <1-3 sentences in user-facing language.>
 ```
 
-These three fields are the things a reader of the diff cannot work out for themselves, which is why they are asked for rather than inferred.
+These four fields are the things a reader of the diff cannot work out for themselves, which is why they are asked for rather than inferred.
 
 **Numerical impact** comes from the regression harness, which every PR must run anyway (see [`regression-harness.md`](regression-harness.md)). Record the commit it ran at. Review changes code, and a report from five commits ago may no longer be true — so CI re-checks on every push and fails if anything under `src/` changed after the stamped commit. Commits touching only docs, tests, or examples never trip it. A PR stacked on another PR's branch is checked more narrowly — only its own `src/` changes must match those at the stamp — and strictly again once it targets `develop` (see [`git-workflow.md`](git-workflow.md#stacked-pull-requests)).
 
 **Migration** must say something real when the title carries `!`.
+
+**Documentation** says what the PR updated in `docs/src` or the docstrings, or `none needed` and what was checked. CI requires the line; reviewers judge whether the answer fits the size of the change (see `CLAUDE.md`, Documentation).
 
 ## Issue titles
 

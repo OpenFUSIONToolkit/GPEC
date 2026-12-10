@@ -28,29 +28,32 @@ makedocs(;
         "Workflow" => "workflow.md",
         "Scripting API" => "api.md",
         "Conventions Reference" => "conventions.md",
-        "API Reference" => [
-            "Vacuum" => "vacuum.md",
+        "Modules" => [
             "Equilibrium" => "equilibrium.md",
-            "Stability Analysis" => "stability.md",
+            "Vacuum" => "vacuum.md",
+            "Stability" => "stability.md",
             "Galerkin Solver" => "galerkin.md",
-            "Ballooning Local Stability" => "ballooning.md",
-            "KineticForces" => "kinetic_forces.md",
+            "Local Stability" => "ballooning.md",
             "Forcing Terms" => "forcing_terms.md",
             "Perturbed Equilibrium" => "perturbed_equilibrium.md",
+            "Kinetic Forces" => "kinetic_forces.md",
             "Error Fields" => "error_fields.md",
             "Tearing" => "inner_layer.md",
             "Analysis" => "analysis.md",
             "Utilities" => "utilities.md"
-       ],
+        ],
         "Citations" => "citations.md",
-        "Developer Notes" => "developer_notes.md",
+        "Developer Notes" => "developer_notes.md"
     ],
     checkdocs=:exports
 )
 
-deploydocs(;
-    repo="github.com/OpenFUSIONToolkit/GPEC.git",
-    branch="gh-pages",
-    devbranch="develop",
-    push_preview=true
-)
+# Queue candidates validate the build; previews and published docs come from PRs and pushes.
+if get(ENV, "GITHUB_EVENT_NAME", "") != "merge_group"
+    deploydocs(;
+        repo="github.com/OpenFUSIONToolkit/GPEC.git",
+        branch="gh-pages",
+        devbranch="develop",
+        push_preview=true
+    )
+end

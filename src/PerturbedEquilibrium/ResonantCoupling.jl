@@ -3,7 +3,7 @@
 
 Everything needed to project an applied control-surface field onto the resonant responses of a
 perturbed-equilibrium solve, detached from the run that produced it. Build it in memory from a
-`PerturbedEquilibriumState` and its `ForceFreeStatesResult`, or post hoc from a `gpec.h5`; then
+[`PlasmaResponse`](@ref), or post hoc from a `gpec.h5`; then
 window and decompose it with [`dominant_coupling`](@ref) and evaluate coil spectra with
 [`rootarea_field`](@ref) and [`coupling_overlap`](@ref) as often as needed without re-running.
 
@@ -28,48 +28,47 @@ struct ResonantCoupling
     flux_conform::Matrix{ComplexF64}
 end
 
-"""
-    ResonantCoupling(state::PerturbedEquilibriumState, ffs::ForceFreeStatesResult)
+# The coupling matrices that map b̃ to a field at the rational surfaces, by their name without the `C_` prefix.
+const _FIELD_COUPLINGS = (:resonant_area_weighted_field, :resonant_area_weighted_field_asymptotic, :penetrated_area_weighted_field)
+_check_field_coupling(matrix::Symbol) = matrix in _FIELD_COUPLINGS || throw(ArgumentError("matrix must be one of $(_FIELD_COUPLINGS), got :$matrix"))
 
-In-memory construction from a solve: the coupling matrix and row labels come from `state`, the
-column ordering from `ffs`, and the conform operator from `state` when the response step ran or
-from the equilibrium otherwise. Errors when `state` carries no singular-coupling matrix.
 """
-function ResonantCoupling(state::PerturbedEquilibriumState, ffs::ForceFreeStatesResult)
-    isempty(state.C_resonant_area_weighted_field) &&
-        throw(ArgumentError("the perturbed-equilibrium state carries no singular-coupling matrix (compute_singular_coupling off, or no resonant surfaces)"))
-    flux_conform = if isempty(state.rootarea_to_area_weight)
-        S, A = build_control_surface_rootarea_to_area_weight(ffs.equil, ffs)
-        S .* A
-    else
-        state.rootarea_to_area_weight .* state.surface_area
-    end
-    N = ffs.numpert_total
-    m_modes = [(i - 1) % ffs.mpert + ffs.mlow for i in 1:N]
-    n_modes = [(i - 1) ÷ ffs.mpert + ffs.nlow for i in 1:N]
-    return ResonantCoupling(state.C_resonant_area_weighted_field, state.rational_psi, state.rational_q,
-        state.rational_m_res, state.rational_n, m_modes, n_modes, flux_conform)
+    ResonantCoupling(resp::PlasmaResponse; matrix=:resonant_area_weighted_field)
+
+In-memory construction from a [`PlasmaResponse`](@ref): the coupling matrix, row and column labels
+and conform operator all come from `resp`. `matrix` names the coupling to wrap, a `C_` field of `resp` without
+the prefix: `:resonant_area_weighted_field`, `:resonant_area_weighted_field_asymptotic` or
+`:penetrated_area_weighted_field`. Errors when `resp` does not carry it.
+"""
+function ResonantCoupling(resp::PlasmaResponse; matrix::Symbol=:resonant_area_weighted_field)
+    _check_field_coupling(matrix)
+    C = getfield(resp, Symbol(:C_, matrix))
+    isempty(C) && throw(ArgumentError("the plasma response carries no C_$matrix (compute_singular_coupling off, no resonant surfaces, " *
+                                      "or a result that cannot supply it)"))
+    return ResonantCoupling(C, resp.rational_psi, resp.rational_q, resp.rational_m_res, resp.rational_n, resp.m_modes, resp.n_modes,
+        resp.rootarea_to_area_weight .* resp.surface_area)
 end
 
 """
-    ResonantCoupling(h5path::AbstractString)
+    ResonantCoupling(h5path::AbstractString; matrix=:resonant_area_weighted_field)
 
 Post-hoc construction from a `gpec.h5` written with both the response and singular-coupling
-steps enabled: reads `PerturbedEquilibrium/SingularCoupling/`, the stored conform operator under
-`PerturbedEquilibrium/ResponseMatrices/`, and the column labels from `Info/mn_index`.
+steps enabled: reads `C_<matrix>` and the row labels from `PerturbedEquilibrium/SingularCoupling/`, the stored
+conform operator under `PerturbedEquilibrium/ResponseMatrices/`, and the column labels from `Info/mn_index`.
 """
-function ResonantCoupling(h5path::AbstractString)
+function ResonantCoupling(h5path::AbstractString; matrix::Symbol=:resonant_area_weighted_field)
+    _check_field_coupling(matrix)
     h5open(h5path, "r") do f
-        haskey(f, "PerturbedEquilibrium/SingularCoupling/C_resonant_area_weighted_field") ||
-            throw(ArgumentError("$h5path has no singular-coupling matrix"))
+        haskey(f, "PerturbedEquilibrium/SingularCoupling/C_$matrix") ||
+            throw(ArgumentError("$h5path has no singular-coupling matrix C_$matrix"))
         haskey(f, "PerturbedEquilibrium/ResponseMatrices/rootarea_to_area_weight_operator") ||
-            throw(ArgumentError("$h5path has no control-surface conform operator (run with compute_response = true)"))
+            throw(ArgumentError("$h5path has no control-surface conform operator"))
         haskey(f, "Info/mn_index") || throw(ArgumentError("$h5path has no Info/mn_index mode labels"))
         sc = f["PerturbedEquilibrium/SingularCoupling"]
         mn = read(f["Info/mn_index"])
         S = read(f["PerturbedEquilibrium/ResponseMatrices/rootarea_to_area_weight_operator"])
         A = read(f["PerturbedEquilibrium/ResponseMatrices/surface_area"])
-        return ResonantCoupling(read(sc["C_resonant_area_weighted_field"]), read(sc["rational_psi"]), read(sc["rational_q"]),
+        return ResonantCoupling(read(sc["C_$matrix"]), read(sc["rational_psi"]), read(sc["rational_q"]),
             read(sc["rational_m"]), read(sc["rational_n"]), mn[:, 1], mn[:, 2], S .* A)
     end
 end
@@ -136,9 +135,13 @@ no basis, which is the bare-matrix construction.
 function check_mode_basis(dom::DominantCoupling, m_modes::AbstractVector{Int}, n_modes::AbstractVector{Int}, what::AbstractString)
     isempty(dom.m_modes) && return nothing
     (dom.m_modes == m_modes && dom.n_modes == n_modes) && return nothing
-    throw(ArgumentError("$what: the decomposition is on a different (m, n) basis than the spectrum — " *
-                        "m $(extrema(dom.m_modes)) vs $(extrema(m_modes)), n $(extrema(dom.n_modes)) vs $(extrema(n_modes)). " *
-                        "Decompose the same ResonantCoupling the spectrum was built from."))
+    throw(
+        ArgumentError(
+            "$what: the decomposition is on a different (m, n) basis than the spectrum — " *
+            "m $(extrema(dom.m_modes)) vs $(extrema(m_modes)), n $(extrema(dom.n_modes)) vs $(extrema(n_modes)). " *
+            "Decompose the same ResonantCoupling the spectrum was built from."
+        )
+    )
 end
 
 """
@@ -197,22 +200,20 @@ coupling_overlap(dom::DominantCoupling, b̃::AbstractVector{<:Number}) = dom.rig
 coupling_overlap(dom::DominantCoupling, rc::ResonantCoupling, modes) = coupling_overlap(dom, rootarea_field(rc, modes))
 
 """
-    compute_dominant_coupling!(state, ctrl)
+    build_dominant_coupling!(resp; verbose=false)
 
-Store the dominant resonant-coupling decomposition of `state.C_resonant_area_weighted_field`
-over the core window (`ψ_N ≤ CORE_PSI_HIGH`) on `state` as a run summary, with the applied
-forcing's coefficients on each mode when the response spectrum is available. Other windows are
+Store the dominant resonant-coupling decomposition of `resp.C_resonant_area_weighted_field`
+over the core window (`ψ_N ≤ CORE_PSI_HIGH`) on `resp` as a run summary. Other windows are
 evaluated post hoc on a [`ResonantCoupling`](@ref). Returns without change when no coupling matrix exists.
 """
-function compute_dominant_coupling!(state::PerturbedEquilibriumState, ctrl::PerturbedEquilibriumControl)
-    isempty(state.C_resonant_area_weighted_field) && return nothing
-    dom = dominant_coupling(state.C_resonant_area_weighted_field, state.rational_psi)
-    state.dominant_singular_values = dom.singular_values
-    state.dominant_right_singular_vectors = dom.right_singular_vectors
-    state.dominant_left_singular_vectors = dom.left_singular_vectors
-    state.dominant_rational_index = dom.rational_index
-    isempty(state.forcing_b_rootarea) || (state.dominant_forcing_overlap = coupling_overlap(dom, state.forcing_b_rootarea))
-    ctrl.verbose &&
+function build_dominant_coupling!(resp::PlasmaResponse; verbose::Bool=false)
+    isempty(resp.C_resonant_area_weighted_field) && return nothing
+    dom = dominant_coupling(resp.C_resonant_area_weighted_field, resp.rational_psi)
+    resp.dominant_singular_values = dom.singular_values
+    resp.dominant_right_singular_vectors = dom.right_singular_vectors
+    resp.dominant_left_singular_vectors = dom.left_singular_vectors
+    resp.dominant_rational_index = dom.rational_index
+    verbose &&
         @info "Dominant resonant coupling: $(length(dom.singular_values)) modes over " *
               "$(length(dom.rational_index)) rational surfaces, σ₁ = $(@sprintf("%.3e", dom.singular_values[1]))"
     return nothing

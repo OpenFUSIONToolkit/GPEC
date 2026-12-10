@@ -1,3 +1,4 @@
+using TOML
 
 @testset "KineticForces Unit Tests" begin
 
@@ -12,8 +13,8 @@
                 pts, wts = KF.powspace(0.0, 1.0, pow, 100, "both")
                 @test length(pts) == 100
                 @test length(wts) == 100
-                @test pts[1] ≈ 0.0 atol=1e-14
-                @test pts[end] ≈ 1.0 atol=1e-14
+                @test pts[1] ≈ 0.0 atol = 1e-14
+                @test pts[end] ≈ 1.0 atol = 1e-14
                 # Monotonicity with tolerance for floating-point rounding.
                 # Tolerance scales with polynomial degree because higher-pow
                 # antiderivatives evaluate ~2*pow+1 terms near |x|=1 and
@@ -26,12 +27,12 @@
         @testset "endpoint modes" begin
             pts_lower, _ = KF.powspace(0.0, 1.0, 2, 50, "lower")
             pts_upper, _ = KF.powspace(0.0, 1.0, 2, 50, "upper")
-            pts_both, _  = KF.powspace(0.0, 1.0, 2, 50, "both")
+            pts_both, _ = KF.powspace(0.0, 1.0, 2, 50, "both")
 
             # All modes should span the full range
             for pts in [pts_lower, pts_upper, pts_both]
-                @test pts[1] ≈ 0.0 atol=1e-14
-                @test pts[end] ≈ 1.0 atol=1e-14
+                @test pts[1] ≈ 0.0 atol = 1e-14
+                @test pts[end] ≈ 1.0 atol = 1e-14
             end
 
             # "lower" concentrates near xmin, "upper" near xmax
@@ -44,8 +45,8 @@
         @testset "scaling" begin
             pts1, wts1 = KF.powspace(0.0, 1.0, 3, 50, "both")
             pts2, wts2 = KF.powspace(2.0, 5.0, 3, 50, "both")
-            @test pts2[1] ≈ 2.0 atol=1e-14
-            @test pts2[end] ≈ 5.0 atol=1e-14
+            @test pts2[1] ≈ 2.0 atol = 1e-14
+            @test pts2[end] ≈ 5.0 atol = 1e-14
         end
 
         @testset "error cases" begin
@@ -58,20 +59,20 @@
     # _powspace_antideriv
     # =========================================================================
     @testset "_powspace_antideriv" begin
-        x = collect(range(-1.0, 1.0, length=101))
+        x = collect(range(-1.0, 1.0; length=101))
 
         @testset "antisymmetry (all pow)" begin
             for pow in 1:9
                 ad = KF._powspace_antideriv(x, pow)
                 # |(1-x²)|^pow is symmetric (even), so its antiderivative is odd: f(-x) = -f(x)
-                @test ad[1] ≈ -ad[end] atol=1e-12
+                @test ad[1] ≈ -ad[end] atol = 1e-12
             end
         end
 
         @testset "monotonicity near origin" begin
             # The integrand |(1-x²)|^pow is positive near x=0
             # so the antiderivative should be increasing there
-            x_near_zero = collect(range(-0.5, 0.5, length=21))
+            x_near_zero = collect(range(-0.5, 0.5; length=21))
             for pow in 1:9
                 ad = KF._powspace_antideriv(x_near_zero, pow)
                 if isodd(pow)
@@ -94,20 +95,20 @@
             # In CGL mode, fx = cx^2.5 * exp(-cx) / (i*n) — no resonance denominator
             p = KF.EnergyParams(
                 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1,
-                "zero", "cgl", 1.0, 0.0, false
+                "zero", "cgl", 1.0, false
             )
             x = 1.0
             val = KF.energy_integrand_scalar(x, p)
             # Expected: x^2.5 * exp(-x) / (i*1) = exp(-1) / i = -i*exp(-1)
-            @test real(val) ≈ 0.0 atol=1e-14
-            @test imag(val) ≈ -exp(-1.0) atol=1e-12
+            @test real(val) ≈ 0.0 atol = 1e-14
+            @test imag(val) ≈ -exp(-1.0) atol = 1e-12
         end
 
         @testset "collisionless Maxwellian at large x" begin
             # At large x, the integrand should decay exponentially
             p = KF.EnergyParams(
                 1.0, 1.0, 1.0, 1.0, 1.0, 0.0, 1.0, 1,
-                "zero", "maxwellian", 1.0, 0.0, false
+                "zero", "maxwellian", 1.0, false
             )
             val_large = KF.energy_integrand_scalar(50.0, p)
             # At x=50, exp(-50) ≈ 1.9e-22, so integrand should be negligible
@@ -118,17 +119,35 @@
             # With qt=true, integrand is multiplied by (x - 2.5)
             p_no_qt = KF.EnergyParams(
                 1.0, 0.0, 1.0, 0.5, 0.5, 0.0, 1.0, 1,
-                "zero", "maxwellian", 1.0, 0.0, false
+                "zero", "maxwellian", 1.0, false
             )
             p_qt = KF.EnergyParams(
                 1.0, 0.0, 1.0, 0.5, 0.5, 0.0, 1.0, 1,
-                "zero", "maxwellian", 1.0, 0.0, true
+                "zero", "maxwellian", 1.0, true
             )
             x = 3.0
             val_no = KF.energy_integrand_scalar(x, p_no_qt)
             val_qt = KF.energy_integrand_scalar(x, p_qt)
             # qt multiplies by (x - 2.5) = 0.5
-            @test val_qt ≈ (x - 2.5) * val_no atol=1e-14
+            @test val_qt ≈ (x - 2.5) * val_no atol = 1e-14
+        end
+
+        @testset "small collisions damp for either rotation sign" begin
+            # Match a positive Krook width for either rotation direction.
+            for we in (2.0, -2.0)
+                p_small = KF.EnergyParams(
+                    1.0, 0.5, we, 0.5, 1.0, 0.0, 1.0, 1,
+                    "small", "maxwellian", 1.0, false
+                )
+                p_krook = KF.EnergyParams(
+                    1.0, 0.5, we, 0.5, 1.0, 1e-5 * abs(we), 1.0, 1,
+                    "krook", "maxwellian", 1.0, false
+                )
+                for x in (0.3, 1.0, 3.0)
+                    @test KF.energy_integrand_scalar(x, p_small) ≈
+                          KF.energy_integrand_scalar(x, p_krook) rtol = 1e-14
+                end
+            end
         end
     end
 
@@ -157,7 +176,7 @@
             scale = maximum(abs, B_vals)
             for (θ, b) in zip(bf.theta, bf.bval)
                 @test abs(dB(θ)) < 1e-8 * scale
-                @test b ≈ B_vpar(θ) rtol=1e-14
+                @test b ≈ B_vpar(θ) rtol = 1e-14
             end
             # Every stationary point of a dense derivative sign scan is accounted for.
             dense = range(0.0, 1.0; length=20001)
@@ -175,11 +194,11 @@
             # Polynomials with known roots, including the repeated-root case where the
             # discriminant cancels to zero and a naive branch reports only the simple root.
             for (a, b, c, d, expect) in ((1.0, -6.0, 11.0, -6.0, [1.0, 2.0, 3.0]),   # (u-1)(u-2)(u-3)
-                                         (1.0, 0.0, -1.0, 0.0, [-1.0, 0.0, 1.0]),     # u³ - u
-                                         (2.0, -4.0, 2.0, 0.0, [0.0, 1.0]),           # 2u(u-1)², double root
-                                         (1.0, 0.0, 0.0, -8.0, [2.0]),                # u³ - 8, one real root
-                                         (0.0, 1.0, -3.0, 2.0, [1.0, 2.0]),           # degenerates to a quadratic
-                                         (0.0, 0.0, 2.0, -4.0, [2.0]))                # degenerates to a linear
+                (1.0, 0.0, -1.0, 0.0, [-1.0, 0.0, 1.0]),     # u³ - u
+                (2.0, -4.0, 2.0, 0.0, [0.0, 1.0]),           # 2u(u-1)², double root
+                (1.0, 0.0, 0.0, -8.0, [2.0]),                # u³ - 8, one real root
+                (0.0, 1.0, -3.0, 2.0, [1.0, 2.0]),           # degenerates to a quadratic
+                (0.0, 0.0, 2.0, -4.0, [2.0]))                # degenerates to a linear
                 n, r1, r2, r3 = KF._real_cubic_roots(a, b, c, d)
                 got = filter(isfinite, [r1, r2, r3][1:min(n, 3)])
                 for e in expect
@@ -254,7 +273,7 @@
                 for btarget in range(blo, bhi; length=400)[2:end-1]
                     lmda = bo / btarget
                     roots = copy(KF._bounce_points_at_lambda!(buf, hints, bf2, lmda, bo))
-                    ref = sort!(KF.Roots.find_zeros(θ -> KF._vpar_from_spline(Bv2, lmda, bo, θ), 0.0, 1.0); rev=true)
+                    ref = sort!(KF.Roots.find_zeros(θ -> KF._vpar_from_spline(Bv2, lmda, bo, θ), 0.0, 1.0))
                     @test length(roots) == length(ref)
                     # The crossing inside the shared cell lies strictly between the two
                     # stationary points that bound it.
@@ -276,13 +295,13 @@
             hints = ones(Int, length(bf.theta) + 1)
             for lmda in range(lmdatpb * (1 + 1e-6), lmdamax * (1 - 1e-6); length=200)
                 new_roots = copy(KF._bounce_points_at_lambda!(buf, hints, bf, lmda, bo))
-                ref_roots = sort!(KF.Roots.find_zeros(θ -> KF._vpar_from_spline(B_vpar, lmda, bo, θ), 0.0, 1.0); rev=true)
+                ref_roots = sort!(KF.Roots.find_zeros(θ -> KF._vpar_from_spline(B_vpar, lmda, bo, θ), 0.0, 1.0))
                 @test length(new_roots) == length(ref_roots)
                 if length(new_roots) == length(ref_roots)
                     @test all(abs.(new_roots .- ref_roots) .< 1e-9)
                 end
-                # Roots are returned in the descending order downstream assumes.
-                @test issorted(new_roots; rev=true)
+                # Roots are returned ascending, as Fortran spline_roots, so the well search pairs neighbours.
+                @test issorted(new_roots)
                 # v_par vanishes at each root.
                 for θ in new_roots
                     # Solved directly from the cell's cubic, so v_par vanishes to
@@ -290,6 +309,44 @@
                     @test abs(KF._vpar_from_spline(B_vpar, lmda, bo, θ)) < 1e-13
                 end
             end
+        end
+
+        @testset "deepest well of a four-root surface lies between neighbouring roots" begin
+            # Two B minima give four bounce points at λ between the minima's B values; every well must be a
+            # neighbouring pair, so the chosen window holds no other root and v_par > 0 at its midpoint.
+            xs4 = collect(range(0.0, 1.0; length=257))
+            B4 = @. (1 + 0.1cos(4pi * xs4 + 1.1)) / (1 + 0.05cos(2pi * xs4))
+            B4[end] = B4[1]
+            Bv4 = cubic_interp(xs4, B4; bc=PeriodicBC())
+            bf4 = KF._surface_b_field(Bv4)
+            buf = Float64[]
+            hints = ones(Int, length(bf4.theta) + 1)
+            nfour = 0
+            for lmda in range(1 / maximum(B4), 1 / minimum(B4); length=200)[2:end-1]
+                roots = copy(KF._bounce_points_at_lambda!(buf, hints, bf4, lmda, 1.0))
+                length(roots) == 4 || continue
+                nfour += 1
+                t1, t2 = KF._find_deepest_well(roots, Bv4, lmda, 1.0)
+                @test !any(r -> t1 < r < t2 || t1 < r + 1 < t2, roots)
+                @test KF._vpar_from_spline(Bv4, lmda, 1.0, mod(0.5 * (t1 + t2), 1.0)) > 0
+            end
+            @test nfour > 0
+        end
+
+        @testset "past the midpoint the drift integrand holds its own last value" begin
+            # v_par turns negative at θ = 0.75: the bounce and drift integrands each hold their own previous sample.
+            ntheta = 32
+            pts = collect(range(0.0, 1.0; length=ntheta))
+            wts = fill(1 / (ntheta - 1), ntheta)
+            tspl = (out, θ) -> (out[1] = 1.0; out[2] = 0.5; out[4] = 1.0; out[5] = 0.3; out)
+            Bstep = θ -> θ < 0.75 ? 1.0 : 3.0
+            scr = KF.BounceScratch(ntheta, 1)
+            KF._bounce_samples!(zeros(ntheta), zeros(ComplexF64, ntheta), nothing, nothing, pts, wts, 0.5, 1, 1.0, 1.0, tspl, Bstep, 1.0,
+                [1], [0.0im], [0.0im], 1.0, false, 1, scr)
+            k = findfirst(>=(0.75), pts)
+            @test scr.g_wd[end] == scr.g_wd[k-1] != 0
+            @test scr.g_wb[end] == scr.g_wb[k-1]
+            @test scr.g_wd[end] != scr.g_wb[end]
         end
 
         @testset "resolves the pair straddling an extremum" begin
@@ -359,6 +416,39 @@
     # =========================================================================
     # Resonance root solver
     # =========================================================================
+    @testset "bounce geometry is harmonic-free" begin
+        # Synthetic surface: periodic B(θ) with one well, unit-ish Jacobian, a few perturbation modes.
+        xs = collect(range(0.0, 1.0; length=65))
+        B = @. 1.0 + 0.3 * cos(2pi * xs)
+        dBdth = @. -0.3 * 2pi * sin(2pi * xs)
+        dBdth[end] = dBdth[1]   # periodic fit requires exact repetition of the first sample
+        tspl = cubic_interp(xs, Series(hcat(B, 0.1 .* B, dBdth, 1.0 .+ 0.1 .* B, 0.05 .* B)); bc=PeriodicBC())
+        B_vpar = cubic_interp(xs, B; bc=PeriodicBC())
+        mfac = collect(-2:2)
+        dbob = ComplexF64[0.1, 0.2im, 0.5, -0.3im, 0.05]
+        divx = ComplexF64[0.02, -0.1, 0.3im, 0.1, 0.0]
+        bo = 1.0
+        args = (0.5, 1, 2.0, bo, maximum(B), minimum(B), xs[argmax(B)], tspl, B_vpar, mfac, 1.0, 1.7,
+            dbob, divx, 1.0, 1.0, 3.3e-27, 1.6e-19, 1.6e-16, "fgar")
+        geom = KF.compute_bounce_geometry(args...; nlmda=32, ntheta=48)
+        @test all(geom.valid)
+        b0 = KF.bounce_harmonic(geom, 0, 1, 2.0, 1.7, 5)
+        b1 = KF.bounce_harmonic(geom, 1, 1, 2.0, 1.7, 5)
+        # The harmonic enters only through the action phase: frequencies and grid are shared exactly.
+        @test b0.wb === geom.wb && b1.wd === geom.wd && b0.lambda === b1.lambda
+        @test all(isfinite, b0.dJdJ) && all(>=(0), b0.dJdJ) && b0.dJdJ != b1.dJdJ
+        # The one-shot entry point is the same two steps.
+        b1_direct = KF.compute_bounce_data(args[1], args[2], 1, args[3:end]...; nlmda=32, ntheta=48)
+        @test b1_direct.dJdJ == b1.dJdJ && b1_direct.wb == b1.wb && b1_direct.wd == b1.wd
+        # Matrix path: packed outer products present and the Hermitian diagonals real.
+        I5 = ComplexF64[i == j ? 1 : 0 for i in 1:5, j in 1:5]
+        gm = KF.compute_bounce_geometry(args...; nlmda=16, ntheta=48, do_matrices=true)
+        bm = KF.bounce_harmonic(gm, -1, 1, 2.0, 1.7, 5; smat=I5, tmat=0.5I5, xmat=I5, ymat=0.2I5, zmat=0.1I5)
+        @test size(bm.wmats_vs_lambda) == (16, KF.nqty_matrix(5))
+        @test all(isfinite, bm.wmats_vs_lambda)
+        @test all(abs(imag(bm.wmats_vs_lambda[k, KF._tri_idx(i, i)])) <= 1e-12 * abs(bm.wmats_vs_lambda[k, KF._tri_idx(i, i)]) + 1e-300 for k in 1:16, i in 1:5)
+    end
+
     @testset "find_resonance_energies" begin
         # Roots of Ω(x) = leff·wb·√x + n·(we + wd·x); quadratic n·wd·s² + leff·wb·s + n·we = 0.
         @testset "no real root (negative discriminant)" begin
@@ -370,7 +460,7 @@
             # b·s + c = 0 with b = leff·wb = 2, c = n·we = -3 ⟹ s = 1.5, x = 2.25.
             roots = KF.find_resonance_energies(1.0, 2.0, 1, -3.0, 0.0)
             @test length(roots) == 1
-            @test roots[1] ≈ 2.25 rtol=1e-12
+            @test roots[1] ≈ 2.25 rtol = 1e-12
             # Same but positive we ⟹ s = -1.5 < 0 ⟹ no positive root.
             @test isempty(KF.find_resonance_energies(1.0, 2.0, 1, 3.0, 0.0))
         end
@@ -382,7 +472,7 @@
             for x in roots
                 s = sqrt(x)
                 # Ω(x) must vanish at each root.
-                @test 1.0 * (-3.0) * s + 1 * (1.0 + 0.5 * x) ≈ 0.0 atol=1e-10
+                @test 1.0 * (-3.0) * s + 1 * (1.0 + 0.5 * x) ≈ 0.0 atol = 1e-10
             end
         end
     end
@@ -395,12 +485,12 @@
             # CGL mode: ∫₀^∞ x^2.5·exp(-x)/(i·n) dx = Γ(3.5)/(i·1) = -i·(15/8)√π.
             result = KF.integrate_energy(
                 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0, 0.0, 1, 0.5, 0.5, "fcgl";
-                nutype="zero", f0type="cgl", nufac=1.0, ximag=0.0, qt=false,
+                nutype="zero", f0type="cgl", nufac=1.0, qt=false,
                 atol=1e-12, rtol=1e-10
             )
-            gamma_3_5 = 15/8 * sqrt(π)
-            @test real(result) ≈ 0.0 atol=1e-6
-            @test imag(result) ≈ -gamma_3_5 atol=1e-6
+            gamma_3_5 = 15 / 8 * sqrt(π)
+            @test real(result) ≈ 0.0 atol = 1e-6
+            @test imag(result) ≈ -gamma_3_5 atol = 1e-6
         end
 
         @testset "collisionless returns finite" begin
@@ -418,16 +508,16 @@
             # independent reference for the u-substitution + pole-extraction result.
             wn, wt, we, wd, wb, nuk, leff, n = 0.5, 0.8, -2.0, 0.5, 1.0, 0.3, 1.0, 1
             p = KF.EnergyParams(wn, wt, we, wd, wb, nuk, leff, n,
-                                "harmonic", "maxwellian", 1.0, 0.0, false)
+                "harmonic", "maxwellian", 1.0, false)
             x_res = KF.find_resonance_energies(leff, wb, n, we, wd)
             @test length(x_res) == 1   # this case has exactly one resonance
             reference, _ = KF.quadgk(x -> KF.energy_integrand_scalar(x, p),
-                                     0.0, x_res[1], Inf; rtol=1e-12, atol=1e-14)
+                0.0, x_res[1], Inf; rtol=1e-12, atol=1e-14)
             result = KF.integrate_energy(
                 wn, wt, we, wd, wb, nuk, 0, leff, n, 0.5, 0.5, "fgar";
                 nutype="harmonic", f0type="maxwellian", atol=1e-12, rtol=1e-10
             )
-            @test result ≈ reference rtol=1e-6
+            @test result ≈ reference rtol = 1e-6
         end
 
         @testset "collisionless is the ν → 0⁺ limit" begin
@@ -438,7 +528,7 @@
                 nutype="zero", f0type="maxwellian", atol=1e-12, rtol=1e-10)
             small_nu = KF.integrate_energy(args..., 1e-6, tail...;
                 nutype="krook", f0type="maxwellian", atol=1e-12, rtol=1e-10)
-            @test collisionless ≈ small_nu rtol=1e-3
+            @test collisionless ≈ small_nu rtol = 1e-3
         end
 
         @testset "collisionless tail-pole resonance (regression: was NaN)" begin
@@ -504,13 +594,13 @@
             # Continuous across the boundary: the only term that changes is the pole's
             # contribution ∝ exp(-xmax) ~ exp(-100) ~ 4e-44, negligible on the O(1) bulk
             # integral. No NaN from log(xmax - x_pole) at the exact endpoint.
-            @test below ≈ at rtol=1e-9
-            @test at ≈ above rtol=1e-9
+            @test below ≈ at rtol = 1e-9
+            @test at ≈ above rtol = 1e-9
             # Collisionless result equals the ν→0⁺ (small-ν krook) limit.
             small_nu = KF.integrate_energy(
                 0.5, 0.3, -sqrt(xmax - 1e-13), 0.0, 1.0, 1e-6, 0, 1.0, 1, 0.5, 0.5, "fgar";
                 nutype="krook", f0type="maxwellian", atol=1e-12, rtol=1e-10)
-            @test below ≈ small_nu rtol=1e-3
+            @test below ≈ small_nu rtol = 1e-3
         end
 
         @testset "pole_offset overflow guard" begin
@@ -532,7 +622,7 @@
     # evaluate_energy_integrand (exported diagnostic vector form)
     # =========================================================================
     @testset "evaluate_energy_integrand" begin
-        x_grid = collect(range(0.1, 5.0, length=32))
+        x_grid = collect(range(0.1, 5.0; length=32))
         vals = KF.evaluate_energy_integrand(x_grid;
             wn=0.5, wt=0.8, we=-2.0, wd=0.5, wb=1.0, nuk=0.3, leff=1.0, n=1,
             nutype="harmonic", f0type="maxwellian")
@@ -541,21 +631,37 @@
         @test all(isfinite, vals)
         # Element-wise match against the scalar form documented in the docstring.
         p = KF.EnergyParams(0.5, 0.8, -2.0, 0.5, 1.0, 0.3, 1.0, 1,
-                            "harmonic", "maxwellian", 1.0, 0.0, false)
+            "harmonic", "maxwellian", 1.0, false)
         @test vals ≈ [KF.energy_integrand_scalar(x, p) for x in x_grid]
     end
 
     # =========================================================================
     # Struct construction and defaults
     # =========================================================================
+    @testset "fluid CGL energy" begin
+        # Single-mode drives on a θ-varying Jacobian with ∫J dθ = 1. With δB/B = A·e^{2πimθ} alone,
+        # κ·ξ⊥ = -δB/B and T = 2n·i·n_s·T_s·(1/6)(9/2)|A|²; with ∇·ξ⊥ alone the two terms give the same 3/2.
+        jac = (pt; hint = nothing) -> 1.0 + 0.3 * cos(2π * pt[2])
+        equil = (eqfun_B=(pt; hint = nothing) -> 2.0, rzphi_jac=jac)
+        intr = KF.KineticForcesInternal(; mthsurf=128, mfac=collect(-2:2))
+        n, n_s, T_s = 1, 3.0e19, 1.6e-16
+        A = 0.02 + 0.01im
+        dbob = [0.0im, 0.0im, 0.0im, A, 0.0im]   # m = +1
+        zero_m = zeros(ComplexF64, 5)
+        T_dbob = KF.calculate_fcgl(0.5, n, 0, nothing, dbob, zero_m, 1.0, n_s, T_s, equil, intr)
+        @test T_dbob ≈ 1.5 * n * im * n_s * T_s * abs2(A) rtol = 1e-10
+        D = 0.05 - 0.02im
+        divx = [0.0im, D, 0.0im, 0.0im, 0.0im]   # m = -1, scaled by divxfac = 2
+        T_divx = KF.calculate_fcgl(0.5, n, 0, nothing, zero_m, divx, 2.0, n_s, T_s, equil, intr)
+        @test T_divx ≈ 1.5 * n * im * n_s * T_s * abs2(2.0 * D) rtol = 1e-10
+        @test KF.calculate_fcgl(0.5, n, 1, nothing, dbob, divx, 1.0, n_s, T_s, equil, intr) == 0
+    end
+
     @testset "KineticForcesControl defaults" begin
         ctrl = KF.KineticForcesControl()
         @test ctrl.fgar_flag == true
         @test ctrl.tgar_flag == false
-        @test ctrl.nn == 1
         @test ctrl.bounce_harmonic_max == 1
-        @test ctrl.ion_charge == 1
-        @test ctrl.ion_mass == 2
         @test ctrl.nutype == "harmonic"
         @test ctrl.f0type == "maxwellian"
         @test ctrl.psilims == [0.0, 1.0]
@@ -563,6 +669,13 @@
         @test ctrl.atol_psi == 0.0
         @test ctrl.rtol_psi == 1e-2
         @test ctrl.maxevals_psi == 2000
+        # Tolerance ladder: pitch derives from ψ by its margin unless set explicitly; the matrix build has its own default.
+        @test isnan(ctrl.rtol_pitch)
+        @test KF.torque_pitch_rtol(ctrl) ≈ 1e-3
+        @test KF.torque_pitch_rtol(KF.KineticForcesControl(; rtol_psi=1e-3)) ≈ 1e-4
+        @test KF.torque_pitch_rtol(KF.KineticForcesControl(; rtol_pitch=1e-5)) == 1e-5
+        @test KF.matrix_pitch_rtol(ctrl) == KF.MATRIX_RTOL_PITCH == 1e-3
+        @test KF.matrix_pitch_rtol(KF.KineticForcesControl(; rtol_pitch=1e-5, rtol_psi=1e-1)) == 1e-5
     end
 
     @testset "KineticForcesInternal defaults" begin
@@ -637,6 +750,16 @@
         # Nonzero atol_psi dominating a small torque: the silent-garbage scenario
         ctrl_atol = KF.KineticForcesControl(; atol_psi=1e-2)
         @test_logs (:warn, r"atol_psi") KF.check_psi_quadrature_convergence(1e-3 + 0.0im, 1e-3, ctrl_atol, "fgar")
+        # A NaN torque fails every tolerance comparison, so it must error instead of passing silently
+        @test_throws ErrorException KF.check_psi_quadrature_convergence(complex(NaN), NaN, ctrl, "fgar")
+        @test_throws ErrorException KF.check_psi_quadrature_convergence(total, NaN, ctrl, "fgar")
+    end
+
+    @testset "check_inner_quadrature" begin
+        # An error estimate above tolerance (QuadGK stopped short) or a NaN must not pass silently
+        @test_logs KF.check_inner_quadrature(1.0 + 0im, 1e-6, 0.0, 1e-5, "test converged")
+        @test_logs (:warn, r"did not converge") KF.check_inner_quadrature(1.0 + 0im, 1e-3, 0.0, 1e-5, "test capped")
+        @test_logs (:warn, r"did not converge") KF.check_inner_quadrature([1.0 + 0im, NaN], 0.0, 0.0, 1e-5, "test nan")
     end
 
     @testset "METHOD_REGISTRY" begin
@@ -647,23 +770,22 @@
         for entry in KF.METHOD_REGISTRY
             @test entry.flag in fieldnames(KF.KineticForcesControl)
             @test endswith(string(entry.flag), "_flag")
-            @test entry.kind in (:gar, :fcgl, :rlar, :clar)
+            @test entry.kind in (:gar, :fcgl)
             @test KF.method_kind(entry.name) == entry.kind
         end
     end
 
     @testset "KineticForcesState" begin
         state = KF.KineticForcesState()
-        @test !state.completed
         @test isempty(state.method_results)
         @test isempty(state.kinetic_matrices)
     end
 
     @testset "MethodResult defaults" begin
-        mr = KF.MethodResult(method="fgar", nn=1)
+        mr = KF.MethodResult(; method="fgar", nn=1)
         @test mr.total_torque == 0.0 + 0.0im
         @test mr.total_energy == 0.0
-        @test isempty(mr.records)
+        @test isempty(mr.dtdpsi_ell) && isempty(mr.ell)
     end
 
     # =========================================================================
@@ -679,8 +801,9 @@
             da = E.read_kinetic_file(gpeckf)
             db = E.read_kinetic_file(h5)
             # legacy ASCII carries no optional fields; the example .h5 carries chi
-            @test da.chi_e === nothing && da.chi_phi === nothing
-            @test db.chi_e !== nothing && db.chi_phi !== nothing
+            @test da.chi_e === nothing && da.chi_i === nothing && da.chi_phi === nothing
+            @test db.chi_e !== nothing && db.chi_i !== nothing && db.chi_phi !== nothing
+            @test all(>(0), db.chi_i)
             # core columns identical (the .h5 was generated from the .gpeckf)
             @test da.psi == db.psi
             @test da.n_e == db.n_e
@@ -689,8 +812,8 @@
         end
 
         @testset "NTV splines identical: ASCII vs HDF5" begin
-            ka = E.load_kinetic_profiles(gpeckf)
-            kb = E.load_kinetic_profiles(h5)
+            ka = E.kinetic_profile_splines(E.read_kinetic_file(gpeckf))
+            kb = E.kinetic_profile_splines(E.read_kinetic_file(h5))
             for p in 0.0:0.1:1.0
                 @test ka.ne_spline(p) == kb.ne_spline(p)
                 @test ka.Ti_spline(p) == kb.Ti_spline(p)
@@ -708,16 +831,141 @@
             @test dc.chi_phi ≈ db.chi_phi
             @test dc.n_e ≈ db.n_e
             @test dc.provenance == "roundtrip"
+            @test dc.chi_i ≈ db.chi_i
+            E.write_kinetic_h5(tmp, E.KineticProfileData(; psi=db.psi, chi_e=db.chi_e))
+            @test E.read_kinetic_file(tmp).chi_i === nothing
             rm(tmp; force=true)
         end
 
+        @testset "schema table matches the data fields" begin
+            # Every profile dataset the reader and writer iterate is an optional profile field of KineticProfileData, and vice versa.
+            table = Set(Symbol(first(p)) for p in E._KINETIC_H5_PROFILES)
+            profiles = Set(f for (f, T) in zip(fieldnames(E.KineticProfileData), fieldtypes(E.KineticProfileData)) if T == Union{Nothing,Vector{Float64}})
+            @test table == profiles
+        end
+
         @testset "missing required field errors" begin
-            # HDF5 with only psi + n_e: NTV load must error on the missing T_i
-            tmp = tempname() * ".h5"
+            # Only psi + n_e: the NTV view must error on the missing T_i
             d = E.KineticProfileData(; psi=[0.0, 0.5, 1.0], n_e=[1e19, 9e18, 8e18])
-            E.write_kinetic_h5(tmp, d)
-            @test_throws ErrorException E.load_kinetic_profiles(tmp)
-            rm(tmp; force=true)
+            @test_throws "missing required 'T_i'" E.kinetic_profile_splines(d)
+        end
+
+        @testset "attached to the equilibrium" begin
+            template = joinpath(@__DIR__, "test_data", "regression_solovev_ideal_example")
+            deck = TOML.parsefile(joinpath(template, "gpec.toml"))
+            sol = GeneralizedPerturbedEquilibrium.analytic_config(deck)
+            # A relative kinetic_file resolves against the deck directory, like eq_filename.
+            config = GeneralizedPerturbedEquilibrium.equilibrium_config(
+                merge(deck, Dict{String,Any}("Equilibrium" => merge(deck["Equilibrium"], Dict{String,Any}("kinetic_file" => relpath(h5, template))))),
+                template
+            )
+            @test config.kinetic_file == normpath(h5)
+            raw = E.read_kinetic_file(h5)
+            equil = E.PlasmaEquilibrium(config, sol)
+            @test equil.kinetic.psi == raw.psi
+            @test equil.kinetic.T_i == raw.T_i
+            @test equil.kinetic.chi_e == raw.chi_e
+            # A re-form passes the data through instead of reading the file again.
+            @test E.PlasmaEquilibrium(config, sol; kinetic=equil.kinetic).kinetic === equil.kinetic
+
+            bare = E.PlasmaEquilibrium(GeneralizedPerturbedEquilibrium.equilibrium_config(deck, template), sol)
+            @test bare.kinetic === nothing
+            E.attach_kinetic_profiles!(bare, gpeckf)
+            @test bare.kinetic.n_e == E.read_kinetic_file(gpeckf).n_e
+            @test E.attach_kinetic_profiles!(bare, raw).kinetic === raw
+        end
+
+        @testset "NTV views of the attached profiles" begin
+            GPEC = GeneralizedPerturbedEquilibrium
+            KF = GPEC.KineticForces
+            template = joinpath(@__DIR__, "test_data", "regression_solovev_ideal_example")
+            deck = TOML.parsefile(joinpath(template, "gpec.toml"))
+            equil = E.PlasmaEquilibrium(GeneralizedPerturbedEquilibrium.equilibrium_config(deck, template), GeneralizedPerturbedEquilibrium.analytic_config(deck))
+            kf = KF.KineticForcesControl()
+            @test KF.ntv_profiles(kf, equil) === nothing
+
+            raw = E.read_kinetic_file(h5)
+            E.attach_kinetic_profiles!(equil, raw)
+            view = KF.ntv_profiles(kf, equil)
+            zi, mi = KF.main_ion(equil)
+            ref = E.kinetic_profile_splines(raw; zi, zimp=raw.impurity_charge, mi, mimp=raw.impurity_mass, chi1=2π * equil.psio)
+            for ψ in 0.0:0.1:1.0
+                @test view.Ti_spline(ψ) == ref.Ti_spline(ψ)
+                @test view.nui_spline(ψ) == ref.nui_spline(ψ)
+                @test view.zeff_spline(ψ) == ref.zeff_spline(ψ)
+            end
+            @test KF.ntv_species(kf, equil) === nothing
+            with_e = KF.ntv_species(KF.KineticForcesControl(; electron=true), equil)
+            @test any(sp -> sp.electron, with_e)
+        end
+    end
+
+    # =========================================================================
+    # Multi-n kinetic geometry: each n-block must match an independent single-n build
+    # =========================================================================
+    @testset "multi-n kinetic geometry and F̄ blocks" begin
+        FFS = GeneralizedPerturbedEquilibrium.ForceFreeStates
+        # The default Solovev plasma on a coarse 16-interval grid, with the n = 1, 2 mode space truncated at psihigh.
+        eq_config = GeneralizedPerturbedEquilibrium.Equilibrium.EquilibriumConfig(; eq_type="sol", jac_type="pest",
+            grid_type="core_edge_packed", psilow=1e-4, psihigh=0.9995, mpsi=16, mtheta=256, flux_surface_rtol=1e-7)
+        equil = GeneralizedPerturbedEquilibrium.Equilibrium.PlasmaEquilibrium(eq_config, GeneralizedPerturbedEquilibrium.Equilibrium.SolovevConfig())
+        ctrl = FFS.ForceFreeStatesControl(; nn_low=1, nn_high=2, qlow=1.02, qhigh=1e3, singfac_min=1e-4, truncate_at_rational_offset=false)
+        # One shared poloidal band so the blocks of every mode space are directly comparable.
+        mlow = floor(Int, min(equil.params.qmin, 0)) - 4
+        mhigh = trunc(Int, 2 * equil.params.qmax)
+        function mode_space(nlow, nhigh)
+            intr = FFS.ForceFreeStatesInternal()
+            intr.nlow, intr.nhigh, intr.npert = nlow, nhigh, nhigh - nlow + 1
+            FFS.sing_lim!(intr, ctrl, equil)
+            intr.mlow, intr.mhigh = mlow, mhigh
+            intr.mpert = mhigh - mlow + 1
+            intr.numpert_total = intr.mpert * intr.npert
+            return intr
+        end
+        intr12 = mode_space(1, 2)
+        mpert = intr12.mpert
+        metric = FFS.make_metric(equil, mpert)
+        geom12 = FFS.build_kinetic_metric_matrices(equil, intr12, metric)
+        psis = [0.05, 0.3, 0.61, 0.87]
+
+        # Every geometric matrix of block k equals the single-n build at n = k.
+        for n in 1:2
+            geom_n = FFS.build_kinetic_metric_matrices(equil, mode_space(n, n), metric)
+            for name in (:smats, :tmats, :xmats, :ymats, :zmats), psi in psis
+                @test FFS.kinetic_metric_block(geom12[name], psi, mpert, n) ≈ reshape(geom_n[name](psi), mpert, mpert) rtol = 1e-13
+            end
+        end
+        # Y and Z carry n, so the n = 2 block is not a copy of n = 1.
+        @test !(FFS.kinetic_metric_block(geom12.ymats, 0.3, mpert, 2) ≈ FFS.kinetic_metric_block(geom12.ymats, 0.3, mpert, 1))
+        @test !(FFS.kinetic_metric_block(geom12.zmats, 0.3, mpert, 2) ≈ FFS.kinetic_metric_block(geom12.zmats, 0.3, mpert, 1))
+
+        # The condition number of each F̄ block equals the single-n F̄ built from the same kinetic block.
+        # Single-n kinetic matrices are tiled into a block-diagonal multi-n set, as the calculated source does.
+        mats12 = FFS.build_matrix_splines(equil, intr12, metric)
+        xs = metric.xs
+        mpsi = length(xs)
+        kw12 = zeros(ComplexF64, mpsi, (2mpert)^2, 6)
+        kt12 = zeros(ComplexF64, mpsi, (2mpert)^2, 6)
+        singles = map(1:2) do n
+            intr = mode_space(n, n)
+            mats = FFS.build_matrix_splines(equil, intr, metric)
+            kw, _ = FFS.fixed_kinetic_matrices(mpert, mpert, mpsi, 0.05, mlow, mats, xs)
+            kt = 0.3im .* kw
+            for k in 1:6, j in 1:mpert, i in 1:mpert
+                idx = ((n - 1) * mpert + j - 1) * 2mpert + (n - 1) * mpert + i
+                kw12[:, idx, k] .= kw[:, i+(j-1)*mpert, k]
+                kt12[:, idx, k] .= kt[:, i+(j-1)*mpert, k]
+            end
+            (intr, FFS._compute_fkg_matrices(mats, equil, intr, metric, kw, kt))
+        end
+        kin12 = FFS._compute_fkg_matrices(mats12, equil, intr12, metric, kw12, kt12).kinetic
+        for psi in psis
+            conds12 = FFS.fbar_block_conditions(psi, kin12, equil, intr12)
+            for n in 1:2
+                intr_n, mats_n = singles[n]
+                @test conds12[n] ≈ only(FFS.fbar_block_conditions(psi, mats_n.kinetic, equil, intr_n)) rtol = 1e-8
+            end
+            @test FFS.evaluate_fbar_condition(psi, kin12, equil, intr12) == maximum(conds12)
         end
     end
 end

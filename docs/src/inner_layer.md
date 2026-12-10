@@ -1,284 +1,176 @@
-# Tearing Module
+# Tearing
 
-The `Tearing` module groups the resistive tearing-mode analysis stack:
-`InnerLayer` (per-surface inner-layer matching data Δ(Q) for the GGJ and
-SLAYER models), `Dispersion` (physics-agnostic complex-plane scan and
-contour-intersection root extraction), and `Runner` (user-facing TOML
-configuration, profile loading, and HDF5 output).
+`Tearing` solves the resistive tearing stability of each rational surface by matching the outer-region Δ′ of the force-free states to the response of a resistive inner layer.
+The outer region, ideal MHD everywhere except at the rational surfaces, gives the tearing drive Δ′; the inner layer, where resistivity, two-fluid effects and rotation act, gives the response Δ(Q) as a function of the complex mode frequency; the roots of Δ′ = Δ(Q) are the tearing modes, with their growth rates and real frequencies.
 
-## Layer Inputs
+## What it computes
 
-Equilibrium/ForceFreeStates glue that assembles per-surface inner-layer inputs.
+Three layer models are available, selected by `[Tearing] inner_model`:
 
-```@autodocs
-Modules = [GeneralizedPerturbedEquilibrium.Tearing]
-```
+- `"SLAYER"`, the two-fluid drift-MHD slab layer equations of Cole and Fitzpatrick (2006), in the form Park's SLAYER solver takes them with a few terms dropped ([Park (2022)](citations.md#Tearing), [Burgess et al. (2026)](citations.md#Tearing)), with resistivity, perpendicular and toroidal transport, diamagnetic drifts and E×B rotation taken from the kinetic profiles of the equilibrium; its options are in `[SLAYER]`.
+- `"GGJ"`, the toroidal resistive-MHD layer of Glasser, Greene and Johnson ([Glasser, Wang and Park (2016)](citations.md#Tearing), [Glasser and Wang (2020)](citations.md#Tearing)), whose coefficients E, F, G, H, K are the flux-surface averages stored under `SingularSurfaces/`; its solver options are in `[GGJ]`.
+- `"CCC"`, the GGJ layer with electron diamagnetic drift and perpendicular transport of [Cho, Choi and Choi (1987)](citations.md#Tearing) (see [CCC](@ref "CCC: diamagnetic drift and perpendicular transport") below); its solver options, Q* and M⊥/M are in `[CCC]`.
 
-The module provides an abstract [`InnerLayerModel`](@ref InnerLayer.InnerLayerModel) interface and two
-concrete models: the **GGJ (Glasser–Greene–Johnson)** layer documented below, with three
-interchangeable solver backends, and the pressureless **SLAYER** Fitzpatrick Riccati layer.
-Further inner-layer models (kinetic layers) plug in through the same interface.
+For each surface the `Dispersion` search scans the complex frequency plane, extracts the roots of the dispersion relation and classifies them, and `[Tearing.search]` sets the scan.
+With `[Tearing.CriticalResonantField]` the stage also computes, for the `SLAYER` layer, the resonant field at which a static error field overcomes the layer's shielding: the error-field penetration threshold.
 
-Two source papers define the equations and the asymptotic construction, and are
-cited by their equation numbers throughout the code and below:
-
-- **GWP2016** — A. H. Glasser, Z. R. Wang and J.-K. Park, *Computation of
-  resistive instabilities by matched asymptotic expansions*, Phys. Plasmas
-  **23**, 112506 (2016).
-- **GW2020** — A. H. Glasser and Z. R. Wang, *Asymptotic solutions and
-  convergence studies of the resistive inner region equations*, Phys. Plasmas
-  **27**, 012506 (2020).
+The same GGJ layer, or the CCC layer, serves the `[Match]` stage of the [Workflow](workflow.md), which does the complementary job: instead of finding the free modes it imposes the layer response on the driven force-free states and writes the matched solution to `SingularSurfaces/Match/`.
 
 ## Governing equations
 
-At a rational surface the layer equations couple three fields — the perturbed
-flux ``\Psi`` and two auxiliary layer variables ``\Xi`` and ``\Upsilon`` — as
-functions of the scaled distance ``x`` from the surface. In the GWP2016 form
-(Eq. 11 ≡ GW2020 Eq. 1) they are
+The GGJ layer equations couple the perturbed flux ``\Psi`` and the layer variables ``\Xi``, ``\Upsilon`` in the scaled distance ``x`` from the rational surface (Glasser, Wang and Park (2016), Eq. 11).
+A physical growth rate ``\gamma`` maps to the scaled frequency ``Q`` by [`inner_Q`](@ref InnerLayer.inner_Q), the model requires Mercier stability ``D_I < 0`` ([`mercier_di`](@ref InnerLayer.mercier_di)), and at large ``x`` the solutions contain the two power laws of the outer region.
+The matching datum ``\Delta`` is the ratio of the large to the small power-law coefficient; imposing the two parities at ``x = 0`` gives the pair ``(\Delta_+, \Delta_-)``: ``\Delta_+`` even in the displacement ``\Xi``, the **interchange** channel, ``\Delta_-`` odd, the **tearing** channel.
+Positional pairs are always ordered ``(\Delta_+, \Delta_-)``, and `InnerLayerResponse` names them `interchange` and `tearing`.
+The dispersion relation of a surface is then ``\Delta'_s = \Delta_-(Q)`` with ``\Delta'_s`` the surface's diagonal of `SingularSurfaces/Delta_prime_matrix` converted to the layer's normalization (`PerSurface/Delta_prime_norm`); `coupling_mode = "coupled"` solves the determinant of the full matrix over up to `msing_max` surfaces instead.
+
+The SLAYER layer is a slab with the Lundquist number ``S``, the temperature ratio ``\tau = T_i/T_e``, the compressibility ``c_\beta``, the perpendicular and toroidal Prandtl numbers ``P_\perp``, ``P_\mathrm{tor}`` and the diamagnetic frequencies ``Q_e``, ``Q_i`` of each surface (all stored under `Tearing/PerSurface/`), solved by a Riccati integration across the layer; its layer thickness ``\delta_s`` is written to `Tearing/LayerWidths/` and feeds the layer-overlap cap of [Stability](stability.md).
+
+### Critical resonant field
+
+With `[Tearing.CriticalResonantField]` each `SLAYER` surface gets the critical resonant field for error-field penetration, from the steady-state torque balance of Cole and Fitzpatrick (2006): the electromagnetic torque on the layer balances the viscous restoring torque when
 
 ```math
-\begin{aligned}
-\Psi''    &= H\,\Upsilon' + Q\,(\Psi - x\,\Xi),\\[2pt]
-\Xi''     &= \frac{1}{Q^{2}}\Big[\,Q x^{2}\,\Xi - Q x\,\Psi - (E+F)\,\Upsilon - H\,\Psi'\,\Big],\\[2pt]
-\Upsilon''&= \frac{1}{Q}\Big[\,x^{2}\,\Upsilon - x\,\Psi - Q^{2}\big(G(\Xi-\Upsilon) - K(E\Xi + F\Upsilon + H\Psi')\big)\Big],
-\end{aligned}
+\frac{\operatorname{Im}\hat\Delta(Q)}{|\alpha + \hat\Delta(Q)|^2}
+  = \frac{2P\,(Q_0 - Q)}{S\hat\kappa\,(b_r/B_\phi)^2},
+\qquad
+\hat\kappa = \left[\frac{2}{s}\right]^2 \int_{r_s}^{a} \frac{\mu(r_s)}{\mu(r)}\,\frac{dr}{r},
 ```
 
-where ``E, F, G, H, K`` are the flux-surface-averaged equilibrium coefficients
-of GWP2016 Eq. (A8) and ``Q`` is the dimensionless growth rate defined below.
-These coefficients are collected in [`GGJParameters`](@ref InnerLayer.GGJParameters).
-
-### Dimensionless scales
-
-The layer is scaled by the local Lundquist number ``S = \tau_R/\tau_A`` (ratio
-of resistive to Alfvén time). The displacement and growth-rate scales are
+and balance is lost above
 
 ```math
-X_0 = S^{-1/3}, \qquad Q_0 = X_0/\tau_A \qquad \text{(GWP2016 Eqs. A14–A15)},
+\left(\frac{b_r}{B_\phi}\right)^2_\mathrm{crit}
+  = \max_Q \frac{2P\,(Q_0 - Q)}{S\hat\kappa\,\operatorname{Im}[-1/(\alpha + \hat\Delta(Q))]} .
 ```
 
-so a physical growth rate ``\gamma`` maps to the scaled eigenvalue
-``Q = \gamma/Q_0`` ([`inner_Q`](@ref InnerLayer.inner_Q)) that appears in the equations above, and
-the scaled matching data are returned to physical units by the
-``X_0^{-2\sqrt{-D_I}} = S^{\,2\sqrt{-D_I}/3}`` rescaling (together with the
-``v_1^{\,2\sqrt{-D_I}}`` linear-scale factor; [`rescale_delta`](@ref InnerLayer.rescale_delta)).
+``P`` is the layer's `P_tor`, ``S`` its Lundquist number, ``Q_0 = \tau_k n \omega_E`` the natural E×B rotation of the mode (from the kinetic file's `omega_E` or the `omega_E_kHz` override, a `[Tearing]` table keyed by surface such as `omega_E_kHz = { "2/1" = 3.0 }`; a surface without one is skipped), and the viscosity integral is taken as 1/2, so ``\hat\kappa = 2/s^2``.
+Each surface uses its own stability parameter ``\alpha = S^{-1/3}(\Delta_\mathrm{crit} - r_s\Delta')``, so the torque balance shares its poles with the free modes; the threshold needs a tearing-stable surface, and one with ``\alpha \le 0`` is skipped with a warning.
+Penetration is the first resolved saddle-node bifurcation on the path from ``Q_0`` toward the electron fluid at ``Q_e``, above which the shielded branch no longer exists; small numerical extrema and the unshielded zone next to ``Q_e`` are excluded, and a surface without a resolved bifurcation reports NaN.
+`br_crit` is normalized by the toroidal field, and `br_crit_tesla = br_crit·|B0|` is the quantity to compare with `PerturbedEquilibrium/SingularCoupling/resonant_area_weighted_field`, the total resonant field of the ideal response; the comparison is approximate, since the theory's ``b_r`` is a cylindrical field at the layer.
 
-### Mercier index and matching exponents
+## Running it
 
-The premise of an inner-layer model is local Mercier stability. The Mercier
-interchange index and its resistive counterpart are
+From `examples/DIIID-like_SLAYER_example/gpec.toml`, after a `[ForceFreeStates]` solve with `integrator = "Riccati"` or `"Galerkin"` and `vac_flag = true`, which provides the Δ′ matrix, and with a kinetic file on the equilibrium:
 
-```math
-D_I = E + F + H - \tfrac14, \qquad
-D_R = E + F + H^2 = D_I + \big(H-\tfrac12\big)^2 \qquad \text{(GWP2016 A9–A10)},
+```toml
+[Tearing]
+inner_model = "SLAYER"            # or "GGJ", "CCC"
+coupling_mode = "uncoupled"       # one dispersion relation per surface; "coupled" uses the full Δ′ matrix
+
+[Tearing.search]
+scan_mode = "amr"                 # adaptively refined scan of the complex Q plane
+Q_re_range = [-2.0, 2.0]
+Q_im_range = [-0.5, 3.0]
+nre = 41
+nim = 31
+pole_threshold_adaptive = true
+filter_above_poles = true
+filter_outside_re = true
+polish_roots = true
+store_scan = false                # true: write Tearing/Scan/Surface_<k>/
+
+[Tearing.CriticalResonantField]
+n = 2000                          # Q samples of the torque balance
+store_scan = false
+
+[SLAYER]
+D_c_type = "none"                 # critical-Δ offset from parallel transport ("none": zero)
+P_perp_model = "D_perp"           # how the perpendicular Prandtl number is built (below)
 ```
 
-([`mercier_di`](@ref InnerLayer.mercier_di), [`mercier_dr`](@ref InnerLayer.mercier_dr)). For ``D_I < 0`` the large-``x``
-solutions are the two power laws ``x^{r_\pm}`` with the Frobenius exponents
+In a script, `solve(TearingProblem(ffs; critical_resonant_field=CriticalResonantFieldControl()), SLAYERModel(); config=TearingConfig(...))` runs the same stage, and `solve_inner(GGJModel(), p, γ)` evaluates one GGJ layer at a growth rate ``\gamma``.
+GGJ's η and ρ default from the kinetic data (η by the resistivity closure SLAYER uses, ρ = μ·m_p·n_e); pass `eta` and `rho` to `TearingProblem` to override them.
+Every model matches to the free-boundary Δ′; `[Tearing] fixed_boundary = true` (`TearingProblem(ffs; fixed_boundary=true)`) uses the fixed-boundary one instead, a conformal wall on the plasma, which a `"Riccati"` solve gives without `vac_flag`.
 
-```math
-r_\pm = \tfrac32 \pm \sqrt{-D_I}, \qquad p_1 \equiv \sqrt{-D_I}
-\qquad \text{(GW2020 Eq. 49)}.
-```
+### SLAYER inputs: perpendicular diffusivities
 
-The matching datum ``\Delta`` is the amplitude of the large solution
-``x^{r_+}`` when the small solution ``x^{r_-}`` is normalized to unity (i.e. the
-ratio of large to small coefficient), in the physical (outer-matching)
-normalization. Imposing the two parities at ``x=0`` (odd:
-``\Psi'(0)=\Xi(0)=\Upsilon(0)=0``; even: ``\Psi(0)=\Xi'(0)=\Upsilon'(0)=0``)
-gives the pair ``(\Delta_\mathrm{odd}, \Delta_\mathrm{even})`` of GWP2016
-Eqs. (34)–(35).
+The layer widths and the critical island width of `SLAYER` take perpendicular diffusivities from the kinetic file (`chi_e`, `chi_i`, `chi_phi` profiles in m²/s).
+Two formulas want different quantities: the layer width goes through `P_perp`, the diffusion of the total pressure, while the critical island width ``W_d \propto (\chi_\perp/\chi_\parallel)^{1/4}`` is set by the electron heat transport that flattens the electron temperature across the island.
+`[SLAYER] P_perp_model` selects how `P_perp` is built: from the perpendicular particle diffusivity ``D_\perp`` that weights the electron and ion channels by their share of the pressure gradient (`"D_perp"`, the default), from `chi_e` alone (`"chi_perp_e"`, the single-χ convention of Fitzpatrick's TJ code), from `chi_i`, from the toroidal Prandtl number, from its ``c_\beta^2`` floor, or from a whole-plasma confinement time (`"tau_E"`, for a plasma without χ profiles).
+`[SLAYER] chi_perp_Dc` sets the electron diffusivity of the critical island width alone, one value for every surface, for a run in which one χ⊥,e cannot serve both formulas; where an interpretive power balance cannot separate the species, treat it as a modeling choice and scan it.
+Since the widths scale as ``\chi^{1/4}``, a factor-two change in χ moves them by about 19%, which can be enough to move the resistive-layer overlap cut of [Stability](stability.md) by one surface.
+The DIII-D-like kinetic file of the examples carries analytic χ profiles of the order of power-balance values for DIII-D H-modes; they are not fits to a measured discharge, do not resolve the pedestal transport barrier, and `chi_e` is raised by a factor of two so that the default deck exercises the layer-overlap cut.
 
-## Numerical method
+## Outputs
 
-!!! note "Benchmark surface used in the figures"
-    Every figure on this page is computed on the ``q = 4`` rational-surface
-    benchmark ([`q4_surface_benchmark`](@ref InnerLayer.q4_surface_benchmark)) —
-    a fixed set of GGJ layer coefficients (``S = \tau_R/\tau_A \approx 4.6\times10^{6}``,
-    ``D_I \approx -0.31``) frozen into code from the ``q = 4`` rational surface of
-    the DIII-D-like (TkMkr H-mode) equilibrium of the `resistive_resmets`
-    benchmark, at that case's per-surface ``\eta`` and ``\rho``. The well-conditioned
-    real-``Q`` cross-check in the Validation section instead uses the
-    Glasser & Wang (2020) Eq. (55) surface.
+| Dataset | Meaning |
+|---|---|
+| `Tearing/PerSurface/rational_psi`, `rational_q`, `m`, `n` | the analyzed surfaces |
+| `Tearing/PerSurface/S`, `tau`, `c_beta`, `P_perp`, `P_tor`, `Q_e`, `Q_i`, `tau_k`, `tau_R`, `eta`, `rs`, … | the layer parameters of each surface (SLAYER); `E`, `F`, `G`, `H`, `K`, `M`, `tau_A` and `tau_R` for GGJ, with `Q_star` and `M_perp_ratio` for CCC |
+| `Tearing/PerSurface/Delta_prime_raw` and `Delta_prime_matrix_rs` (SLAYER) or `Delta_prime_matrix` (GGJ, CCC) | the outer matrix each layer was matched to |
+| `Tearing/PerSurface/Delta_prime_norm`, `delta_prime_conversion` | the Δ′ normalization of the SLAYER layer |
+| `Tearing/Roots/Q_root`, `omega`, `gamma`, `no_root` | the dispersion root of each surface in the lab frame (`frequency_frame` attribute), its real frequency and growth rate, and the flag of a surface with no usable root |
+| `Tearing/LayerWidths/delta_s`, `delta_s_abs`, `d_beta` | the complex resistive layer thickness, its magnitude in metres, and the ion drift scale |
+| `Tearing/Diagnostics/ValidRoots`, `Poles`, `FilteredRoots` | the root classification of the scan |
+| `Tearing/Scan/Surface_<k>/` | the scanned Δ(Q) with `store_scan = true` |
+| `Tearing/CriticalResonantField/br_crit`, `br_crit_tesla`, `Q_peak`, `Q0` | the penetration threshold as ``b_r/B_\phi`` and in tesla, the Q of the balance maximum and the natural rotation |
 
-### Solver backends
+## Numerical notes
 
-The `GGJ` model exposes three solvers through the `solver` type parameter of
-[`GGJModel`](@ref InnerLayer.GGJModel); all consume the same large-``x`` asymptotic basis and return
-``\Delta`` in the same convention:
+The `GGJ` model exposes three solvers through the `solver` type parameter of [`GGJModel`](@ref InnerLayer.GGJModel), all returning ``\Delta`` in the same convention:
 
 | backend | method | robust regime |
 |:--------|:-------|:--------------|
 | `:shooting` | backward stable shoot from ``X_\mathrm{max}\to 0`` | ``\lvert Q\rvert \ll 1`` |
-| `:galerkin` | Hermite-cubic finite-element (real axis) | drift onset ``\lvert Q\rvert \sim 1``; 1% error by ``\lvert Q\rvert \sim 4`` |
-| `:ray` (default) | rotated-contour spectral-element collocation | ``\lvert Q\rvert \sim 500`` on/near the imaginary axis |
+| `:galerkin` | Hermite-cubic finite-element solve on the real axis | surface- and ``\arg Q``-dependent; see [Choosing a backend](@ref) |
+| `:ray` (default) | rotated contour: inward-marched far-field condition and a Hermite-cubic BVP | ``\lvert Q\rvert \sim 500`` on or near the imaginary axis |
 
-The difficulty is the large-``|Q|`` imaginary-``Q`` axis itself, where rotation
-and resistivity scans live: there the layer's pseudo-resonance at
-``x^2 = -Q^2(G+KF)`` sits directly on the real-``x`` integration path and the
-exponential dichotomy weakens, so both older backends degrade — `:shooting`
-through the dichotomy of the backward shoot, `:galerkin` through real-axis
-oscillation and the on-axis pseudo-resonance. (The poles of ``\Delta(Q)``
-itself lie on and near the **real**-``Q`` axis — they are the layer
-eigenvalues; ``\Delta`` is smooth along the imaginary axis.) Measured against
-the `:ray` reference along the imaginary axis, `:shooting` holds to
-``|Q|\sim 1`` and `:galerkin` to ``|Q|\sim 4`` (the 1% error crossings)
-before both lose all accuracy:
+`:ray` continues the layer equations analytically onto the ray ``x = e^{i\theta}s`` with ``\theta = \arg(Q)/4``, which makes the exponent of the outer solutions real and lifts the pseudo-resonance at ``x^2 = -Q^2(G + KF)`` off the contour; it takes the far-field data from the asymptotic series where its residual is below tolerance ([`pick_smax`](@ref InnerLayer.pick_smax)), marches the power pair inward by an implicit Radau scheme that damps the growing exponential directions, and solves the Hermite-cubic boundary-value problem with the parity conditions at ``s = 0``.
+``\Delta`` does not depend on the contour angle, so [`delta_convergence`](@ref InnerLayer.delta_convergence) re-solves with each numerical knob perturbed and reports the spread as an error bar.
 
-![Relative error of the :shooting and :galerkin backends against the :ray reference along the imaginary-Q axis, on the q=4 benchmark surface. Each curve's crossing of the 1% line marks that method's practical reach.](figures/inner_layer/backend_regime_map.png)
+![Relative error of the :shooting and :galerkin backends against the :ray reference along the imaginary-Q axis, on the q = 4 DIII-D-like benchmark surface; each curve's crossing of the 1% line marks that method's practical reach.](figures/inner_layer/backend_regime_map.png)
 
-The `:ray` backend was written to reach the large-``|Q|`` imaginary-axis regime
-(rotation and resistivity scans) where these fail. The remainder of this section
-describes it.
+Validation: at the real operating point ``Q = 0.1234`` of Glasser and Wang (2020) the `:galerkin` backend reproduces the Fortran `rmatch` solver to ``\sim 10^{-8}`` and `:ray` agrees to ``4\times10^{-7}`` in ``\Delta_-`` (``1.3\times10^{-4}`` in ``\Delta_+``, which sits near a pole); on the ``q = 4`` benchmark surface ([`q4_surface_benchmark`](@ref InnerLayer.GGJ.q4_surface_benchmark), ``S \approx 4.6\times10^6``, ``D_I \approx -0.31``) `:ray` is pinned at ``Q = 500i`` to ``\Delta_+ = 2.4720 + 13.3540\,i``, ``\Delta_- = 0.13750 + 0.74275\,i``, with a knob-perturbation error bar of ``\sim 5\times10^{-6}`` and ``6\times10^{-7}``.
+The critical-field torque balance reproduces the Fortran SLAYER's balance to all printed digits when fed the same Δ(Q) table; the thresholds differ through the layer model (Park's reduced form of the layer equations against Cole and Fitzpatrick's full ones) and the selection rule above.
 
-### Entire-solution formulation
+![Fortran and Julia inner-layer Δ(Q) and torque balance on the DIII-D-like example.](assets/crf_fortran_benchmark.png)
 
-`:ray` works with the **plain** state ``v = (\Psi, \Xi, \Upsilon, \Psi',
-\Xi', \Upsilon')`` and writes the layer equations as the first-order system
+### Choosing a backend
 
-```math
-\frac{dv}{dx} = M(x)\,v .
-```
-
-The coefficient matrix (the `GGJ` internal `ode_matrix`) is **polynomial** in ``x``, so
-``x = 0`` is an ordinary point — the ``x^{-2}/x^{-4}`` singularities of the
-GW2020 Eq. (2) scaled form ``(x\Psi,\ \Psi'/x,\ \dots)`` are artifacts of that
-scaling, not of the equations. Because the coefficients are entire, the system
-continues analytically to complex ``x``, which is what makes the contour
-rotation below legitimate.
-
-### The rotated ray
-
-The equations are continued onto the ray
-
-```math
-x = e^{i\theta}\, s, \qquad s \in [0, S], \qquad \theta = \tfrac14\arg Q,
-```
-
-The angle ``\theta = \tfrac14\arg Q`` makes the parabolic-cylinder exponent of
-the outer solutions exactly real and clears the pseudo-resonance at
-``x^2 = -Q^2(G + K F)``, which on the imaginary-``Q`` axis is real and large and
-therefore sits directly on the un-rotated (real-``x``) contour. Rotating the
-contour lifts it off that point; ``\theta = 0`` recovers a real-axis solve.
-
-![The rotated integration ray in the complex layer-coordinate plane at Q = 500i. The real-axis contour runs through the pseudo-resonance x² = −Q²(G+KF); the ray at θ = arg(Q)/4 = 22.5° clears it.](figures/inner_layer/rotated_ray_contour.png)
-
-### Spectral-element collocation BVP
-
-On ``[0, s_m]`` the system is discretized by a **global Chebyshev
-spectral-element collocation** boundary-value problem: right-biased (Radau-like)
-collocation at the Chebyshev–Lobatto nodes of each cell, three parity conditions
-at the ordinary-point origin ``s = 0``, and six matching conditions at the outer
-edge,
-
-```math
-v(S) - \Delta\, U_b - c_1 E_1 - c_2 E_2 = U_s ,
-```
-
-with the matching datum ``\Delta`` and the two decaying-mode amplitudes
-``c_1, c_2`` carried as **bordered unknowns**. Here ``U_s, U_b`` are the small
-and large power-like solutions and ``E_{1,2}`` the forward-decaying exponential
-pair. No quantity is ever propagated across the layer, so the exponential
-dichotomy that limits the shooting backend never enters; the boundary condition
-splits it exactly.
-
-The two parities differ only in their three ``s=0`` rows, i.e. by a rank-3
-update, so both are obtained from a **single sparse LU factorization** plus a
-Woodbury correction (the `GGJ` internal `_solve_parities`) rather than two
-factorizations. A residual-driven bisection refinement adds cells until the
-collocation residual meets tolerance, with a roundoff-plateau guard.
-
-### Far-field boundary and the inward march
-
-The large-``x`` boundary data use the **same** `inps` Wasow asymptotic basis as
-the other backends (GW2020 Eqs. 3–52), evaluated at complex ``x`` by
-`RayAsymptotics.jl` and applied at the series radius ``S`` where the series is
-trusted (residual below tolerance; [`pick_smax`](@ref InnerLayer.pick_smax)). For large ``|Q|`` the
-trusted radius ``S`` can be far outside the collocation domain ``s_m``, so the
-power-pair data are transported inward from ``S`` to ``s_m`` by an **L-stable
-2-stage Radau IIA march** in the quotient modulo the decaying exponential pair —
-the subspace in which ``\Delta`` is defined (the `GGJ` internal
-`march_boundary`). An L-stable implicit method is essential: the decaying pair
-grows under backward integration, so any explicit marcher is stability-limited
-to ``O(\rho S^2)`` steps, while the Radau march *damps* the unresolvable
-backward-growing directions instead of amplifying them.
-
-The damped-zone march runs in `Complex{Double64}` extended precision. At large
-``S`` the near-parallel power-pair geometry amplifies the structured backward
-error of the ill-conditioned implicit solves into ``\Delta``-mixing of order
-``10^{-4}`` at ``|Q| = 500`` in `Float64`; extended precision removes this
-floor, while the well-conditioned resolved band stays in `Float64`.
-
-The result is a seamless numeric↔asymptotic solution: the collocation solution
-on ``[0, s_m]`` and the analytic ``u_\mathrm{small} + \Delta\,u_\mathrm{big}``
-representation for ``s \ge S`` share the same power-law tail — the overlap the
-outer-region matching relies on.
-
-![Inner-layer fields Ψ, Ξ, Υ on the rotated ray for the q=4 surface at Q = 2i. The collocation solution (solid) joins the asymptotic representation (dashed) seamlessly at the match point S = s_m.](figures/inner_layer/solution_profiles.png)
-
-## Validation and benchmarks
-
-**Cross-check against the Fortran `rmatch` solver.** At the Glasser & Wang
-(2020) Eq. (55) operating point ``Q = 0.1234`` (real) the `:galerkin` backend
-reproduces the Fortran `rmatch deltac` solver to ``\sim 10^{-8}``:
-
-| quantity | `:galerkin` (= Fortran to ``10^{-8}``) | `:ray` |
-|:---------|:---------------------------------------|:-------|
-| ``\Delta_\mathrm{odd}`` | ``3.698368\times 10^{4}`` | ``3.69789\times 10^{4}`` |
-| ``\Delta_\mathrm{even}`` | ``14.759721`` | ``14.759715`` |
-
-The large ``\lvert\Delta_\mathrm{odd}\rvert \sim 4\times10^{4}`` means this
-operating point sits near a pole of ``\Delta(Q)``, where every solver's error
-is amplified by the pole geometry; the ``1.3\times10^{-4}``
-`:galerkin`↔`:ray` difference in ``\Delta_\mathrm{odd}`` (versus
-``4\times10^{-7}`` in ``\Delta_\mathrm{even}``) is consistent with that
-amplification, not a defect of either backend.
-
-**Physical benchmark on the imaginary axis.** On the ``q=4`` rational-surface
-benchmark ([`q4_surface_benchmark`](@ref InnerLayer.q4_surface_benchmark), ``S \approx 4.58\times10^6``,
-``D_I \approx -0.312``) the `:ray` backend is pinned at ``Q = 500i``, a regime
-entirely beyond `:galerkin`:
-
-| quantity | value at ``Q = 500i`` |
-|:---------|:----------------------|
-| ``\Delta_\mathrm{odd}`` | ``2.4720 + 13.3540\,i`` |
-| ``\Delta_\mathrm{even}`` | ``0.13750 + 0.74275\,i`` |
-
-**Convergence and contour invariance.** Because ``\Delta`` is an analytic
-invariant of the contour angle, re-solving with each numerical knob perturbed on
-an independent axis ([`delta_convergence`](@ref InnerLayer.delta_convergence)) gives an honest error bar: at
-``Q = 500i`` the worst-case spread across all knobs is ``\sim 5\times10^{-6}``
-for ``\Delta_\mathrm{odd}`` and ``\sim 6\times10^{-7}`` for
-``\Delta_\mathrm{even}``. That is a single-machine error bar: across
-machines/BLAS builds the absolute values reproduce to ``\sim 10^{-5}``
-relative (the damped-zone implicit solves carry platform-dependent structured
-roundoff), which is why the table above quotes five significant figures.
-
-![Relative change of Δ at Q = 500i under independent perturbations of each numerical knob (contour angle, spectral order, series order/radius, refinement depth, march tolerance, handoff radius, purification depth). The worst-case spread is the reported error bar.](figures/inner_layer/convergence_Sinvariance.png)
-
-## Choosing a backend
-
-`:ray` is the **default** — `GGJModel()` constructs `GGJModel{:ray}()`. It is
-the correct choice for ``|Q| \gtrsim 1`` and for any ``Q`` near the imaginary
-axis. `:galerkin` remains available and may be faster for very small real
-``|Q|``, but note the backends take disjoint numerical-knob keywords: pass
-`GGJModel(solver=:galerkin)` explicitly when supplying the Galerkin `nx`/`xfac`
-knobs — passing them to the default `:ray` backend throws a `MethodError`.
+`:ray` is the default and the recommended backend for every ``Q``: it resolves the local WKB rate in every cell and holds ``\sim 2\times10^{-6}`` for ``|Q|`` from 0.01 to 1 on every surface tested.
+`:galerkin` takes a few milliseconds per solve, 3–60 times less than `:ray`, but its accuracy depends on the surface and on ``\arg Q`` even at small ``|Q|``, erring by order unity near ``\arg Q = 157.5^\circ``.
+The backends take disjoint numerical keywords: pass `GGJModel(solver=:galerkin)` explicitly when supplying its `nx`/`xfac` knobs.
 
 ```julia
 using GeneralizedPerturbedEquilibrium.InnerLayer
 
-p = q4_surface_benchmark()          # GGJParameters for the q=4 benchmark surface
+p = GGJ.q4_surface_benchmark()      # GGJParameters for the q = 4 benchmark surface
 γ = 500im * GGJ.q0(p)               # physical rate placing Q on the imaginary axis at 500i
-
-Δ = solve_inner(GGJModel(), p, γ)   # (Δ_odd, Δ_even) with the default :ray backend
-
-# Full result (raw Δ, contour, mesh, nodal solution, residuals) via solve_ray:
-res = solve_ray(p, GGJ.inner_Q(p, γ))
-res.Δ, res.resid, res.bc_cond
+Δ = solve_inner(GGJModel(), p, γ)   # Δ.interchange, Δ.tearing with the default :ray backend
 ```
 
-## API Reference
+### CCC: diamagnetic drift and perpendicular transport
+
+[`CCCModel`](@ref InnerLayer.CCC.CCCModel) solves the drift-resistive layer equations of [Cho, Choi and Choi (1987)](citations.md#Tearing), in the form of [Kim, Cho and Choi (1988)](citations.md#Tearing), Eqs. (1a)–(1c): the GGJ equations with the electron diamagnetic frequency ``Q_* = \omega_{*e}/Q_0`` in Ohm's law and vorticity and the perpendicular-transport weight ``M_\perp/M`` on the pressure equation.
+[`CCCParameters`](@ref InnerLayer.CCC.CCCParameters) holds a `GGJParameters` plus `Qstar` and `mperp`; ``Q_* = 0``, ``M_\perp/M = 1`` give the GGJ equations, and the GGJ scales, Mercier exponents and Δ normalization carry over unchanged.
+Its far field splits GGJ's double exponential pair into two families with scales ``\sigma_j`` set by Kim's Eq. (2) ([`parabolic_scales`](@ref InnerLayer.CCC.parabolic_scales)), so the asymptotic basis uses a general Sylvester splitting solve and the ray is centred between the families, ``\theta = (\arg\sigma_1 + \arg\sigma_2)/4``; an angle at which either family stops decaying between the real axis and the ray is refused.
+Only the `:ray` backend is available.
+In a deck, `[Tearing]` or `[Match]` takes `inner_model = "CCC"`, and `[CCC]` holds the solver options with `Qstar` and `mperp`, each a scalar or one value per surface, as the `CCCModel` keywords of the same names; without `Qstar`, Q* = n·ω*ₑ/Q₀ comes from the kinetic data ([`layer_omega_star_e`](@ref InnerLayer.layer_omega_star_e)), and `mperp` defaults to 1.
+```toml
+[Tearing]
+inner_model = "CCC"
+
+[CCC]
+Qstar = 0.05                      # Q* = n·ω*ₑ/Q₀; omit to take it from the kinetic data
+mperp = 1.2                       # M⊥/M
+```
+
+A `[CCC]` section without `inner_model = "CCC"` under `[Tearing]` or `[Match]` stops the run.
+When the two families decay at very different rates (large ``K Q Q_*^2``) the march resolves the faster one across the slower one's whole band, and a solve can take tens of seconds.
+
+```julia
+p = CCCParameters(GGJ.q4_surface_benchmark(), 0.5, 1.4)   # GGJ coefficients, Q*, M⊥/M
+Δ = solve_inner(CCCModel(), p, 5im * GGJ.q0(p.ggj))
+```
+
+## API reference
+
+### Tearing
+
+```@autodocs
+Modules = [GeneralizedPerturbedEquilibrium.Tearing]
+```
 
 ### InnerLayer
 
@@ -292,20 +184,34 @@ Modules = [GeneralizedPerturbedEquilibrium.InnerLayer]
 Modules = [GeneralizedPerturbedEquilibrium.InnerLayer.GGJ]
 ```
 
-## SLAYER
+### CCC
+
+```@autodocs
+Modules = [GeneralizedPerturbedEquilibrium.InnerLayer.CCC]
+```
+
+### ToroidalLayer
+
+The shared library behind the GGJ `:ray` and `:galerkin` backends: the Wasow far-field construction, the rotated-ray solver and the Hermite assembly. A layer model supplies its equations through the interface on [`ToroidalLayerParameters`](@ref InnerLayer.ToroidalLayer.ToroidalLayerParameters).
+
+```@autodocs
+Modules = [GeneralizedPerturbedEquilibrium.InnerLayer.ToroidalLayer]
+```
+
+### SLAYER
 
 ```@autodocs
 Modules = [GeneralizedPerturbedEquilibrium.InnerLayer.SLAYER]
 ```
 
-## Dispersion
+### Dispersion
 
 ```@autodocs
-Modules = [GeneralizedPerturbedEquilibrium.Dispersion]
+Modules = [GeneralizedPerturbedEquilibrium.Tearing.Dispersion]
 ```
 
-## Runner
+### CriticalResonantField
 
 ```@autodocs
-Modules = [GeneralizedPerturbedEquilibrium.Runner]
+Modules = [GeneralizedPerturbedEquilibrium.Tearing.CriticalResonantField]
 ```

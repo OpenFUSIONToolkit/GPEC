@@ -6,12 +6,14 @@ using HDF5
 using LinearAlgebra
 
 import ..Equilibrium
+import ..Utilities.FourierTransforms
 import ..Utilities.FourierTransforms: compute_fourier_coefficients
 
 """
     ForcingTermsControl
 
-User-facing control parameters from TOML [ForcingTerms] section.
+User-facing control parameters from TOML [ForcingTerms] section. A deck run resolves its relative
+file paths against the deck directory; a script's resolve against the working directory.
 
 ## Fields
 
@@ -51,12 +53,12 @@ Data structure for a single forcing mode.
   - `n::Int` - Toroidal mode number
 
   - `m::Int` - Poloidal mode number
-
   - `amplitude::ComplexF64` - Complex amplitude in unit-norm convention (= Fortran Phi_x,
     T·m² per unit-norm cell) after loading. File inputs are tagged by their input convention:
 
       + `"normal_field_T"`: B·n̂ in Tesla (2π-angle); converted to unit-norm on load
       + `"sfl_flux_Wb"`: SFL flux in 2π-angle convention; multiplied by (2π)² on load
+      + `"unit_flux"`: already unit-norm (a run's materialized forcing, recorded for replay); loaded as is
 """
 Base.@kwdef mutable struct ForcingMode
     n::Int = 0
@@ -65,17 +67,18 @@ Base.@kwdef mutable struct ForcingMode
 end
 
 """
-    load_forcing_data!(forcing_modes, dir_path, forcing_data_file, forcing_data_format, verbose) -> String
+    load_forcing_data!(forcing_modes, filepath, forcing_data_format, verbose=false) -> String
 
 Load forcing data from ASCII or HDF5 file. Returns the normalization tag read
 from the file (or `"normal_field_T"` by default if no tag is present).
 
 **Normalization tags** (set in the file, not in the TOML):
 
-  - `"normal_field_T"` (default): Fourier modes of B·n̂ [Tesla], 2π-angle convention.
-    Most intuitive for users; converted to unit-norm (Phi_x) on load.
+  - `"normal_field_T"` (default): Fourier modes of B·n̂ [Tesla], 2π-angle convention;
+    converted to unit-norm (Phi_x) on load.
   - `"sfl_flux_Wb"`: SFL flux R×(B_R·∂Z/∂θ - B_Z·∂R/∂θ) [T·m²], 2π-angle convention.
     Multiplied by (2π)² on load to reach unit-norm (Phi_x).
+  - `"unit_flux"`: already unit-norm (Phi_x), as a run records its materialized forcing for replay; loaded as is.
 
 **ASCII format** — optional `# normalization: <tag>` header line, then data rows:
 
@@ -96,12 +99,10 @@ Columns: n, m, amplitude_real, amplitude_imag
 """
 function load_forcing_data!(
     forcing_modes::Vector{ForcingMode},
-    dir_path::String,
-    forcing_data_file::String,
+    filepath::String,
     forcing_data_format::String,
     verbose::Bool=false
 )::String
-    filepath = joinpath(dir_path, forcing_data_file)
 
     if verbose
         @info "Loading forcing data from $filepath"
@@ -160,6 +161,8 @@ function load_forcing_ascii!(
     if ncols < 4
         error("ASCII forcing file must have 4 columns (n, m, amplitude_real, amplitude_imag)")
     end
+    bad = findfirst(i -> !all(x -> x isa Real, @view(data[i, 1:4])) || !isinteger(data[i, 1]) || !isinteger(data[i, 2]), 1:nrows)
+    bad === nothing || error("ASCII forcing file row $bad is not integer n and m followed by two numbers: $(join(data[bad, :], " "))")
 
     empty!(forcing_modes)
 
@@ -194,32 +197,7 @@ function load_forcing_hdf5!(
     if !isfile(filepath)
         error("Forcing data file not found: $filepath")
     end
-
-    norm_tag = h5open(filepath, "r") do file
-        tag = haskey(HDF5.attrs(file), "normalization") ?
-              read(HDF5.attrs(file)["normalization"]) : "normal_field_T"
-
-        n_array = read(file, "n")
-        m_array = read(file, "m")
-        amp_real = read(file, "amplitude_real")
-        amp_imag = read(file, "amplitude_imag")
-
-        if length(n_array) != length(m_array) || length(n_array) != length(amp_real)
-            error("Inconsistent array lengths in HDF5 forcing file")
-        end
-
-        empty!(forcing_modes)
-
-        for i in eachindex(n_array)
-            push!(forcing_modes, ForcingMode(;
-                n=Int(n_array[i]),
-                m=Int(m_array[i]),
-                amplitude=complex(amp_real[i], amp_imag[i])
-            ))
-        end
-        return tag
-    end
-    return norm_tag
+    return h5open(file -> load_forcing_from_h5_group!(forcing_modes, file), filepath, "r")
 end
 
 # Coil-forcing helpers; these depend on ForcingTermsControl and ForcingMode defined above.
@@ -228,35 +206,32 @@ include("BiotSavart.jl")
 include("CoilFourier.jl")
 
 """
-    save_forcing_to_h5(forcing_modes::Vector{ForcingMode}, group)
+    save_forcing_to_h5(forcing_modes::Vector{ForcingMode}, group; normalization="normal_field_T")
 
-Write forcing modes to an open HDF5 group using the same layout that
-`load_forcing_hdf5!` consumes: datasets `n`, `m`, `amplitude_real`,
-`amplitude_imag`. Used by the gpec.h5 snapshot writer so the replay path can
-re-read forcing data from the output file with no reference to the original
-ASCII/HDF5 ingest file.
+Write forcing modes to an open HDF5 group (or file root) in the layout `load_forcing_hdf5!`
+consumes: datasets `n`, `m`, `amplitude_real`, `amplitude_imag` and the `normalization`
+attribute. Used by the gpec.h5 snapshot writer so the replay path can re-read forcing data
+from the output file with no reference to the original ASCII/HDF5 ingest file.
 """
-function save_forcing_to_h5(forcing_modes::Vector{ForcingMode}, group)
-    n_arr = Int[mode.n for mode in forcing_modes]
-    m_arr = Int[mode.m for mode in forcing_modes]
-    re_arr = Float64[real(mode.amplitude) for mode in forcing_modes]
-    im_arr = Float64[imag(mode.amplitude) for mode in forcing_modes]
-    group["n"] = n_arr
-    group["m"] = m_arr
-    group["amplitude_real"] = re_arr
-    group["amplitude_imag"] = im_arr
+function save_forcing_to_h5(forcing_modes::Vector{ForcingMode}, group; normalization::String="normal_field_T")
+    group["n"] = Int[mode.n for mode in forcing_modes]
+    group["m"] = Int[mode.m for mode in forcing_modes]
+    group["amplitude_real"] = Float64[real(mode.amplitude) for mode in forcing_modes]
+    group["amplitude_imag"] = Float64[imag(mode.amplitude) for mode in forcing_modes]
+    HDF5.attrs(group)["normalization"] = normalization
     return nothing
 end
 
 """
-    load_forcing_from_h5_group!(forcing_modes::Vector{ForcingMode}, group)
+    load_forcing_from_h5_group!(forcing_modes::Vector{ForcingMode}, group) -> String
 
-Populate `forcing_modes` from an already-open HDF5 group with datasets `n`,
-`m`, `amplitude_real`, `amplitude_imag`. Mirror of `save_forcing_to_h5` for the
-rerun path — deliberately accepts an open group rather than a file path so
-the snapshot data can live inside `gpec.h5/Input/RawInputs/ForcingTerms/`.
+Populate `forcing_modes` from an already-open HDF5 group (or file root) with datasets `n`,
+`m`, `amplitude_real`, `amplitude_imag`, and return its `normalization` attribute
+(`"normal_field_T"` when absent). Mirror of `save_forcing_to_h5`, shared by the forcing-file
+reader and the rerun path that reads `gpec.h5/Input/RawInputs/ForcingTerms/`.
 """
-function load_forcing_from_h5_group!(forcing_modes::Vector{ForcingMode}, group)
+function load_forcing_from_h5_group!(forcing_modes::Vector{ForcingMode}, group)::String
+    tag = haskey(HDF5.attrs(group), "normalization") ? HDF5.attrs(group)["normalization"] : "normal_field_T"
     n_array = read(group, "n")
     m_array = read(group, "m")
     amp_real = read(group, "amplitude_real")
@@ -274,7 +249,7 @@ function load_forcing_from_h5_group!(forcing_modes::Vector{ForcingMode}, group)
             amplitude=complex(amp_real[i], amp_imag[i])
         ))
     end
-    return forcing_modes
+    return tag
 end
 
 """
@@ -282,51 +257,53 @@ end
 
 Abstract supertype of every external-forcing description the scripting API accepts: a
 resonant-magnetic-perturbation field, described by where it comes from and how strongly it
-drives. Whether the source is a forcing-mode file, a coil set with currents, or (future) a
-field given on a control surface, they are all just external fields — one type drives the
-perturbed-equilibrium stage.
+drives (a forcing-mode file, a coil set with currents, or a precomputed spectrum).
 
-Nothing is read from disk or computed at construction — the modes are materialized against
-an equilibrium when the perturbed-equilibrium stage runs, so one `RMPField` can drive
-several solves.
+Construction checks the description and throws an `ArgumentError` naming the problem: a forcing file must exist and
+parse as a mode table with a known normalization, and every coil set must resolve to geometry and carry currents. The
+modes are materialized against an equilibrium only when the perturbed-equilibrium stage runs, so one `RMPField` can
+drive several solves.
 
 ## Construction
 
     RMPField(path; format=..., scale=1.0, kwargs...)
-    RMPField(coil_sets::Vector{Dict{String,Any}}; scale=1.0, kwargs...)
+    RMPField(coil_sets; scale=1.0, kwargs...)
     RMPField(ctrl::ForcingTermsControl; scale=1.0)
+    RMPField(modes::Vector{ForcingMode}; scale=1.0)
 
 The first form points at a forcing-mode file, `format` defaulting to `"hdf5"` for an `.h5`
-or `.hdf5` extension and `"ascii"` otherwise. The second form takes TOML-shaped coil blocks
-(the `[[ForcingTerms.coil_set]]` layout) and selects the coil format. Remaining `kwargs` are
-[`ForcingTermsControl`](@ref) fields. All three return a single-source leaf
-([`RMPSource`](@ref)).
+or `.hdf5` extension and `"ascii"` otherwise. The second form takes one coil set or a vector of them, each a
+NamedTuple or Dict with the `[[ForcingTerms.coil_set]]` keys, and selects the coil format:
+
+```julia
+RMPField((name="c", currents=[1e3, 500, -500, -1e3, -500, 500]); machine="d3d")   # the DIII-D C-coil, in amperes
+RMPField([(name="iu", currents=iu), (name="il", currents=il)]; machine="d3d")
+RMPField((source="pf_hoop", radius=12.0, height=1.2, currents=[2e3]))
+```
+
+Remaining `kwargs` are
+[`ForcingTermsControl`](@ref) fields. These three return a single-source leaf
+([`RMPSource`](@ref)). The last form takes a control-surface spectrum computed elsewhere, already in
+the unit-norm `Φ_x` convention, and returns a spectrum-literal leaf ([`RMPSpectrum`](@ref)).
 
 ## Algebra
 
-`RMPField`s form a vector space: `+`, `-` and multiplication by a scalar (real or complex —
-a complex factor phase-rotates the perturbation) build lazy linear combinations without
-materializing anything. The perturbed-equilibrium response is linear in the forcing, so
-materializing a combination equals combining the materialized sources: each term is
-evaluated on the control surface and the mode amplitudes are summed.
+`+`, `-` and multiplication by a real or complex scalar (a complex factor phase-rotates the
+perturbation) build lazy linear combinations. The response is linear in the forcing, so each term
+is materialized on the control surface and the mode amplitudes are summed.
 
 ```julia
 nominal = RMPField("nominal_efc.dat")
 weld_field = RMPField("weld_fields.h5"; scale=0.5)
 total = 2.0 * nominal + weld_field       # lazy: records terms and weights, computes nothing
-pe = perturbed_equilibrium(ffs, total)   # materializes each term, sums, drives PE
+pe = perturbed_equilibrium(plasma_response(ffs), total)   # materializes each term, sums, drives PE
 ```
 
-Amplitude lives with the forcing description itself: per-conductor currents for the coil
-format, per-mode `ForcingMode.amplitude` for the file formats. `scale` is NOT a physical
-amplitude — it is the source's weight in a linear combination, applied to the materialized
-control-surface spectrum uniformly across every toroidal mode (format-independent). Sources
-that are not scalar multiples of each other get their own description and the algebra: a
-coil set with a failed conductor is not `0.9 * nominal`, it is `nominal - failed_coil` (or
-its own source); a magnetic-material field should be computed at the operating point by the
-code that owns its physics, with the weight meaningful only for small linear excursions.
-A per-n weight dictionary is not supported yet; it needs an n-keyed concept ForcingTerms
-does not have.
+Physical amplitude lives in the forcing description (per-conductor currents for coils,
+`ForcingMode.amplitude` for files). `scale` is NOT a physical amplitude: it is the source's weight
+in a linear combination, applied uniformly to the materialized spectrum of every toroidal mode.
+A source that is not a scalar multiple of another needs its own description: a coil set with a
+failed conductor is `nominal - failed_coil`, not `0.9 * nominal`.
 """
 abstract type RMPField end
 
@@ -347,19 +324,36 @@ struct RMPSource <: RMPField
 end
 
 """
+    RMPSpectrum
+
+A spectrum-literal [`RMPField`](@ref) leaf: control-surface forcing modes computed elsewhere, in the
+unit-norm `Φ_x` convention the response consumes, plus a complex weight. Built by
+`RMPField(modes::Vector{ForcingMode})`; scalar multiplication rescales the weight.
+
+## Fields
+
+  - `modes::Vector{ForcingMode}` - The control-surface spectrum, copied at construction.
+  - `scale::ComplexF64` - The leaf's weight in a linear combination, as for [`RMPSource`](@ref).
+"""
+struct RMPSpectrum <: RMPField
+    modes::Vector{ForcingMode}
+    scale::ComplexF64
+end
+
+"""
     RMPFieldSum
 
-A lazy linear combination of [`RMPSource`](@ref) leaves, built by `+`/`-` on
+A lazy linear combination of [`RMPSource`](@ref) and [`RMPSpectrum`](@ref) leaves, built by `+`/`-` on
 [`RMPField`](@ref)s. Holds the flattened term list; scalar multiplication distributes onto
 the leaves. Materialization evaluates each term against the equilibrium and sums the mode
 amplitudes — valid because the perturbed-equilibrium response is linear in the forcing.
 
 ## Fields
 
-  - `terms::Vector{RMPSource}` - The flattened weighted sources.
+  - `terms::Vector{Union{RMPSource,RMPSpectrum}}` - The flattened weighted leaves.
 """
 struct RMPFieldSum <: RMPField
-    terms::Vector{RMPSource}
+    terms::Vector{Union{RMPSource,RMPSpectrum}}
 end
 
 """
@@ -369,28 +363,107 @@ Forcing-data format implied by a file extension: `"hdf5"` for `.h5`/`.hdf5`, els
 """
 _infer_format(path::AbstractString) = lowercase(splitext(path)[2]) in (".h5", ".hdf5") ? "hdf5" : "ascii"
 
-RMPField(ctrl::ForcingTermsControl; scale::Number=1.0) = RMPSource(ctrl, ComplexF64(scale))
+const _NORMALIZATIONS = ("normal_field_T", "sfl_flux_Wb", "unit_flux")
 
-function RMPField(path::AbstractString; format::String=_infer_format(path), scale::Number=1.0, kwargs...)
-    ctrl = ForcingTermsControl(; forcing_data_file=abspath(path), forcing_data_format=format, kwargs...)
+# Read a forcing-mode file now, so a missing or malformed file fails when the source is built.
+function _check_forcing_file(ctrl::ForcingTermsControl)
+    path = ctrl.forcing_data_file
+    isfile(path) || throw(ArgumentError("RMPField: no forcing file at $path"))
+    modes = ForcingMode[]
+    tag = try
+        load_forcing_data!(modes, path, ctrl.forcing_data_format)
+    catch err
+        throw(
+            ArgumentError(
+                "RMPField: $path is not a forcing-mode table (format $(ctrl.forcing_data_format)): $(sprint(showerror, err)). " *
+                "A mode table holds rows of n, m, Re, Im (see `load_forcing_data!`); a coil geometry file goes in a coil set, " *
+                "as in RMPField((name=\"set\", dat_file=path, currents=[...]))."
+            )
+        )
+    end
+    isempty(modes) && throw(ArgumentError("RMPField: $path holds no forcing modes"))
+    tag in _NORMALIZATIONS || throw(ArgumentError("RMPField: $path declares normalization \"$tag\"; use one of $(join(_NORMALIZATIONS, ", "))"))
+    return nothing
+end
+
+# Resolve every coil set now, so an unknown key, a missing geometry file or a missing current fails when the source is
+# built; window-pane sets placed by standoff need the plasma surface and are resolved when materialized.
+function _check_coil_sets(ctrl::ForcingTermsControl)
+    isempty(ctrl.coil_sets_raw) && throw(ArgumentError("RMPField: a coil source needs at least one coil set"))
+    cfg = CoilConfig(ctrl)
+    for sc in cfg.coil_sets
+        label = isempty(sc.name) ? "a coil set" : "coil set \"$(sc.name)\""
+        all(iszero, sc.currents) && throw(ArgumentError("RMPField: $label has no currents; give `currents` in amperes, one per conductor"))
+        isnan(sc.standoff) || continue
+        cs = try
+            _build_raw_coil_set(cfg, sc)
+        catch err
+            hint =
+                isempty(cfg.machine) && sc.source in ("", "file") && isempty(sc.dat_file) && isempty(sc.h5_file) ?
+                " (a named set is read from <machine>_<name>.dat: pass machine=\"d3d\", say, or give a dat_file)" : ""
+            throw(ArgumentError("RMPField: $label: $(sprint(showerror, err))$hint"))
+        end
+        length(sc.currents) > cs.ncoil &&
+            throw(ArgumentError("RMPField: $label has $(length(sc.currents)) currents for its $(cs.ncoil) conductors"))
+    end
+    return nothing
+end
+
+function RMPField(ctrl::ForcingTermsControl; scale::Number=1.0)
+    fmt = ctrl.forcing_data_format
+    fmt == "coil" ? _check_coil_sets(ctrl) :
+    fmt in ("ascii", "hdf5") ? _check_forcing_file(ctrl) :
+    throw(ArgumentError("RMPField: forcing_data_format \"$fmt\" is not \"ascii\", \"hdf5\" or \"coil\""))
     return RMPSource(ctrl, ComplexF64(scale))
 end
 
-function RMPField(coil_sets::Vector{Dict{String,Any}}; scale::Number=1.0, kwargs...)
-    ctrl = ForcingTermsControl(; forcing_data_format="coil", coil_sets_raw=coil_sets, kwargs...)
-    return RMPSource(ctrl, ComplexF64(scale))
+RMPField(path::AbstractString; format::String=_infer_format(path), scale::Number=1.0, kwargs...) =
+    RMPField(ForcingTermsControl(; forcing_data_file=abspath(path), forcing_data_format=format, kwargs...); scale)
+
+# A coil set as the [[ForcingTerms.coil_set]] table: a Dict or NamedTuple, keys as strings or symbols.
+_coil_dict(d::AbstractDict) = Dict{String,Any}(string(k) => v for (k, v) in d)
+_coil_dict(nt::NamedTuple) = Dict{String,Any}(string(k) => v for (k, v) in pairs(nt))
+_coil_dict(x) = throw(ArgumentError("RMPField: a coil set is a Dict or NamedTuple of [[ForcingTerms.coil_set]] keys, not a $(typeof(x))"))
+
+RMPField(coil_sets::AbstractVector; scale::Number=1.0, kwargs...) =
+    RMPField(ForcingTermsControl(; forcing_data_format="coil", coil_sets_raw=_coil_dict.(coil_sets), kwargs...); scale)
+RMPField(coil_set::Union{AbstractDict,NamedTuple}; kwargs...) = RMPField([coil_set]; kwargs...)
+
+function RMPField(modes::Vector{ForcingMode}; scale::Number=1.0)
+    isempty(modes) && throw(ArgumentError("RMPField: a spectrum needs at least one forcing mode"))
+    all(m -> isfinite(m.amplitude), modes) || throw(ArgumentError("RMPField: a spectrum amplitude is not finite"))
+    return RMPSpectrum([ForcingMode(; n=mode.n, m=mode.m, amplitude=mode.amplitude) for mode in modes], ComplexF64(scale))
 end
 
-"Flattened weighted-leaf list of any [`RMPField`](@ref)."
-_rmp_terms(f::RMPSource) = [f]
+"""
+Flattened weighted-leaf list of any [`RMPField`](@ref).
+"""
+_rmp_terms(f::Union{RMPSource,RMPSpectrum}) = Union{RMPSource,RMPSpectrum}[f]
 _rmp_terms(f::RMPFieldSum) = f.terms
 
 Base.:+(a::RMPField, b::RMPField) = RMPFieldSum(vcat(_rmp_terms(a), _rmp_terms(b)))
 Base.:-(a::RMPField) = -1 * a
 Base.:-(a::RMPField, b::RMPField) = a + (-1 * b)
 Base.:*(c::Number, f::RMPSource) = RMPSource(f.ctrl, ComplexF64(c) * f.scale)
+Base.:*(c::Number, f::RMPSpectrum) = RMPSpectrum(f.modes, ComplexF64(c) * f.scale)
 Base.:*(c::Number, f::RMPFieldSum) = RMPFieldSum([c * t for t in f.terms])
 Base.:*(f::RMPField, c::Number) = c * f
+
+"""
+    snapshot_forcing_modes(ft_ctrl; verbose=false) -> Union{Nothing,Tuple{Vector{ForcingMode},String}}
+
+The raw file-based forcing modes of `ft_ctrl` and their normalization tag, so they land in
+`Input/RawInputs/ForcingTerms/` alongside the TOML blob; `nothing` for coil forcing, which is
+recomputed from the `[[coil_set]]` TOML blob on replay. They feed only the writer:
+the PE stage reads and normalizes the forcing file itself.
+"""
+function snapshot_forcing_modes(ft_ctrl::ForcingTermsControl; verbose::Bool=false)
+    ft_ctrl.forcing_data_format in ("ascii", "hdf5") || return nothing
+    modes = ForcingMode[]
+    normalization = load_forcing_data!(modes, ft_ctrl.forcing_data_file, ft_ctrl.forcing_data_format, verbose)
+    return modes, normalization
+end
+
 
 export ForcingTermsControl, ForcingMode, RMPField, load_forcing_data!, save_forcing_to_h5, load_forcing_from_h5_group!
 

@@ -56,10 +56,8 @@ end
 
 Evaluate the `resnum` row of Ξ_ψ and Ξ′_ψ at `psi` from the stored solution:
 cubic Hermite for the value, chord slope across the bracketing nodes for the derivative.
-The least accurate of the Ξ′ evaluators, kept as the fallback for a solution whose stored
-Ξ′ cannot be trusted. Currently unused: every basis that reaches the singular-coupling
-loop carries a populated `du_store`, so the gal-native, ideal-EL and kinetic evaluators
-cover all of them.
+The least accurate Ξ′ evaluator; currently unused, kept as a fallback for a solution whose
+stored Ξ′ cannot be trusted.
 """
 function _chord_solution_at(psi::Float64, resnum::Int, odet::SolutionProfiles, nstep::Int)
     isempty(odet.du_store) && error(
@@ -79,17 +77,14 @@ function _chord_solution_at(psi::Float64, resnum::Int, odet::SolutionProfiles, n
 end
 
 """
-    _gal_solution_at(psi, resnum, odet, nstep) -> (u, du)
+    _matched_solution_at(psi, resnum, odet, nstep) -> (u, du)
 
-Evaluate the `resnum` row of Ξ_ψ and Ξ′_ψ at `psi` for a gal-matched solution:
-cubic Hermite for the value, and the analytic Ξ′ carried in `du_store` for the
-derivative. Mirrors the `galsol%gal_flag` branch of Fortran `gpeq_sol`, which takes
-Ξ′ from the analytic galerkin derivative rather than differentiating the value
-spline. Differencing `u_store` here would discard that analytic content, and
-near-cancellation in `bwp1` (singfac·Ξ′ against n q′·Ξ, with singfac → 0 at the
-surface) amplifies the resulting error into Δ′ at the outer surfaces.
+Evaluate the `resnum` row of Ξ_ψ and Ξ′_ψ at `psi` for a matched solution:
+cubic Hermite for the value and the Ξ′ carried in `du_store` for the derivative
+(the `gal_flag` branch of Fortran `gpeq_sol`). Do not difference `u_store` instead:
+near-cancellation in `bwp1` (singfac·Ξ′ against n·q′·Ξ) amplifies that error into Δ_mn.
 """
-function _gal_solution_at(psi::Float64, resnum::Int, odet::SolutionProfiles, nstep::Int)
+function _matched_solution_at(psi::Float64, resnum::Int, odet::SolutionProfiles, nstep::Int)
     il, ir, _ = _psi_bracket(odet.psi_store, psi, nstep)
     psi_a, psi_b = odet.psi_store[il], odet.psi_store[ir]
 
@@ -134,7 +129,7 @@ function _solution_at(
 
     # Same-side candidate nodes around the bracket, trimmed to the 4 nearest psi.
     side = sign(psi - psi_surf)
-    idxs = [j for j in max(1, il-3):min(nstep, ir+3) if sign(odet.psi_store[j] - psi_surf) == side]
+    idxs = [j for j in max(1, il - 3):min(nstep, ir + 3) if sign(odet.psi_store[j] - psi_surf) == side]
     while length(idxs) > 4
         abs(odet.psi_store[idxs[1]] - psi) > abs(odet.psi_store[idxs[end]] - psi) ? popfirst!(idxs) : pop!(idxs)
     end
@@ -163,9 +158,8 @@ ideal Euler-Lagrange relation Ξ′ = Q⁻¹·F̄⁻¹·(Q⁻¹·u₂ − K̄·u
 with u₁, u₂ Hermite-interpolated to `psi`. Only valid for ideal runs where
 `mats.ideal.F_spline_lower` and `K_spline` generated the solution.
 
-The Hermite slopes need du₂ as well as du₁, and du₂ is not stored: both are evaluated here
-from the derivative kernel at the two bracketing nodes, which is where the handful of
-resonant evaluation points actually need them.
+du₂ is not stored, so the Hermite slopes du₁ and du₂ are both evaluated from the derivative
+kernel at the two bracketing nodes.
 """
 function _el_solution_at(
     psi::Float64,
@@ -218,59 +212,45 @@ function _el_solution_at(
 end
 
 """
-    compute_singular_coupling_metrics!(
-        state::PerturbedEquilibriumState,
-        equil::Equilibrium.PlasmaEquilibrium,
-        solution::SolutionProfiles,
-        mtheta_vacuum::Int,
-        ffs::ForceFreeStatesResult,
-        intr::PerturbedEquilibriumInternal,
-        ctrl::PerturbedEquilibriumControl,
-        mats::MatrixSplines
-    )
+    build_coupling_operators!(resp; verbose=false)
 
-Compute singular layer coupling matrices and applied resonant vectors.
+Build the singular-layer coupling matrices of `resp.ffs` onto `resp`, matching Fortran GPEC's
+`C_f_x_out` [Park Phys. Plasmas 2009 056115]: one row per resonant (surface, n) pair, giving the
+resonant area-weighted field, current, (w/2)², penetrated field and Δ_mn per unit forcing mode, plus
+the rational-surface metadata and the edge-to-solution coefficients `C_coeffs`. The matrices are
+stored acting on b̃_x, with flux-space copies in `resp.coupling_flux` for applying a forcing.
 
-Matching Fortran GPEC output: `C_f_x_out` (coupling matrix) and `Phi_res`, `w_isl`, etc. (applied vectors).
-[Park Phys. Plasmas 2009 056115]
+Δ_mn, the current, the field and (w/2)² are built from the ∂b^ψ/∂ψ jump across |m − nq| = 5e-4. A single-`n`
+result with `Delta_EF` also gets them from the jump of the asymptotic small solution, −2πi·χ₁·n·q′·(C_R − C_L),
+in the `_asymptotic` matrices; those are empty otherwise. A `:matched` result takes C_L, C_R from its matched small
+coefficients and gets only the `_asymptotic` and penetrated-field matrices: its big solution is singular at each surface.
 
-## Modifies
+## Normalization
 
-Populates `state` with:
-
-Coupling matrices `[n_rational × numpert_total]` — C[row, j] = coupling when forcing mode j has unit amplitude:
-
-  - `C_resonant_area_weighted_field`, `C_resonant_current`, `C_island_width_sq`, `C_penetrated_area_weighted_field`, `C_delta_prime`
-
-Applied resonant vectors `[n_rational]` = C · amp_vec:
-
-  - `resonant_area_weighted_field`, `resonant_current`, `island_width_sq`, `penetrated_area_weighted_field`, `delta_prime`
-
-Diagnostics `[n_rational]`: `island_half_width`, `chirikov_parameter`
-
-Metadata `[n_rational]`: `rational_psi`, `rational_q`, `rational_m_res`, `rational_n`, `rational_surface_idx`
+  - Rows: the resonant and penetrated rows are a resonant flux divided by that surface's own area
+    `rational_area[row]`, so both are fields in T. `C_resonant_current`, `C_island_width_sq` and
+    `C_delta_mn` carry their own normalizations.
+  - Columns: each field-space coupling matrix is right-multiplied by the control-surface `flux_conform`, so it
+    acts on the root-area-weighted field b̃ in T and its singular values do not depend on `jac_type`.
+    Applied vectors use the flux-space copies in `resp.coupling_flux` on the run's own forcing flux.
 """
-function compute_singular_coupling_metrics!(
-    state::PerturbedEquilibriumState,
-    equil::Equilibrium.PlasmaEquilibrium,
-    solution::SolutionProfiles,
-    mtheta_vacuum::Int,
-    ffs::ForceFreeStatesResult,
-    intr::PerturbedEquilibriumInternal,
-    ctrl::PerturbedEquilibriumControl,
-    mats::MatrixSplines
-)
-    ctrl.verbose && @info "Computing singular coupling metrics (GPEC method)"
+function build_coupling_operators!(resp::PlasmaResponse; verbose::Bool=false)
+    ffs = resp.ffs
+    equil = ffs.equil
+    solution = ffs.solution
+    mats = ffs.mats
+    mtheta_vacuum = ffs.control.mtheta_vacuum
+    verbose && @info "Computing singular coupling metrics (GPEC method)"
 
     (; numpert_total, mlow, mhigh, nlow, nhigh) = ffs
     msing = length(ffs.surfaces)
 
     if msing == 0
-        ctrl.verbose && @info "No singular surfaces found. Skipping singular coupling calculation."
+        verbose && @info "No singular surfaces found. Skipping singular coupling calculation."
         return
     end
 
-    if size(intr.plasma_response, 1) == 0
+    if isempty(resp.permeability_flux)
         @warn "Permeability matrix not computed. Skipping singular coupling."
         return
     end
@@ -279,7 +259,7 @@ function compute_singular_coupling_metrics!(
     twopi = 2π
     mtheta = mtheta_vacuum
 
-    # Phase 1: Collect all resonant (surface, n) pairs in psi order
+    # Collect all resonant (surface, n) pairs
     resonant_pairs = Tuple{Int,Int}[]
     for nn in nlow:nhigh
         for s in 1:msing
@@ -295,53 +275,55 @@ function compute_singular_coupling_metrics!(
 
     n_rational = length(resonant_pairs)
     if n_rational == 0
-        ctrl.verbose && @info "No resonant surfaces found. Skipping singular coupling."
+        verbose && @info "No resonant surfaces found. Skipping singular coupling."
         return
     end
 
-    ctrl.verbose && @info "Found $n_rational resonant (surface, n) pairs"
+    verbose && @info "Found $n_rational resonant (surface, n) pairs"
 
-    # Phase 2: Allocate output arrays
-    state.C_resonant_area_weighted_field = zeros(ComplexF64, n_rational, numpert_total)
-    state.C_resonant_current = zeros(ComplexF64, n_rational, numpert_total)
-    state.C_island_width_sq = zeros(ComplexF64, n_rational, numpert_total)
-    have_inner_bpen = !isempty(intr.inner_bpen)
-    if have_inner_bpen
-        state.C_penetrated_area_weighted_field = zeros(ComplexF64, n_rational, numpert_total)
+    # A matched solution carries the big solution, singular at each surface, so it gets no finite-width rows.
+    matched = ffs.closure === :matched
+    finite_size = matched ? (0, 0) : (n_rational, numpert_total)
+    resp.C_resonant_area_weighted_field = zeros(ComplexF64, finite_size)
+    resp.C_resonant_current = zeros(ComplexF64, finite_size)
+    resp.C_island_width_sq = zeros(ComplexF64, finite_size)
+    have_penetrated = !isempty(ffs.penetrated_area_weighted_field)
+    if have_penetrated
+        resp.C_penetrated_area_weighted_field = zeros(ComplexF64, n_rational, numpert_total)
     else
-        state.C_penetrated_area_weighted_field = zeros(ComplexF64, 0, 0)
-        @warn "No inner-layer B_pen supplied; penetrated field not computed." maxlog=1
+        resp.C_penetrated_area_weighted_field = zeros(ComplexF64, 0, 0)
+        @warn "No inner-layer B_pen supplied; penetrated field not computed." maxlog = 1
     end
-    state.C_delta_prime = zeros(ComplexF64, n_rational, numpert_total)
-    state.rational_psi = zeros(Float64, n_rational)
-    state.rational_q = zeros(Float64, n_rational)
-    state.rational_m_res = zeros(Int, n_rational)
-    state.rational_n = zeros(Int, n_rational)
-    state.rational_surface_idx = zeros(Int, n_rational)
-    state.rational_area = zeros(Float64, n_rational)
+    resp.C_delta_mn = zeros(ComplexF64, finite_size)
+    resp.rational_psi = zeros(Float64, n_rational)
+    resp.rational_q = zeros(Float64, n_rational)
+    resp.rational_m_res = zeros(Int, n_rational)
+    resp.rational_n = zeros(Int, n_rational)
+    resp.rational_surface_idx = zeros(Int, n_rational)
+    resp.rational_area = zeros(Float64, n_rational)
+    # The asymptotic rows need each surface's left and right small-solution coefficients per unit edge displacement:
+    # Δ_EF for an ideal closure, Δ_EF + Δ_outᵀ·c_out once matched.
+    dp = ffs.delta_prime
+    small = matched ? ffs.match.small_coefficients : dp === nothing ? nothing : dp.ef
+    have_ef = ffs.npert == 1 && small !== nothing && size(small) == (2msing, numpert_total)
+    asymptotic_size = have_ef ? (n_rational, numpert_total) : (0, 0)
+    resp.C_resonant_area_weighted_field_asymptotic = zeros(ComplexF64, asymptotic_size)
+    resp.C_resonant_current_asymptotic = zeros(ComplexF64, asymptotic_size)
+    resp.C_island_width_sq_asymptotic = zeros(ComplexF64, asymptotic_size)
+    resp.C_delta_mn_asymptotic = zeros(ComplexF64, asymptotic_size)
 
-    # Precompute ODE coefficient matrix C_coeffs for all PE forcing modes.
-    # For each forcing mode k: c_k = u_bnd⁻¹ × edge_mn_k
-    # where edge_mn_k[j] = plasma_response[j,k] / (chi1·singfac_lim[j]·2πi)
-    # Matches Fortran gpout_resp: edge_mn = foutmn/(chi1·singfac·twopi·ifac)
+    # Edge-to-solution coefficients C_coeffs = u_bnd⁻¹·edge_mn, edge_mn = P/(chi1·singfac_lim·2πi) (Fortran gpout_resp)
     psi_lim = solution.psi_store[solution.step]
     q_lim = equil.profiles.q_spline(psi_lim)
-    singfac_lim = [intr.m_modes[j] - intr.n_modes[j] * q_lim for j in 1:numpert_total]
+    singfac_lim = [resp.m_modes[j] - resp.n_modes[j] * q_lim for j in 1:numpert_total]
     u_bnd = solution.u_store[:, :, 1, solution.step]
     # Divide each row j by singfac_lim[j] — reshape to column vector so Julia broadcasts row-wise, not column-wise.
-    edge_mn = intr.plasma_response ./ (chi1 * 2π * im .* reshape(singfac_lim, :, 1))
+    edge_mn = resp.permeability_flux ./ (chi1 * 2π * im .* reshape(singfac_lim, :, 1))
     C_coeffs = u_bnd \ edge_mn  # mpert × numpert_total
+    resp.C_coeffs = C_coeffs
 
-    # Phase 3: Compute full coupling matrix rows. Each rational surface is independent -- it
-    # builds its own Green's functions (a fresh, allocation-local vacuum solve) and writes its
-    # own disjoint coupling-matrix row (state.C_*[row,:] / state.rational_*[row]) -- so thread
-    # the loop over surfaces. Note a single surface `s` can appear on multiple rows in a
-    # multi-n run (integer q resonates at several n), so per-row work must not write shared
-    # sing[s] state. BLAS is pinned to one thread across the loop (each surface's solve is
-    # small; multi-threaded BLAS would oversubscribe against the Julia threads) and restored in
-    # a `finally` so an exception in the loop cannot leak the pinned count into the session. The
-    # loop is top-level: its threadid()-indexed state must never be nested inside another
-    # @threads region.
+    # Rows are independent (own vacuum solve, disjoint output row), so thread them; a surface can own several rows
+    # at integer q, so never write per-surface state. BLAS is pinned to one thread and restored in `finally`.
     nstep = solution.step
     # ξ′ evaluation preference: the ideal EL relation, or the interpolated stored RHS for kinetic runs.
     use_el = mats.kinetic === nothing
@@ -353,7 +335,7 @@ function compute_singular_coupling_metrics!(
             sing_surf = ffs.surfaces[s]
             m_res = round(Int, sing_surf.q * nn)
 
-            resnum = findfirst(j -> intr.m_modes[j] == m_res && intr.n_modes[j] == nn, 1:numpert_total)
+            resnum = findfirst(j -> resp.m_modes[j] == m_res && resp.n_modes[j] == nn, 1:numpert_total)
             if resnum === nothing
                 @warn "Could not find index for resonant mode (m=$m_res, n=$nn)" maxlog = 1
                 continue
@@ -368,132 +350,156 @@ function compute_singular_coupling_metrics!(
 
             j_c = compute_current_density(equil, sing_surf.psifac)
             area = compute_surface_area(equil, sing_surf.psifac)
-            # Matches Fortran gpout_resp: shear = m*dq/dψ / q² = n*dq/dψ / q (since m=n*q).
-            # Uses abs(nn) because island_half_width = sqrt(abs(island_width_sq)), so the sign
-            # of shear only affects the sign of C_island_width_sq, not the physical island width.
+            # shear = n·q′/q (Fortran gpout_resp); abs(nn) only sets the sign of C_island_width_sq, not the width.
             shear = abs(nn) * sing_surf.q1 / sing_surf.q
 
-            # Evaluate bwp1_mn = ∂b^ψ/∂ψ at lpsi and rpsi using permeability-weighted eigenstates.
-            # Matches Fortran gpout_resp: evaluate bwp1_mn at lpsi/rpsi via gpeq_sol
-            # spot = 5e-4 matches Fortran default singfac_min
-            spot_psi = 5e-4 / (abs(nn) * abs(sing_surf.q1))
-            lpsi = sing_surf.psifac - spot_psi
-            rpsi = sing_surf.psifac + spot_psi
-
-            # Evaluate u and dξ/dψ at lpsi and rpsi from the stored ODE solution.
-            # Branch order mirrors Fortran gpeq_sol: gal-matched solutions take the analytic
-            # galerkin Ξ′, ideal runs the EL relation, kinetic runs the stored Ξ′.
-            if intr.odet_from_gal
-                # interpolate u and the analytic galerkin dξ/dψ carried in du_store
-                u_l, ud_l = _gal_solution_at(lpsi, resnum, solution, nstep)
-                u_r, ud_r = _gal_solution_at(rpsi, resnum, solution, nstep)
-            elseif use_el
-                # interpolate u and evaluate dξ/dψ from the ideal EL relation
-                u_l, ud_l = _el_solution_at(lpsi, resnum, solution, mats, equil, ffs, nstep)
-                u_r, ud_r = _el_solution_at(rpsi, resnum, solution, mats, equil, ffs, nstep)
-            else
-                # interpolate u and the stored dξ/dψ, weighted to remove the resonant pole
-                u_l, ud_l = _solution_at(lpsi, sing_surf.psifac, resnum, m_res, nn, solution, equil, nstep)
-                u_r, ud_r = _solution_at(rpsi, sing_surf.psifac, resnum, m_res, nn, solution, equil, nstep)
+            # The inner layer's penetrated area-weighted field contracts with C_coeffs like the outer solution.
+            if have_penetrated && s <= size(ffs.penetrated_area_weighted_field, 1)
+                resp.C_penetrated_area_weighted_field[row, :] = transpose(C_coeffs) * @view(ffs.penetrated_area_weighted_field[s, :])
             end
 
-            q_l = equil.profiles.q_spline(lpsi)
-            q1_l = equil.profiles.q_deriv(lpsi)
-            q_r = equil.profiles.q_spline(rpsi)
-            q1_r = equil.profiles.q_deriv(rpsi)
-            singfac_l = m_res - nn * q_l
-            singfac_r = m_res - nn * q_r
+            # Δ_mn is the ∂b^ψ/∂ψ jump, stored over 2π·χ₁; j_c carries the surface Jacobian weighting of the current;
+            # resonant flux/area is a coordinate-invariant field in T [Park 2008; Pharr 2026]. Fortran gpout_resp, except the
+            # flux is the applied one the shielding current cancels, −L·fkaxmn, not the current's own flux:
+            # resonant area-weighted field = singflx/area, islandhwids = 4·singflx/(2π·shear·q·chi1).
+            function coupling_rows(jump)
+                resonant_current = jump .* (-j_c / (twopi * m_res))
+                singflx = (-L_mm / (twopi * nn)) .* resonant_current
+                island_width_sq = abs(shear) > 1e-10 ? (4.0 / (twopi * shear * sing_surf.q * chi1)) .* singflx : zero(singflx)
+                return (; delta_mn=jump ./ (twopi * chi1), resonant_current, resonant_area_weighted_field=singflx ./ area, island_width_sq)
+            end
+            if !matched
+                # Evaluate ∂b^ψ/∂ψ either side of the surface; spot 5e-4 matches the Fortran singfac_min default.
+                spot_psi = 5e-4 / (abs(nn) * abs(sing_surf.q1))
+                lpsi = sing_surf.psifac - spot_psi
+                rpsi = sing_surf.psifac + spot_psi
 
-            jump_vec = Vector{ComplexF64}(undef, numpert_total)
-            for k in 1:numpert_total
-                ck = @view C_coeffs[:, k]
-                xsp_l = transpose(u_l) * ck
-                xsp1_l = transpose(ud_l) * ck
-                xsp_r = transpose(u_r) * ck
-                xsp1_r = transpose(ud_r) * ck
-                bwp1_l = 2π * im * chi1 * (singfac_l * xsp1_l - nn * q1_l * xsp_l)
-                bwp1_r = 2π * im * chi1 * (singfac_r * xsp1_r - nn * q1_r * xsp_r)
-                jump_vec[k] = bwp1_r - bwp1_l
+                # Ξ, Ξ′ at lpsi/rpsi as in Fortran gpeq_sol: unit-edge basis → its stored Ξ′, ideal → EL relation, kinetic → stored Ξ′.
+                if resp.unit_edge_basis
+                    u_l, ud_l = _matched_solution_at(lpsi, resnum, solution, nstep)
+                    u_r, ud_r = _matched_solution_at(rpsi, resnum, solution, nstep)
+                elseif use_el
+                    u_l, ud_l = _el_solution_at(lpsi, resnum, solution, mats, equil, ffs, nstep)
+                    u_r, ud_r = _el_solution_at(rpsi, resnum, solution, mats, equil, ffs, nstep)
+                else
+                    u_l, ud_l = _solution_at(lpsi, sing_surf.psifac, resnum, m_res, nn, solution, equil, nstep)
+                    u_r, ud_r = _solution_at(rpsi, sing_surf.psifac, resnum, m_res, nn, solution, equil, nstep)
+                end
+
+                q1_l = equil.profiles.q_deriv(lpsi)
+                q1_r = equil.profiles.q_deriv(rpsi)
+                singfac_l = m_res - nn * equil.profiles.q_spline(lpsi)
+                singfac_r = m_res - nn * equil.profiles.q_spline(rpsi)
+
+                jump_vec = Vector{ComplexF64}(undef, numpert_total)
+                for k in 1:numpert_total
+                    ck = @view C_coeffs[:, k]
+                    bwp1_l = 2π * im * chi1 * (singfac_l * (transpose(ud_l) * ck) - nn * q1_l * (transpose(u_l) * ck))
+                    bwp1_r = 2π * im * chi1 * (singfac_r * (transpose(ud_r) * ck) - nn * q1_r * (transpose(u_r) * ck))
+                    jump_vec[k] = bwp1_r - bwp1_l
+                end
+
+                rows = coupling_rows(jump_vec)
+                resp.C_delta_mn[row, :] = rows.delta_mn
+                resp.C_resonant_current[row, :] = rows.resonant_current
+                resp.C_resonant_area_weighted_field[row, :] = rows.resonant_area_weighted_field
+                resp.C_island_width_sq[row, :] = rows.island_width_sq
+            end
+            if have_ef
+                # Asymptotic jump −2πi·χ₁·n·q′·(C_R − C_L): the right and left small-solution rows on the edge displacement of each forcing mode
+                # (C from Δ_EF, or from the matched coefficients of Wang et al. 2020, Eqs. 11c–d).
+                rows = coupling_rows((-2π * im * chi1 * nn * sing_surf.q1) .* (transpose(edge_mn) * (small[2s, :] .- small[2s-1, :])))
+                resp.C_delta_mn_asymptotic[row, :] = rows.delta_mn
+                resp.C_resonant_current_asymptotic[row, :] = rows.resonant_current
+                resp.C_resonant_area_weighted_field_asymptotic[row, :] = rows.resonant_area_weighted_field
+                resp.C_island_width_sq_asymptotic[row, :] = rows.island_width_sq
             end
 
-            # Inner-layer (cusp-free) penetrated field: bpen[s, j] is linear in the same identity-at-edge
-            # coil-drive columns as the outer solution, so it contracts with C_coeffs exactly like
-            # the outer solution values above (xsp = transpose(u) * ck); /area matches the area-weighted
-            # convention of the pointwise row.
-            if have_inner_bpen && s <= size(intr.inner_bpen, 1)
-                pen_row = (transpose(C_coeffs) * @view(intr.inner_bpen[s, :])) ./ area
-                state.C_penetrated_area_weighted_field[row, :] = pen_row
-            end
+            resp.rational_psi[row] = sing_surf.psifac
+            resp.rational_area[row] = area
+            resp.rational_q[row] = sing_surf.q
+            resp.rational_m_res[row] = m_res
+            resp.rational_n[row] = nn
+            resp.rational_surface_idx[row] = s
 
-            # LHS normalization audit (#233) — output scalar coordinate-invariance per row:
-            #  - Δ' (1/length): the resonant-surface jump in ∂b^ψ/∂ψ over 2π·χ₁; the tearing index is
-            #    coordinate-invariant (its sign/zero-crossing set the stability boundary) [Glasser 2016].
-            #  - resonant (shielding) current: j_c already integrates jac·|∇ψ| over the surface, so the
-            #    Jacobian weighting is carried inside j_c — no separate area factor needed.
-            #  - resonant flux → field: Φ^r/A^r [T], invariant [Park 2008; Pharr 2026].
-            state.C_delta_prime[row, :] = jump_vec ./ (twopi * chi1)
-            state.C_resonant_current[row, :] = jump_vec .* (-j_c / (twopi * m_res))
-            # Matches Fortran gpout_resp: singflx = L·fkaxmn, resonant area-weighted field = singflx/area,
-            # islandhwids = 4·singflx/(2π·shear·q·chi1)
-            singflx_pre = (L_mm / (twopi * nn)) .* state.C_resonant_current[row, :]
-            state.C_resonant_area_weighted_field[row, :] = singflx_pre ./ area
-            if abs(shear) > 1e-10
-                state.C_island_width_sq[row, :] = (4.0 / (twopi * shear * sing_surf.q * chi1)) .* singflx_pre
-            end
-
-            state.rational_psi[row] = sing_surf.psifac
-            state.rational_area[row] = area
-            state.rational_q[row] = sing_surf.q
-            state.rational_m_res[row] = m_res
-            state.rational_n[row] = nn
-            state.rational_surface_idx[row] = s
-
-            if ctrl.verbose
-                dp_diag = real(state.C_delta_prime[row, resnum])
-                @info "Row $row: q=$(@sprintf("%.3f", sing_surf.q)), ψ=$(@sprintf("%.3f", sing_surf.psifac)), m=$m_res, n=$nn, Δ'(diag)=$(@sprintf("%.3e", dp_diag))"
+            if verbose && (have_ef || !matched)
+                dp_diag = real((matched ? resp.C_delta_mn_asymptotic : resp.C_delta_mn)[row, resnum])
+                @info "Row $row: q=$(@sprintf("%.3f", sing_surf.q)), ψ=$(@sprintf("%.3f", sing_surf.psifac)), m=$m_res, n=$nn, Δ_mn(diag)=$(@sprintf("%.3e", dp_diag))"
             end
         end
     finally
         BLAS.set_num_threads(_blas_nthreads)
     end
 
-    # Phase 4: Apply forcing amplitudes → R = C · Φ_x. The applied resonant scalars are
-    # physical, coordinate-invariant quantities, so evaluate them from the flux-space C and
-    # the physical forcing Φ_x (bit-identical to pre-conform values).
+    # Conform the stored matrices to b̃ space, C̃ = C·R with R = S·A (Pharr 2026); `coupling_flux` keeps the flux-space
+    # copies so a forcing is applied without round-trip noise.
+    resp.coupling_flux = (; resonant_area_weighted_field=resp.C_resonant_area_weighted_field, resonant_current=resp.C_resonant_current,
+        island_width_sq=resp.C_island_width_sq, penetrated_area_weighted_field=resp.C_penetrated_area_weighted_field, delta_mn=resp.C_delta_mn,
+        resonant_area_weighted_field_asymptotic=resp.C_resonant_area_weighted_field_asymptotic, resonant_current_asymptotic=resp.C_resonant_current_asymptotic,
+        island_width_sq_asymptotic=resp.C_island_width_sq_asymptotic, delta_mn_asymptotic=resp.C_delta_mn_asymptotic)
+    flux_conform = resp.rootarea_to_area_weight .* resp.surface_area
+    if !matched
+        resp.C_resonant_area_weighted_field = resp.C_resonant_area_weighted_field * flux_conform
+        resp.C_resonant_current = resp.C_resonant_current * flux_conform
+        resp.C_island_width_sq = resp.C_island_width_sq * flux_conform
+        resp.C_delta_mn = resp.C_delta_mn * flux_conform
+    end
+    if have_ef
+        resp.C_resonant_area_weighted_field_asymptotic = resp.C_resonant_area_weighted_field_asymptotic * flux_conform
+        resp.C_resonant_current_asymptotic = resp.C_resonant_current_asymptotic * flux_conform
+        resp.C_island_width_sq_asymptotic = resp.C_island_width_sq_asymptotic * flux_conform
+        resp.C_delta_mn_asymptotic = resp.C_delta_mn_asymptotic * flux_conform
+    end
+    have_penetrated && (resp.C_penetrated_area_weighted_field = resp.C_penetrated_area_weighted_field * flux_conform)
+
+    return resp
+end
+
+"""
+    apply_coupling!(state; verbose=false)
+
+Apply the coupling matrices of `state.response` to the forcing on `state`: the applied resonant vectors
+(Fortran `Phi_res`, `w_isl`, `K_isl`, `Delta`), the forcing's solution weights, and the island
+half-widths and Chirikov overlap, each also in its `_asymptotic` form when the response carries those matrices.
+"""
+function apply_coupling!(state::PerturbedEquilibriumState; verbose::Bool=false)
+    resp = state.response
+    C = resp.coupling_flux
+    numpert_total = resp.ffs.numpert_total
+
+    # The applied resonant scalars are coordinate-invariant, so evaluate them from the flux-space C and Φ_x.
     forcing_flux = zeros(ComplexF64, numpert_total)
-    for mode in intr.forcing_modes
-        j = findfirst(k -> intr.m_modes[k] == mode.m && intr.n_modes[k] == mode.n, 1:numpert_total)
+    for mode in state.forcing_modes
+        j = findfirst(k -> resp.m_modes[k] == mode.m && resp.n_modes[k] == mode.n, 1:numpert_total)
         isnothing(j) || (forcing_flux[j] = mode.amplitude)
     end
 
-    state.resonant_area_weighted_field = state.C_resonant_area_weighted_field * forcing_flux
-    state.resonant_current = state.C_resonant_current * forcing_flux
-    state.island_width_sq = state.C_island_width_sq * forcing_flux
-    state.delta_prime = state.C_delta_prime * forcing_flux
-    have_inner_bpen && (state.penetrated_area_weighted_field = state.C_penetrated_area_weighted_field * forcing_flux)
-    state.forcing_solution_weights = C_coeffs * forcing_flux
+    # A matched response has no finite-width matrices.
+    if !isempty(C.delta_mn)
+        state.resonant_area_weighted_field = C.resonant_area_weighted_field * forcing_flux
+        state.resonant_current = C.resonant_current * forcing_flux
+        state.island_width_sq = C.island_width_sq * forcing_flux
+        state.delta_mn = C.delta_mn * forcing_flux
+        state.island_half_width, state.chirikov_parameter = island_diagnostics(state.island_width_sq, resp.rational_psi, resp.rational_surface_idx)
+    end
+    isempty(C.penetrated_area_weighted_field) || (state.penetrated_area_weighted_field = C.penetrated_area_weighted_field * forcing_flux)
+    state.forcing_solution_weights = resp.C_coeffs * forcing_flux
+    if !isempty(C.delta_mn_asymptotic)
+        state.resonant_area_weighted_field_asymptotic = C.resonant_area_weighted_field_asymptotic * forcing_flux
+        state.resonant_current_asymptotic = C.resonant_current_asymptotic * forcing_flux
+        state.island_width_sq_asymptotic = C.island_width_sq_asymptotic * forcing_flux
+        state.delta_mn_asymptotic = C.delta_mn_asymptotic * forcing_flux
+        state.island_half_width_asymptotic, state.chirikov_parameter_asymptotic =
+            island_diagnostics(state.island_width_sq_asymptotic, resp.rational_psi, resp.rational_surface_idx)
+    end
 
-    # Conform the stored coupling-matrix input basis to the coordinate-invariant root-area-weighted
-    # field (b̃) space (#233 / Pharr 2026): C̃ = C·R, so each stored row acts on the applied field
-    # b̃_x (Φ_x = R·b̃_x) and its singular values become coordinate-invariant. The conform operator
-    # R = S·A (Σ·√A) is the only place flux briefly appears; it is built from the b̃→b̄ operator S and
-    # the scalar surface area A. Done after the applied-vector evaluation above so those physical
-    # scalars carry no round-trip noise.
-    rootarea_to_area_weight, surface_area = build_control_surface_rootarea_to_area_weight(equil, ffs)
-    flux_conform = rootarea_to_area_weight .* surface_area
-    state.C_resonant_area_weighted_field = state.C_resonant_area_weighted_field * flux_conform
-    state.C_resonant_current = state.C_resonant_current * flux_conform
-    state.C_island_width_sq = state.C_island_width_sq * flux_conform
-    state.C_delta_prime = state.C_delta_prime * flux_conform
-    have_inner_bpen && (state.C_penetrated_area_weighted_field = state.C_penetrated_area_weighted_field * flux_conform)
-
-    # Phase 5: Island diagnostics from applied resonant vectors
-    compute_island_diagnostics!(state, n_rational)
-
-    if ctrl.verbose
-        max_island = isempty(state.island_half_width) ? 0.0 : maximum(state.island_half_width)
-        max_dp = isempty(state.delta_prime) ? 0.0 : maximum(abs.(real.(state.delta_prime)))
-        @info "Singular coupling complete. Max island half-width = $(@sprintf("%.3e", max_island)), max |Δ'| = $(@sprintf("%.3e", max_dp))"
+    if verbose
+        # A matched result carries only the asymptotic set.
+        asym = isempty(state.island_half_width)
+        hw, dmn = asym ? (state.island_half_width_asymptotic, state.delta_mn_asymptotic) : (state.island_half_width, state.delta_mn)
+        max_island = isempty(hw) ? 0.0 : maximum(hw)
+        max_dp = isempty(dmn) ? 0.0 : maximum(abs.(dmn))
+        @info "Singular coupling complete$(asym ? " (asymptotic)" : ""). Max island half-width = $(@sprintf("%.3e", max_island)), max |Δ_mn| = $(@sprintf("%.3e", max_dp))"
     end
 end
 
@@ -503,61 +509,27 @@ end
         psi::Float64
     )::Float64
 
-Compute effective current density coefficient at given flux surface.
-
-Implements GPEC's j_c calculation (Fortran `gpout_respinfo`):
-j_c = χ₁² * q / (μ₀ * integral)
-
-where the integral is computed via flux surface integration:
-integral = ∫ (jac * |∇ψ| * sqreqb / |∇ψ|³) dθ
-
-## GPEC Formula
-
-```fortran
-DO itheta=0,mthsurf
-   CALL bicube_eval(rzphi,respsi,theta(itheta),1)
-   rfac=SQRT(rzphi%f(1))
-   jac=rzphi%f(4)
-   w(1,1)=(1+rzphi%fy(2))*twopi**2*rfac*r(itheta)/jac
-   w(1,2)=-rzphi%fy(1)*pi*r(itheta)/(rfac*jac)
-   delpsi(itheta)=SQRT(w(1,1)**2+w(1,2)**2)
-   sqreqb(itheta)=(sq%f(1)**2+chi1**2*delpsi(itheta)**2)/(twopi*r(itheta))**2
-   jcfun(itheta)=sqreqb(itheta)/(delpsi(itheta)**3)
-   j_c(ising)=j_c(ising)+jac*delpsi(itheta)*jcfun(itheta)/mthsurf
-ENDDO
-j_c(ising)=j_c(ising)-jac*delpsi(mthsurf)*jcfun(mthsurf)/mthsurf  ! trapezoidal rule
-j_c(ising)=1.0/j_c(ising)*chi1**2*sq%f(4)/mu0
-```
-
-## Implementation
-
-Uses trapezoidal rule integration around the flux surface with metric quantities
-from the equilibrium bicubic spline (rzphi). The integrand includes:
-
-  - jac: Jacobian of flux coordinates
-  - |∇ψ|: Flux gradient magnitude (delpsi)
-  - sqreqb: Magnetic field quantity (F² + χ₁²|∇ψ|²)/(2πR)² where F = R·B_tor
+Effective current density coefficient `j_c = χ₁²·q / (μ₀·∮ J·|∇ψ|·sqreqb/|∇ψ|³ dθ)` at `psi`, with
+`sqreqb = (F² + χ₁²|∇ψ|²)/(2πR)²` and `F` the equilibrium `F_spline`, by the trapezoidal rule on the
+equilibrium θ grid. Port of the `j_c` calculation in Fortran `gpout_respinfo`.
 """
 function compute_current_density(
     equil::Equilibrium.PlasmaEquilibrium,
     psi::Float64
 )::Float64
-    # Physical constants
     μ₀ = 4π * 1e-7
     chi1 = 2π * equil.psio
     twopi = 2π
 
-    # Get equilibrium quantities at this surface
     F_tor = equil.profiles.F_spline(psi)  # Toroidal field function (2π·R·B_tor in GPEC convention)
     q = equil.profiles.q_spline(psi)      # Safety factor
 
     ro = equil.ro
 
-    # Number of theta points for integration
-    # Match GPEC's mthsurf (typically 101 points from theta=0 to theta=1)
+    # mthsurf intervals over θ ∈ [0, 1], matching Fortran
     mthsurf = length(equil.rzphi_ys) - 1
 
-    # Integrate around flux surface using trapezoidal rule
+    # Trapezoidal rule around the flux surface
     integral = 0.0
 
     # Storage for last point (needed for trapezoidal rule correction)
@@ -567,23 +539,19 @@ function compute_current_density(
 
     hint2d = (Ref(1), Ref(1))  # Shared 2D hint for hot loop optimization
     for itheta in 0:mthsurf
-        # Theta coordinate normalized to [0, 1]
         theta = itheta / mthsurf
 
         m = Equilibrium.flux_surface_metric(equil, psi, theta; hint=hint2d)
         jac = m.jac
         delpsi = m.delpsi  # flux gradient magnitude |∇ψ|
 
-        # sqreqb = (F² + χ₁²|∇ψ|²) / (2πR)²  where F = R·B_tor (Fortran sq%f(1))
+        # F_tor is Fortran sq%f(1)
         sqreqb = (F_tor^2 + chi1^2 * delpsi^2) / (twopi * m.r)^2
 
-        # Integrand function
         jcfun = sqreqb / (delpsi^3)
 
-        # Accumulate integral (trapezoidal rule)
         integral += jac * delpsi * jcfun / mthsurf
 
-        # Store last point for correction
         if itheta == mthsurf
             last_jac = jac
             last_delpsi = delpsi
@@ -591,10 +559,9 @@ function compute_current_density(
         end
     end
 
-    # Trapezoidal rule end correction (subtract half of last point contribution)
+    # Drop the duplicated periodic endpoint θ = 1
     integral -= last_jac * last_delpsi * last_jcfun / mthsurf
 
-    # Final normalization: j_c = (1/integral) * χ₁² * q / μ₀
     j_c = (1.0 / integral) * chi1^2 * q / μ₀
 
     return j_c
@@ -606,34 +573,7 @@ end
         psi::Float64
     )::Float64
 
-Compute flux surface area at given ψ.
-
-Implements GPEC's area calculation (Fortran `gpout_respinfo`):
-area = ∫ jac * |∇ψ| dθ
-
-where the integral is computed around the flux surface.
-
-## GPEC Formula
-
-```fortran
-DO itheta=0,mthsurf
-   CALL bicube_eval(rzphi,respsi,theta(itheta),1)
-   rfac=SQRT(rzphi%f(1))
-   jac=rzphi%f(4)
-   w(1,1)=(1+rzphi%fy(2))*twopi**2*rfac*r(itheta)/jac
-   w(1,2)=-rzphi%fy(1)*pi*r(itheta)/(rfac*jac)
-   delpsi(itheta)=SQRT(w(1,1)**2+w(1,2)**2)
-   area(ising)=area(ising)+jac*delpsi(itheta)/mthsurf
-ENDDO
-area(ising)=area(ising)-jac*delpsi(mthsurf)/mthsurf  ! trapezoidal rule
-```
-
-## Implementation
-
-Uses trapezoidal rule integration around the flux surface with:
-
-  - jac: Jacobian of flux coordinates from rzphi
-  - |∇ψ|: Flux gradient magnitude (delpsi) from metric tensor
+Flux-surface area `∮ J·|∇ψ| dθ` at `psi` on the equilibrium θ grid (the area of Fortran `gpout_respinfo`).
 """
 function compute_surface_area(
     equil::Equilibrium.PlasmaEquilibrium,
@@ -645,32 +585,61 @@ function compute_surface_area(
 end
 
 """
-    compute_island_diagnostics!(state::PerturbedEquilibriumState, n_rational::Int)
+    island_diagnostics(island_width_sq, rational_psi, rational_surface_idx) -> (island_half_width, chirikov_parameter)
 
-Compute island half-width and Chirikov parameter from applied resonant vectors.
+Island half-width and Chirikov parameter from the applied (w/2)² on each rational row.
 
   - `island_half_width[row]` = √|island_width_sq[row]|
   - `chirikov_parameter[row]` = half-width / (half-distance to the nearest other rational surface);
     rows on the same surface at another n (integer q) are not neighbors
 """
-function compute_island_diagnostics!(state::PerturbedEquilibriumState, n_rational::Int)
-    state.island_half_width = sqrt.(abs.(state.island_width_sq))
-    state.chirikov_parameter = zeros(Float64, n_rational)
-
-    n_rational <= 1 && return
+function island_diagnostics(island_width_sq::AbstractVector, rational_psi::AbstractVector{Float64}, rational_surface_idx::AbstractVector{Int})
+    island_half_width = sqrt.(abs.(island_width_sq))
+    n_rational = length(rational_psi)
+    chirikov_parameter = zeros(Float64, n_rational)
+    n_rational <= 1 && return island_half_width, chirikov_parameter
 
     for row in 1:n_rational
-        psi_row = state.rational_psi[row]
+        psi_row = rational_psi[row]
         min_dist = Inf
         for row2 in 1:n_rational
-            state.rational_surface_idx[row2] == state.rational_surface_idx[row] && continue
-            dist = abs(state.rational_psi[row2] - psi_row)
+            rational_surface_idx[row2] == rational_surface_idx[row] && continue
+            dist = abs(rational_psi[row2] - psi_row)
             min_dist = min(min_dist, dist)
         end
-        if min_dist > 1e-10
-            state.chirikov_parameter[row] = state.island_half_width[row] / (min_dist / 2.0)
-        else
-            state.chirikov_parameter[row] = Inf
-        end
+        chirikov_parameter[row] = min_dist > 1e-10 ? island_half_width[row] / (min_dist / 2.0) : Inf
     end
+    return island_half_width, chirikov_parameter
+end
+
+"""
+    vacuum_resonant_field(pe) -> (; field, island_half_width)
+
+The coils' own resonant field on each rational row, with no plasma response (Fortran `gpout_vsingfld`).
+
+  - `field[row]` - the resonant harmonic of the coils' area-weighted normal field on that surface, in T
+  - `island_half_width[row]` - w/2 in ψ_N of the island that field would open
+
+Needs a coil forcing: a spectrum or file forcing is known only on the control surface.
+"""
+function vacuum_resonant_field(pe::PerturbedEquilibriumState)
+    resp = pe.response
+    ffs = resp.ffs
+    equil = ffs.equil
+    pe.forcing === nothing && throw(ArgumentError("the vacuum resonant field needs the run's forcing"))
+    chi1 = 2π * equil.psio
+    by_surface = Dict{Int,Vector{ForcingMode}}()
+    field = zeros(ComplexF64, length(resp.rational_psi))
+    island_half_width = zeros(length(resp.rational_psi))
+    for row in eachindex(resp.rational_psi)
+        s = resp.rational_surface_idx[row]
+        surf = ffs.surfaces[s]
+        modes = get!(() -> first(materialize_forcing_modes(ffs, pe.forcing; preloaded_coil_sets=pe.coil_sets, psi=surf.psifac)), by_surface, s)
+        m, n = resp.rational_m_res[row], resp.rational_n[row]
+        k = findfirst(mode -> mode.m == m && mode.n == n, modes)
+        flux = k === nothing ? zero(ComplexF64) : modes[k].amplitude
+        field[row] = flux / compute_surface_area(equil, surf.psifac)
+        island_half_width[row] = sqrt(abs(4 * flux / (2π * abs(n) * surf.q1 * chi1)))
+    end
+    return (; field, island_half_width)
 end

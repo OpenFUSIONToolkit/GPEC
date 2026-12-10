@@ -1,11 +1,6 @@
-# GalerkinStructs.jl
-#
-# Data structures for the RDCON outer-region singular Galerkin solver — the Julia port of
-# `gal.f` (Dewar's Galerkin method for singular modes). These mirror the Fortran derived types
-# `cell_type`, `interval_type`, and `gal_type` (gal.f).
-#
-# Fortran uses 0-based dimensions `0:np` and `0:nx`/`0:msing`; here those become Julia 1-based with a
-# `+1` index shift (Hermite DOF `ip` ↔ array index `ip+1`; interval `ising` ↔ `intvl[ising+1]`).
+# Data structures for the RDCON outer-region singular Galerkin solver (Fortran `gal.f` types `cell_type`,
+# `interval_type`, `gal_type`). Fortran `0:np`/`0:msing` dimensions are 1-based here with a `+1` shift
+# (Hermite DOF `ip` ↔ index `ip+1`; interval `ising` ↔ `intvl[ising+1]`).
 #
 # Reference: A. H. Glasser, Z. R. Wang & J.-K. Park, Phys. Plasmas 23, 112506 (2016).
 
@@ -84,10 +79,8 @@ end
 Global workspace for the Galerkin solve. Port of Fortran `gal_type` (gal.f).
 
 `intvl` has length `msing+1` (Fortran `intvl(0:msing)`, accessed as `intvl[ising+1]`).
-`kl = ku = mpert*(np+1)`. The banded `mat` storage layout depends on `solver` (gal.f):
-
-  - `"LU"`       → `ldab = 2*kl + ku + 1`, full band (LAPACK `gbtrf!`/`gbtrs!`)
-  - `"cholesky"` → `ldab = kl + 1`, lower band only (LAPACK `pbtrf!`/`pbtrs!`, `'L'`)
+`kl = ku = mpert*(np+1)`. `mat` is stored full band, `ldab = 2*kl + ku + 1` (LAPACK `gbtrf!`
+layout); `solver` records the factorization `gal_banded_solve!` used (`"cholesky"` or `"LU"`).
 """
 mutable struct GalWorkspace
     solver::String
@@ -118,51 +111,21 @@ struct GalSingAsymp
 end
 
 """
-    GalerkinSolution
-
-Reconstructed outer-region radial solution on the gal-native grid (ξ and analytic ξ′ consumed by
-PerturbedEquilibrium). Populated by `gal_output_solution` (GalerkinSolution.jl).
-
-  - `psi::Vector{Float64}`, `q::Vector{Float64}` — radial grid (inner→edge) and its safety factor.
-  - `issing::Vector{Bool}` — grid points sitting on a singular surface (skipped; left zero).
-  - `xi::Array{ComplexF64,3}`, `xi_deriv::Array{ComplexF64,3}` — `(mpert, ngrid, nsol)` ξ and dξ/dψ.
-  - `xi_cut::Array{ComplexF64,3}` — `(mpert, ngrid, nsol)` cut solution: ξ with the leading-order
-    resonant content removed. This is the smooth background the resistive inner-layer solution is
-    added to when forming the composite solution at a rational surface, so the inner and outer
-    solutions overlap in the matching region. Sized `(0,0,0)` when the cut path was not requested.
-  - `cut_range::Matrix{Float64}` — `(msing, 2)` ψ bounds of the resonant + extension cells flanking
-    each rational surface. Outside these bounds no resonant content is subtracted, so `xi_cut`
-    equals `xi` there and the composite solution is undefined; the inner-region solution is only
-    meaningful inside this window. Sized `(0,0)` when the cut path was not requested.
-"""
-struct GalerkinSolution
-    psi::Vector{Float64}
-    q::Vector{Float64}
-    issing::Vector{Bool}
-    xi::Array{ComplexF64,3}
-    xi_deriv::Array{ComplexF64,3}
-    xi_cut::Array{ComplexF64,3}
-    cut_range::Matrix{Float64}
-end
-
-"""
     GalerkinResult
 
-Solver internals and FEM diagnostics of the outer-region Galerkin solve. Its Δ′ payload (Δ′
-matrix, raw D′, PEST-3 blocks, coil-response block) is NOT carried here: `galerkin_solve`
-returns it separately as a [`DeltaPrimeData`](@ref), the one formalism-independent Δ′ type,
-published as `ForceFreeStatesResult.delta_prime`.
+Solver internals and FEM diagnostics of the outer-region Galerkin solve. The Δ′ payload is not here;
+`galerkin_solve` returns it separately as a [`DeltaPrimeData`](@ref) (`ForceFreeStatesResult.delta_prime`).
 
 ## Fields
 
-  - `msing::Int` — number of resonant singular surfaces in the Galerkin solve. May be fewer than
-    `result.surfaces`: only surfaces inside the integration domain and the resolved m-band are
-    kept (`gal_resonant_surfaces`).
+  - `msing::Int` — number of resonant surfaces solved; may be fewer than `result.surfaces`, since only
+    surfaces inside the domain and the resolved m-band are kept (`gal_resonant_surfaces`).
   - `sing_psi, sing_q::Vector{Float64}`, `sing_m, sing_n::Vector{Int}` — per-surface identifiers,
     core→edge, in the order the Δ′ matrices are indexed.
   - `di::Vector{Float64}`, `alpha::Vector{ComplexF64}` — Mercier index and exponent per surface.
-  - `solution::Union{Nothing,GalerkinSolution}` — reconstructed radial ξ(ψ) and analytic ξ′(ψ) on the
-    gal-native grid; `nothing` if no resonant surfaces.
+  - `solver::String` — factorization actually used: `"cholesky"`, `"LU"`, or `"none"` when no resonant surfaces were present.
+  - `edge_response::Matrix{ComplexF64}` — `(mpert, nsol)` edge momentum FΞ′ + KΞ of every solution column
+    (`gal_edge_response`); the EF columns give `W_P·ψ₀²`. Empty if no resonant surfaces.
 """
 struct GalerkinResult
     msing::Int
@@ -172,5 +135,6 @@ struct GalerkinResult
     sing_n::Vector{Int}
     di::Vector{Float64}
     alpha::Vector{ComplexF64}
-    solution::Union{Nothing,GalerkinSolution}
+    solver::String
+    edge_response::Matrix{ComplexF64}
 end

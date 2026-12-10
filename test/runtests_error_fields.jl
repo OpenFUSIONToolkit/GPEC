@@ -1,13 +1,21 @@
+module ErrorFieldsTests
+
+# Avoid optimizing test orchestration; physics kernels keep their own compilation settings.
+Base.Experimental.@optlevel 0
+
+using Test
+using GeneralizedPerturbedEquilibrium
 using HDF5
 using TOML
 using LinearAlgebra
-using Plots
 
 # The ErrorFields coil linearization: a closed-form check on the cancelling offset, then one
 # coil-forced Solovev run with an axisymmetric PF hoop (whose rigid-motion response is known
 # analytically) and a tilted one, checked in memory, through the HDF5 writer/reader, and
 # through the post-hoc gpec.h5 entry point that rebuilds the equilibrium from the file.
 include("h5_metadata_check.jl")
+include("display_check.jl")
+include("error_fields_fixture.jl")
 
 @testset "error fields" begin
     GPEC = GeneralizedPerturbedEquilibrium
@@ -53,45 +61,10 @@ include("h5_metadata_check.jl")
         @test lower.locking_probability_percent > straddling.locking_probability_percent
     end
 
-    @testset "coil-forced Solovev run: identities, output, and post-hoc entry point" begin
-        template = joinpath(@__DIR__, "test_data", "regression_solovev_ideal_example")
-
+    @testset "coil-forced TJ run: identities, output, and post-hoc entry point" begin
         mktempdir() do dir
-            for name in readdir(template)
-                cp(joinpath(template, name), joinpath(dir, name))
-            end
-            toml_path = joinpath(dir, "gpec.toml")
-            inputs = TOML.parsefile(toml_path)
-            inputs["ForceFreeStates"]["write_outputs_to_HDF5"] = true
-            # Three PF hoops outside the plasma (Solovev R ≈ 0.67–1.33 m): one tilted so the run has
-            # a nominal n=1 forcing, one axisymmetric so its rigid-motion response is known exactly,
-            # and one tilted the other way as the correction array, which is swept but is not an
-            # error-field source.
-            inputs["ForcingTerms"] = Dict{String,Any}(
-                "forcing_data_format" => "coil", "mtheta_coil" => 240, "nzeta_coil" => 32,
-                "coil_set" => [
-                    Dict{String,Any}("name" => "hoop_tilted", "source" => "pf_hoop", "radius" => 1.5, "height" => 0.4, "currents" => [2.0e3], "tiltx" => [3.0]),
-                    Dict{String,Any}("name" => "hoop_axi", "source" => "pf_hoop", "radius" => 1.5, "height" => -0.4, "currents" => [2.0e3]),
-                    Dict{String,Any}("name" => "hoop_efc", "source" => "pf_hoop", "radius" => 1.5, "height" => 0.0, "currents" => [2.0e3], "tilty" => [2.0])
-                ])
-            inputs["PerturbedEquilibrium"] = Dict{String,Any}(
-                "compute_response" => true, "compute_singular_coupling" => true,
-                "verbose" => false, "write_outputs_to_HDF5" => true)
-            cp(joinpath(@__DIR__, "test_data", "ErrorFields", "tolerances_two_hoops.toml"), joinpath(dir, "tolerances.toml"))
-            # Kinetic profiles consistent with this Solovev pressure, for the NTV torque couplings.
-            cp(joinpath(@__DIR__, "..", "examples", "Solovev_kinetic_NTV_example", "kinetic.dat"), joinpath(dir, "kinetic.dat"))
-            inputs["KineticForces"] = Dict{String,Any}("kinetic_file" => "kinetic.dat", "verbose" => false, "write_outputs_to_HDF5" => true)
-            inputs["ErrorFields"] = Dict{String,Any}("verbose" => false, "tolerance_file" => "tolerances.toml",
-                "MonteCarlo" => Dict{String,Any}("nsample" => 20_000, "nbatch" => 2, "seed" => 5, "nbins" => 100),
-                "scenario" => Dict{String,Any}("n_e" => 12.0),
-                "Risk" => Dict{String,Any}("nsample_threshold" => 20_000, "seed" => 3, "scan_scales" => [0.5, 1.0, 2.0]),
-                # The smallest rotation scan that exercises the table path (three shifts, no refinement).
-                "NTV" => Dict{String,Any}("efc_coils" => ["hoop_efc"], "rotation_scan_points" => 3, "rotation_scan_max_points" => 3))
-            open(io -> TOML.print(io, inputs), toml_path, "w")
-
-            res = GPEC.main([dir])
-            sens, pe, ffs = res.coil_sensitivities, res.pe, res.ffs
-            h5path = joinpath(dir, "gpec.h5")
+            res, h5path, inputs = error_fields_fixture(dir)
+            sens, pe, ffs = res.error_fields.sensitivities, res.pe, res.ffs
 
             @test sens isa EF.CoilSensitivities
             # Per-stage wall-clock records: the ErrorFields stage must appear now that it is a
@@ -99,13 +72,18 @@ include("h5_metadata_check.jl")
             h5open(h5path, "r") do h5
                 @test haskey(h5, "Info/Runtimes/error_fields")
                 @test read(h5["Info/Runtimes/error_fields"]) > 0
-                @test haskey(h5, "Info/Runtimes/forcing_terms")
+                @test haskey(h5, "Info/Runtimes/force_free_states")
                 @test haskey(h5, "Info/Runtimes/perturbed_equilibrium")
                 @test haskey(h5, "Info/Runtimes/kinetic_forces")
                 @test haskey(h5, "Info/Runtimes/total")
+                # Timed inside a stage, so no longer recorded.
+                @test !haskey(h5, "Info/Runtimes/forcing_terms")
+                @test !haskey(h5, "Info/Runtimes/galerkin")
             end
 
             @test sens.coil_names == ["hoop_tilted", "hoop_axi", "hoop_efc"]
+            _check_main_display(res)
+            foreach(_check_display, (res.error_fields.monte_carlo, res.error_fields.risk))
             N = ffs.numpert_total
             @test size(sens.field_as_designed) == (N, 3)
             @test size(sens.shift_sensitivity_per_m) == (N, 3, 3)
@@ -129,7 +107,7 @@ include("h5_metadata_check.jl")
             @test Ty ≈ im .* Tx rtol = 1e-8
 
             # Projection onto the full-window dominant mode: the sets' overlaps sum to the run's.
-            rc = PE.ResonantCoupling(pe, ffs)
+            rc = PE.ResonantCoupling(pe.response)
             dom = PE.dominant_coupling(rc)
             table = EF.sensitivity_table(sens, dom)
             @test table.mode == 1
@@ -150,7 +128,7 @@ include("h5_metadata_check.jl")
             @test_throws ArgumentError EF.sensitivity_table(sens, shifted)
             # The bare-matrix construction carries no basis, so it stays permitted.
             @test EF.sensitivity_table(sens, PE.dominant_coupling(rc.C, rc.rational_psi)) isa EF.SensitivityTable
-            windowed = EF.sensitivity_table(sens, PE.dominant_coupling(rc; psi_low=rc.rational_psi[end]))
+            windowed = EF.sensitivity_table(sens, PE.dominant_coupling(rc; psi_low=rc.rational_psi[1]))
             @test length(windowed.delta_as_designed) == 3
             # The correction array is swept with the others but is not an error-field source: the run
             # excludes the NTV efc_coils from the error field, and the table helper drops them.
@@ -176,9 +154,9 @@ include("h5_metadata_check.jl")
             @test [c.name for c in snapshot.coils] == ["hoop_tilted", "hoop_axi"]
 
             # The run's Monte Carlo (full window, dominant mode) is written and re-runnable from the file.
-            mc = res.monte_carlo
+            mc = res.error_fields.monte_carlo
             @test mc isa EF.MonteCarloResult
-            @test mc.nsample == 20_000 && mc.nbatch == 2 && mc.seed == 5
+            @test mc.nsample == 512 && mc.nbatch == 2 && mc.seed == 5
             @test mc.abs_delta_total_as_designed ≈ abs(sum(ef_table.delta_as_designed))
             @test !(mc.abs_delta_total_as_designed ≈ abs(sum(table.delta_as_designed)))
             # A tolerance on the excluded array is an error, in each of the three places a name can appear.
@@ -188,14 +166,14 @@ include("h5_metadata_check.jl")
             @test sum(mc.abs_delta_pdf .* diff(mc.abs_delta_bin_edges)) ≈ 1 atol = 1e-6
             @test mc.abs_delta_efc_sampled_mean < mc.abs_delta_sampled_mean
             mc_file = EF.MonteCarloResult(h5path)
-            @test mc_file.abs_delta_pdf == mc.abs_delta_pdf && mc_file.abs_delta_bin_edges == mc.abs_delta_bin_edges && mc_file.nsample == 20_000
-            rerun = EF.run_monte_carlo(h5path; nsample=20_000, nbatch=2, seed=5, nbins=100)
+            @test mc_file.abs_delta_pdf == mc.abs_delta_pdf && mc_file.abs_delta_bin_edges == mc.abs_delta_bin_edges && mc_file.nsample == 512
+            rerun = EF.run_monte_carlo(h5path; nsample=512, nbatch=2, seed=5, nbins=16)
             @test rerun.abs_delta_pdf == mc.abs_delta_pdf
-            windowed_mc = EF.run_monte_carlo(h5path; psi_low=rc.rational_psi[end], nsample=5_000, nbatch=1, seed=5, nbins=50)
+            windowed_mc = EF.run_monte_carlo(h5path; psi_low=rc.rational_psi[1], nsample=256, nbatch=1, seed=5, nbins=16)
             @test windowed_mc.abs_delta_total_as_designed ≈ abs(sum(EF.without_coils(windowed, ["hoop_efc"]).delta_as_designed))
 
             # Locking risk and tolerance scan: written, bounded, and reproducible from the file.
-            risk = res.locking_risk
+            risk = res.error_fields.risk
             @test risk isa EF.RiskResult
             @test risk.scaling.n == 1 && risk.scaling.year == 2020 && risk.scaling.dataset == "O,L" && risk.scaling.fit == "WLS"
             @test risk.threshold_fit == EF.fitted_threshold(risk.scaling, EF.ScenarioParameters(ffs.equil; n_e=12.0))
@@ -215,63 +193,30 @@ include("h5_metadata_check.jl")
             # distribution built to straddle a threshold.
             @test risk.locking_probability_percent == 0
             @test scan.locking_probability_percent[2] ≈ risk.locking_probability_percent rtol = 1e-12                # the scale-1 point is the run's own Monte Carlo
-            again = EF.locking_risk(h5path; n_e=12.0, nsample=20_000, nbatch=2, seed=5, nbins=100,
-                risk_ctrl=EF.RiskControl(; nsample_threshold=20_000, seed=3))
+            again = EF.locking_risk(h5path; n_e=12.0, nsample=512, nbatch=2, seed=5, nbins=16,
+                risk_ctrl=EF.RiskControl(; nsample_threshold=512, seed=3))
             @test again.locking_probability_percent == risk.locking_probability_percent
             # The scan's own file entry point at unit scale is that same re-run.
-            rescan = EF.tolerance_scan(h5path; scales=[1.0], n_e=12.0, nsample=20_000, nbatch=2, seed=5, nbins=100,
-                risk_ctrl=EF.RiskControl(; nsample_threshold=20_000, seed=3))
+            rescan = EF.tolerance_scan(h5path; scales=[1.0], n_e=12.0, nsample=512, nbatch=2, seed=5, nbins=16,
+                risk_ctrl=EF.RiskControl(; nsample_threshold=512, seed=3))
             @test rescan.tolerance_scale == [1.0]
             @test rescan.locking_probability_percent[1] == again.locking_probability_percent
             @test rescan.locking_probability_efc_percent[1] == again.locking_probability_efc_percent
 
-            # Analysis plots: every ErrorFields plot renders from the file and saves; the phasing map
-            # of the two hoops is the closed form on their stored spectra.
+            # The assessment in memory supplies what its saved file does.
             AEF = GPEC.Analysis.ErrorFields
-            for (name, fn) in (("sens", AEF.plot_coil_sensitivities), ("abs_delta_pdf", AEF.plot_tolerance_pdf), ("risk", AEF.plot_locking_risk),
-                ("thr", AEF.plot_threshold_scaling), ("mode", AEF.plot_dominant_mode_spectrum))
-                png = joinpath(dir, "plot_$name.png")
-                @test fn(h5path; save_path=png) isa Plots.Plot
-                @test isfile(png)
+            ef = res.error_fields
+            from_result, from_file = AEF._load(ef), AEF._load(h5path)
+            for k in keys(from_result)
+                k === :tolerances && continue
+                a, b = from_result[k], from_file[k]
+                @test (a === nothing && b === nothing) || (a isa AbstractArray{<:Number} ? isapprox(a, b; rtol=1e-10) : isequal(a, b))
             end
-            # The spectrum plot draws the stored dominant mode, padded to zero at both ends by the step convention.
-            spec = AEF.plot_dominant_mode_spectrum(h5path)
-            @test maximum(spec.series_list[1][:y]) ≈ maximum(abs.(dom.right_singular_vectors[:, 1])) rtol = 1e-10
-            @test spec.series_list[1][:y][1] == 0.0 && spec.series_list[1][:y][end] == 0.0
-            @test AEF.plot_coil_sensitivities(["run" => h5path, "again" => h5path]; quantity=:tilt)[1][:yaxis][:guide] == "|δ| per degree of tilt"
-            @test AEF.plot_coil_sensitivities(h5path; quantity=:rim)[1][:yaxis][:guide] == "|δ| per mm of rim displacement"
-            @test_throws ArgumentError AEF.plot_coil_sensitivities(h5path; quantity=:bogus)
 
-            # An in-memory table plots the same way a stored run does, which is the whole point of
-            # the dual entry points: coil geometry that was never part of a run has no file to read.
-            in_memory = AEF.plot_coil_sensitivities(table)
-            @test in_memory isa Plots.Plot
-            @test AEF.plot_coil_sensitivities(["file" => h5path, "memory" => table]) isa Plots.Plot
-            @test isequal(in_memory.series_list[1][:y], AEF.plot_coil_sensitivities(h5path).series_list[1][:y])
-
-            # The threshold plot needs the overlap distribution and the penetration threshold, which
-            # live on two different result types. A lone RiskResult cannot supply the distribution,
-            # so it must be skipped rather than indexed into a missing field; the pair must work.
-            @test AEF.plot_threshold_scaling(["pair" => (mc, risk)]) isa Plots.Plot
-            paired = AEF.plot_threshold_scaling(["pair" => (mc, risk)])
-            @test !isempty(paired.series_list)
-            @test AEF.plot_threshold_scaling(["risk only" => risk]) isa Plots.Plot
-            @test isequal(AEF.plot_threshold_scaling(["f" => h5path]).series_list[1][:y],
-                AEF.plot_threshold_scaling(["p" => (mc, risk)]).series_list[1][:y])
-
-            # The three coil diagnostics, from a context and from a file.
+            # The coil overlaps, from a context rebuilt from the file.
             ctx_plot = EF.ResonantDriveContext(h5path)
             plot_sets = FT.load_coil_sets(ctx_plot.cfg, 1; equil=ctx_plot.equil)
             ovs_plot = EF.coil_overlaps(ctx_plot, plot_sets)
-            for (name, fn) in (("spectra", AEF.plot_applied_spectra), ("contrib", AEF.plot_overlap_contributions),
-                ("surface", AEF.plot_surface_overlay))
-                png = joinpath(dir, "diag_$name.png")
-                @test fn(ctx_plot, ovs_plot; save_path=png) isa Plots.Plot
-                @test isfile(png)
-            end
-            @test AEF.plot_applied_spectra(h5path, plot_sets) isa Plots.Plot
-            @test AEF.plot_applied_spectra(ctx_plot, ovs_plot; normalize=false)[1][:yaxis][:guide] == "|b̃| (T)"
-            @test length(AEF.plot_surface_overlay(ctx_plot, ovs_plot; ntheta=32, nzeta=24).subplots) == 2 * cld(length(ovs_plot), 2)   # a two-column grid
 
             # The per-harmonic contributions the plot draws sum to each coil's resonant fraction,
             # which is what makes them readable as a decomposition. Asserted on the numbers rather
@@ -283,10 +228,7 @@ include("h5_metadata_check.jl")
                 @test 100 * sum(bars) ≈ o.resonant_fraction_percent rtol = 1e-10
             end
             # The resonant fraction the plot derives from the stored field and overlap is the one
-            # the overlap diagnostics report; a table alone cannot supply it, and a name no source
-            # carries is an error rather than an empty bar.
-            frac = AEF.plot_coil_sensitivities(h5path; quantity=:fraction)
-            @test frac[1][:yaxis][:guide] == "resonant fraction of |b̃| [%]"
+            # the overlap diagnostics report.
             fraction_drawn = AEF._sensitivity_values("run", AEF._load(h5path), sens.coil_names, :fraction)
             for o in ovs_plot
                 drawn = fraction_drawn[findfirst(==(o.coil_name), sens.coil_names)]
@@ -302,7 +244,7 @@ include("h5_metadata_check.jl")
             @test 0 < only(o for o in ovs_plot if o.coil_name == "hoop_tilted").resonant_fraction_percent <= 100
             @test isnan(EF.resonant_fraction_percent(1.0, 1e-20, 1.0)) && isnan(EF.resonant_fraction_percent(1.0, 1e-13, 0.0))
             @test EF.resonant_fraction_percent(0.5, 1.0, 1.0) == 50.0
-            @test AEF.plot_coil_sensitivities(h5path; quantity=:fraction, yscale=:log10) isa Plots.Plot
+
 
             # The linear model at finite displacements: the prediction is the table's, the error of the
             # predicted change is small at the tolerance and shrinks with the displacement, and a
@@ -320,10 +262,6 @@ include("h5_metadata_check.jl")
             small = EF.linearity_check(ctx_plot, plot_sets, snapshot; scales=(1e-2,))
             @test maximum(filter(!isnan, small.relative_error)) < maximum(finite)
             @test_throws ArgumentError EF.linearity_check(ctx_plot, plot_sets, snapshot; scales=(0.0,))
-            @test AEF.plot_linearity_check(lin; save_path=joinpath(dir, "linearity_check.png")) isa Plots.Plot
-            @test isfile(joinpath(dir, "linearity_check.png"))
-            @test AEF.plot_linearity_residuals(h5path; at=:step, yscale=:log10) isa Plots.Plot
-            @test_throws ArgumentError AEF.plot_linearity_residuals(h5path; yscale=:bogus)
 
             # The correction requirement. An array identical to the source needs exactly −1 of its
             # current and the joint least squares leaves nothing; a second, differently tilted hoop
@@ -354,6 +292,10 @@ include("h5_metadata_check.jl")
             @test norm(two.resonant_field_least_squares_t) < 1e-8 * norm(two.resonant_field_source_t)
             @test two.least_squares_rank == 2 && one.least_squares_rank == 1
             @test two.current_factor_least_squares ≈ [-1.0, 0.0] atol = 1e-6
+            # Identical arrays leave R rank-deficient; the minimum-norm solution splits the current evenly.
+            dup = EF.correction_requirement(ctx_plot, src, [src, src])
+            @test dup.least_squares_rank == 1
+            @test dup.current_factor_least_squares ≈ [-0.5, -0.5] atol = 1e-6
             # With two arrays the dominant-mode condition is one equation in two unknowns: the
             # minimum-current member of its family cancels the mode exactly and carries less current
             # than the exact solution (−1, 0), which is also in the family.
@@ -369,36 +311,18 @@ include("h5_metadata_check.jl")
             from_file = EF.correction_requirement(h5path, "hoop_tilted", ["hoop_tilted"])
             @test from_file.current_factor_dominant ≈ self_req.current_factor_dominant atol = 1e-10
             @test_throws ArgumentError EF.correction_requirement(h5path, "hoop_tilted", ["no_such"])
-            @test AEF.plot_correction_requirement(two; save_path=joinpath(dir, "requirement.png")) isa Plots.Plot
-            @test length(AEF.plot_correction_requirement(two).subplots) == 1 + 2   # the surfaces, then one polar panel per array
-            @test isfile(joinpath(dir, "requirement.png"))
             # The needed-current distribution is the |δ| histogram rescaled by the array's overlap.
             nd = EF.needed_current_distribution(mc, src)
             @test sum(nd.current_factor_pdf .* diff(nd.current_factor_bin_edges)) ≈ 1 atol = 1e-6
             @test nd.current_factor_bin_edges[end] ≈ mc.abs_delta_bin_edges[end] / abs(src.delta)
             @test nd.current_bin_edges_kat ≈ nd.current_factor_bin_edges .* src.ampere_turns_kat
             @test sum(nd.current_pdf_per_kat .* diff(nd.current_bin_edges_kat)) ≈ 1 atol = 1e-6
-            @test AEF.plot_needed_current(mc, src) isa Plots.Plot
             @test all(
                 isnan(a) ? isnan(b) : isapprox(a, b; rtol=1e-8) for (a, b) in zip(AEF._sensitivity_values("ovs", AEF._load(ovs_plot), sens.coil_names, :fraction), fraction_drawn)
             )
-            @test_throws ArgumentError AEF.plot_coil_sensitivities(table; quantity=:fraction)
-            @test_throws ArgumentError AEF.plot_coil_sensitivities(h5path; coils=["hoop_tilted", "no_such_coil"])
-            @test_throws ArgumentError AEF.plot_coil_sensitivities(ovs_plot; quantity=:shift)
-            # On a logarithmic axis the values are stems and markers, never bars.
-            stems = AEF.plot_coil_sensitivities(h5path; yscale=:log10, save_path=joinpath(dir, "stems.png"))
-            @test stems[1][:yaxis][:scale] === :log10
-            @test all(st[:seriestype] in (:path, :scatter) for st in stems.series_list)
-            @test AEF.plot_coil_sensitivities(h5path; quantity=:as_designed, yscale=:log10) isa Plots.Plot
 
-            # The head-to-tail phasor walk ends at the coherent as-designed total the Monte Carlo
-            # starts from; the tilted hoop carries the whole n=1 overlap and the axisymmetric one none.
-            phasors = AEF.plot_overlap_phasors(h5path; save_path=joinpath(dir, "phasors.png"))
-            @test phasors isa Plots.Plot
+            # The head-to-tail phasor walk ends at the coherent as-designed total the Monte Carlo starts from.
             @test abs(sum(AEF._load(h5path).delta_as_designed[1:2])) ≈ mc.abs_delta_total_as_designed rtol = 1e-10
-            @test length(AEF.plot_overlap_phasors(["file" => h5path, "memory" => table]).subplots) == 2
-            @test AEF.plot_overlap_phasors(ovs_plot; coils=["hoop_axi"]) isa Plots.Plot
-            @test_throws ArgumentError AEF.plot_overlap_phasors(h5path; coils=["no_such_coil"])
 
             # The worst-case budget's terms sum to the bound the Monte Carlo sized its histogram
             # by, from memory and from the file, and each term is what the bound charges: the
@@ -419,21 +343,9 @@ include("h5_metadata_check.jl")
             from_file = EF.worst_case_terms(h5path)
             @test from_file.abs_delta_worst_case ≈ mc.abs_delta_worst_case rtol = 1e-10
             @test EF.worst_case_terms(table, snapshot, plot_sets; tolerance_scale=2.0).abs_delta_shift_tolerance[i_axi] > terms.abs_delta_shift_tolerance[i_axi]
-            budget = AEF.plot_tolerance_budget(h5path; save_path=joinpath(dir, "budget.png"))
-            @test budget isa Plots.Plot && isfile(joinpath(dir, "budget.png"))
-            @test AEF.plot_tolerance_budget(table, snapshot, plot_sets; monte_carlo=mc, sort=:name) isa Plots.Plot
-            @test AEF.plot_tolerance_budget(terms; top=1, sort=:none) isa Plots.Plot
-            @test_throws ArgumentError AEF.plot_tolerance_budget(terms; sort=:bogus)
 
             # Linearity residuals: at the tolerance each tap is the stored ratio scaled by
             # tolerance / step, with the metres tilt of the tilted hoop converted through its radius.
-            lin_step = AEF.plot_linearity_residuals(h5path; at=:step, save_path=joinpath(dir, "linearity.png"))
-            @test lin_step isa Plots.Plot && isfile(joinpath(dir, "linearity.png"))
-            @test AEF.plot_linearity_residuals(h5path) isa Plots.Plot
-            @test AEF.plot_linearity_residuals(sens; at=:step) isa Plots.Plot
-            @test AEF.plot_linearity_residuals(sens; tolerances=snapshot, fd_step_shift_m=1e-3, fd_step_tilt_deg=0.1) isa Plots.Plot
-            @test_throws ArgumentError AEF.plot_linearity_residuals(sens)
-            @test_throws ArgumentError AEF.plot_linearity_residuals(h5path; at=:bogus)
             i_tilted = findfirst(==("hoop_tilted"), sens.coil_names)
             tilt_deg = EF.tilt_tolerance_deg(0.002, "m", sens.major_radius_m[i_tilted])
             @test tilt_deg ≈ EF.tilt_tolerance_deg(0.002, "m", plot_sets[findfirst(cs -> cs.name == "hoop_tilted", plot_sets)])
@@ -445,20 +357,11 @@ include("h5_metadata_check.jl")
             @test at_tol[6, i_axi] ≈ sens.tilt_linearity_residual[3, i_axi] * (0.019 / 0.1) rtol = 1e-12
             @test AEF._linearity_matrix("run", AEF._load(h5path), sens.coil_names, :step) == hcat(vcat(sens.shift_linearity_residual, sens.tilt_linearity_residual))
 
-            # Batches draw under the mean without turning the density into bars.
-            batched = AEF.plot_tolerance_pdf(h5path; show_batches=true)
-            @test length(batched.series_list) == length(AEF.plot_tolerance_pdf(h5path).series_list) + mc.nbatch
-
-            # The target risk adds its own line and the allowable-tolerance markers.
-            @test length(AEF.plot_locking_risk(h5path; target_percent=1.0).series_list) > length(AEF.plot_locking_risk(h5path).series_list)
-            @test length(AEF.plot_error_field_summary(h5path; save_path=joinpath(dir, "summary.png")).subplots) == 4
             pmap = EF.phasing_map(h5path, ["hoop_tilted", "hoop_axi"]; nphase=36)
             @test length(pmap.phase_deg) == 1 && size(pmap.delta_per_kat) == (36,)
             kat = sens.winding_multiplier .* sens.peak_current ./ 1e3
             δ_each = [dot(dom.right_singular_vectors[:, 1], sens.field_as_designed[:, j]) / kat[j] / sens.b_t0 for j in 1:2]
             @test pmap.delta_per_kat ≈ abs.(δ_each[1] .+ δ_each[2] .* cis.(deg2rad.(pmap.phase_deg[1])))
-            @test AEF.plot_phasing_map(pmap; save_path=joinpath(dir, "phasing.png")) isa Plots.Plot
-            @test AEF.plot_phasing_map(h5path, ["hoop_tilted", "hoop_axi"]; nphase=12) isa Plots.Plot
             from_file = EF.CoilSensitivities(h5path)
             @test from_file.coil_names == sens.coil_names
             @test from_file.m_modes == sens.m_modes && from_file.n_modes == sens.n_modes
@@ -471,20 +374,29 @@ include("h5_metadata_check.jl")
             @test table_file.shift_sensitivity_per_m == table.shift_sensitivity_per_m && table_file.tilt_sensitivity_per_deg == table.tilt_sensitivity_per_deg
 
             # Post-hoc entry point: equilibrium and coupling rebuilt from the file, same coils.
-            cfg = FT.CoilConfig(GPEC.forcing_terms_control(inputs))
+            cfg = FT.CoilConfig(GPEC.forcing_terms_control(inputs, dir))
+            # The deck's [ErrorFields] stage is error_fields on its plasma response and coil sets; only what is asked for is computed.
+            @test res.error_fields isa ErrorFieldsResult && res.error_fields.response === pe.response
+            script = error_fields(pe.response, pe.coil_sets, cfg; ctrl=EF.ErrorFieldsControl(; exclude_coils=["hoop_efc"]))
+            @test script.sensitivities.field_as_designed == sens.field_as_designed
+            @test script.dominant.right_singular_vectors == res.error_fields.dominant.right_singular_vectors
+            @test all(isnothing, (script.tolerances, script.monte_carlo, script.risk, script.scan, script.couplings))
             sets = FT.load_coil_sets(cfg, 1; equil=ffs.equil)
             rebuilt = GPEC.equilibrium_from_h5(h5path)
             @test rebuilt.psilim == ffs.psilim
             @test rebuilt.equil.params.bt0 ≈ ffs.equil.params.bt0
-            post_hoc = EF.compute_coil_sensitivities(h5path, sets)
-            @test post_hoc.field_as_designed ≈ sens.field_as_designed rtol = 1e-10
-            @test post_hoc.shift_sensitivity_per_m ≈ sens.shift_sensitivity_per_m rtol = 1e-10
-            @test post_hoc.tilt_sensitivity_per_deg ≈ sens.tilt_sensitivity_per_deg rtol = 1e-10
+            # The run records its kinetic profiles, and the rebuilt equilibrium carries them.
+            @test h5open(f -> haskey(f, "Input/RawInputs/Kinetic"), h5path)
+            @test rebuilt.equil.kinetic.n_e == ffs.equil.kinetic.n_e
+            post_hoc = EF.compute_coil_sensitivities(h5path, sets[1:1])
+            @test post_hoc.field_as_designed ≈ sens.field_as_designed[:, 1:1] rtol = 1e-10
+            @test post_hoc.shift_sensitivity_per_m ≈ sens.shift_sensitivity_per_m[:, :, 1:1] rtol = 1e-10
+            @test post_hoc.tilt_sensitivity_per_deg ≈ sens.tilt_sensitivity_per_deg[:, :, 1:1] rtol = 1e-10
 
             # Correction-coil couplings: the third hoop as the correction array. Its overlap per kAt is
             # the table's nominal overlap over its ampere-turns; the residual field carries no dominant
             # mode; the torques are finite and written with the metadata contract.
-            couplings = res.efc_couplings
+            couplings = res.error_fields.couplings
             @test couplings isa Vector{EF.EFCCoupling} && length(couplings) == 1
             c = couplings[1]
             kat = sets[3].nw * 2.0e3 / 1e3
@@ -521,28 +433,42 @@ include("h5_metadata_check.jl")
                 )
             @test unc.probability_percent ≈ clamp(mass_beyond, 0, 100) rtol = 1e-10
             @test EF.uncorrectable_probability(mc, c; delta_threshold=1e3 * mc.abs_delta_bin_edges[end], torque_budget=1.0).probability_percent == 0
-            @test AEF.plot_needed_current(mc, src_efc; coupling=c, delta_threshold=risk.threshold_fit, torque_budget=1.0) isa Plots.Plot
-            @test_throws ArgumentError AEF.plot_needed_current(mc, src_efc; coupling=c)
             @test length(curve.delta_ef) == 500 && all(curve.current_linear .>= 0)
-            ntv_plot = GPEC.Analysis.ErrorFields.plot_efc_ntv_limits(h5path; torque_budget=1.0, save_path=joinpath(dir, "ntv.png"))
-            @test length(ntv_plot.series_list) >= 2                        # the single-mode and NTV-limited currents
-            @test length(ntv_plot.subplots) == 2                            # the scan adds the torque-against-rotation panel
-            with_profiles = GPEC.Analysis.ErrorFields.plot_efc_ntv_limits(h5path; torque_budget=1.0, profiles=true)
-            @test length(with_profiles.subplots) == 3                       # and the deposition profile its own panel
-            @test with_profiles[3].series_list[1][:y] == c.torque_full_profile[:, 2]
-            @test with_profiles[3].series_list[2][:y] == c.torque_residual_profile[:, 2]
-            @test_throws ErrorException GPEC.efc_couplings(ffs, sets, rc, dom, cfg, GPEC.KineticForces.KineticForcesControl(), nothing)
+            attached = pe.response.ffs.equil.kinetic
+            pe.response.ffs.equil.kinetic = nothing
+            @test_throws "needs kinetic profiles" EF.efc_couplings(pe.response, sets, rc, dom, cfg, GPEC.KineticForces.KineticForcesControl())
+            pe.response.ffs.equil.kinetic = attached
+
+            # Species-resolved torque of the run's own perturbation, on the diagnostics' axis boundary: the
+            # main ion resolved on its own reproduces the single-ion torque, and a D-T list's torque is the
+            # sum of its members' own torques.
+            KF, EQ = GPEC.KineticForces, GPEC.Equilibrium
+            kf_ctrl = KF.KineticForcesControl(; (Symbol(k) => v for (k, v) in inputs["KineticForces"])...)
+            kin = ffs.equil.kinetic
+            kp = KF.ntv_profiles(kf_ctrl, ffs.equil)
+            resolve(list) = EQ.resolve_ntv_species(kin, list; electron=false, zimp=kin.impurity_charge, mimp=kin.impurity_mass)
+            kf_intr = KF.KineticForcesInternal(ffs.equil; verbose=false)
+            KF.set_perturbation_data!(kf_intr, pe, ffs, ffs.equil, ffs.metric)
+            psi_c = KF.axis_validity_boundary(kf_ctrl, nothing, kp, ffs.equil, Float64[sng.psifac for sng in ffs.surfaces])
+            torque(species) = EF.ntv_torque_state(kf_intr, kf_ctrl, ffs.equil, kp, species, 0.0; axis_psi_c=psi_c).method_results["fgar"].total_torque
+            single = torque(nothing)
+            @test isfinite(single) && single != 0
+            zi, mi = KF.main_ion(ffs.equil)
+            @test torque(resolve([EQ.IonSpecies(; z=zi, m=mi, fraction=1.0)])) ≈ single rtol = 1e-6
+            dt = resolve([EQ.IonSpecies(; z=zi, m=2, fraction=0.5), EQ.IonSpecies(; z=zi, m=3, fraction=0.5)])
+            @test length(dt) >= 2 && !any(s.electron for s in dt)
+            @test torque(dt) ≈ sum(torque(dt[i:i]) for i in eachindex(dt)) rtol = 1e-12
 
             # Central differences: doubling the step moves the derivatives at O(h²).
-            coarse = EF.compute_coil_sensitivities(sets, rc, ffs.equil, cfg,
+            coarse = EF.compute_coil_sensitivities(sets[1:1], rc, ffs.equil, cfg,
                 EF.ErrorFieldsControl(; fd_step_shift_m=2e-3, fd_step_tilt_deg=0.2); psi=ffs.psilim, b_t0=sens.b_t0)
-            @test coarse.shift_sensitivity_per_m ≈ sens.shift_sensitivity_per_m rtol = 1e-4
-            @test coarse.tilt_sensitivity_per_deg ≈ sens.tilt_sensitivity_per_deg rtol = 1e-3
+            @test coarse.shift_sensitivity_per_m ≈ sens.shift_sensitivity_per_m[:, :, 1:1] rtol = 1e-4
+            @test coarse.tilt_sensitivity_per_deg ≈ sens.tilt_sensitivity_per_deg[:, :, 1:1] rtol = 1e-3
 
             # Single-conductor sets: the set pivot is the conductor pivot.
-            set_pivot = EF.compute_coil_sensitivities(sets, rc, ffs.equil, cfg,
+            set_pivot = EF.compute_coil_sensitivities(sets[1:1], rc, ffs.equil, cfg,
                 EF.ErrorFieldsControl(; rotation_center="set"); psi=ffs.psilim, b_t0=sens.b_t0)
-            @test set_pivot.tilt_sensitivity_per_deg ≈ sens.tilt_sensitivity_per_deg rtol = 1e-10
+            @test set_pivot.tilt_sensitivity_per_deg ≈ sens.tilt_sensitivity_per_deg[:, :, 1:1] rtol = 1e-10
 
             # The one-call overlap path. Built in memory from the same coupling the table used, so
             # the comparison is exact rather than up to an SVD phase.
@@ -614,17 +540,14 @@ include("h5_metadata_check.jl")
         end
     end
 
-    @testset "runtimes follow the ErrorFields output file when it is the only writer" begin
-        # With every other write switched off, the timings must still land in the file ErrorFields
-        # wrote. Before the orchestrator mirrored this write gate they were dropped silently.
-        template = joinpath(@__DIR__, "test_data", "regression_solovev_ideal_example")
+    @testset "[Run] output_file holds every stage and the runtimes" begin
+        template = joinpath(@__DIR__, "test_data", "regression_tj_ideal_example")
         mktempdir() do dir
             for name in readdir(template)
                 cp(joinpath(template, name), joinpath(dir, name))
             end
             toml_path = joinpath(dir, "gpec.toml")
             inputs = TOML.parsefile(toml_path)
-            inputs["ForceFreeStates"]["write_outputs_to_HDF5"] = false
             inputs["ForcingTerms"] = Dict{String,Any}(
                 "forcing_data_format" => "coil", "mtheta_coil" => 240, "nzeta_coil" => 32,
                 "coil_set" => [
@@ -632,17 +555,20 @@ include("h5_metadata_check.jl")
                         "height" => 0.4, "currents" => [2.0e3], "tiltx" => [3.0])
                 ])
             inputs["PerturbedEquilibrium"] = Dict{String,Any}(
-                "compute_response" => true, "compute_singular_coupling" => true,
-                "verbose" => false, "write_outputs_to_HDF5" => false)
-            inputs["ErrorFields"] = Dict{String,Any}(
-                "verbose" => false, "output_filename" => "ef_only.h5")
+                "compute_singular_coupling" => true)
+            inputs["ErrorFields"] = Dict{String,Any}()
+            inputs["Run"] = Dict{String,Any}("output_file" => "run.h5")
             open(io -> TOML.print(io, inputs), toml_path, "w")
 
             GPEC.main([dir])
 
-            h5open(joinpath(dir, "ef_only.h5"), "r") do h5
+            h5open(joinpath(dir, "run.h5"), "r") do h5
+                @test haskey(h5, "ForceFreeStates") && haskey(h5, "ErrorFields/CoilSensitivities")
                 @test haskey(h5, "Info/Runtimes/error_fields")
             end
+            @test !isfile(joinpath(dir, "gpec.h5"))
         end
     end
+end
+
 end

@@ -1,264 +1,222 @@
+import ..Utilities: save_to_hdf5
+import ..Utilities.HDF5Annotations: ensure_group, replace_group!, write_fields!
+
 """
-    initialize_mode_arrays!(
-        intr::PerturbedEquilibriumInternal,
-        ffs::ForceFreeStatesResult
-    )
+    mode_arrays(ffs::ForceFreeStatesResult) -> (m_modes, n_modes)
 
-Initialize mode number arrays for convenient indexing.
-
-Pre-computes m_modes[i] and n_modes[i] for each linear index i in 1:numpert_total,
-avoiding repeated index arithmetic throughout the code.
-
-## Mode Indexing Convention
-
-For linear index i ∈ [1, numpert_total]:
+Mode numbers of each linear index i ∈ [1, numpert_total], in the ForceFreeStates ordering
+(m1,n1), (m2,n1), ..., (mpert,n1), (m1,n2), ...:
 
   - m_modes[i] = (i-1) % mpert + mlow
   - n_modes[i] = (i-1) ÷ mpert + nlow
-
-This matches the convention used in ForceFreeStates where modes are ordered as:
-(m1,n1), (m2,n1), ..., (mpert,n1), (m1,n2), (m2,n2), ..., (mpert,npert)
 """
-function initialize_mode_arrays!(
-    intr::PerturbedEquilibriumInternal,
-    ffs::ForceFreeStatesResult
-)
-    numpert_total = ffs.numpert_total
-    mpert = ffs.mpert
-    mlow = ffs.mlow
-    nlow = ffs.nlow
-
-    # Allocate arrays
-    intr.m_modes = zeros(Int, numpert_total)
-    intr.n_modes = zeros(Int, numpert_total)
-
-    # Fill arrays using indexing convention
-    for i in 1:numpert_total
-        m_idx = (i - 1) % mpert + 1  # 1-based index into mpert range
-        n_idx = (i - 1) ÷ mpert + 1  # 1-based index into npert range
-
-        intr.m_modes[i] = m_idx - 1 + mlow
-        intr.n_modes[i] = n_idx - 1 + nlow
-    end
+function mode_arrays(ffs::ForceFreeStatesResult)
+    idx = 1:ffs.numpert_total
+    return [(i - 1) % ffs.mpert + ffs.mlow for i in idx], [(i - 1) ÷ ffs.mpert + ffs.nlow for i in idx]
 end
 
 """
-    write_outputs_to_HDF5(
-        state::PerturbedEquilibriumState,
-        intr::PerturbedEquilibriumInternal,
-        filename::String
-    )
+    save_to_hdf5(file::Union{HDF5.File,HDF5.Group}, state::PerturbedEquilibriumState)
 
-Write perturbed equilibrium results to HDF5 file (appends to existing ForceFreeStates output).
-
-## Output Structure
-
-```
-PerturbedEquilibrium/
-├── mode_m / mode_n  # (m, n) of each entry along every `mode` axis below [numpert_total]
-├── ForcingModes/
-│   ├── n              # Toroidal mode numbers
-│   ├── m              # Poloidal mode numbers
-│   └── amplitude      # ComplexF64 forcing amplitudes
-├── forcing_b / forcing_b_root_area / forcing_b_area      # control-surface forcing spectrum (b, b̃, b̄) [numpert_total], tesla
-├── response_b / response_b_root_area / response_b_area   # control-surface response spectrum (b, b̃, b̄) [numpert_total], tesla
-├── Response/
-│   ├── psi             # Radial abscissa ψ_N [npsi] shared by every response profile below
-│   ├── xi_psi         # Radial displacement ξ^ψ = ξ·∇ψ (ComplexF64 [npsi, numpert_total])
-│   ├── Jxi_psi        # J·ξ^ψ Jacobian-weighted (from gpeq_contra)
-│   ├── b_psi_area_weighted       # b^ψ / ⟨J·|∇ψ|⟩_θ area-normalized (ComplexF64 [npsi, numpert_total])
-│   ├── b_n            # Physical normal field b_n (ComplexF64 [npsi, numpert_total])
-│   ├── xi_n           # Physical normal displacement xi_n (ComplexF64 [npsi, numpert_total])
-│   ├── Jb_theta
-│   ├── Jb_zeta
-│   ├── dBoB_lagrangian  # Lagrangian δ|B|/B (ComplexF64 [npsi, numpert_total]) -- NTV input
-│   └── div_xi_perp      # ∇·ξ_⊥ (ComplexF64 [npsi, numpert_total]) -- NTV input
-├── ResponseMatrices/         # [numpert_total × numpert_total], root-area-weighted field (b̃) space; R = S·A
-│   ├── plasma_inductance     # Λ̃ = R⁻¹·Λ·R⁻†
-│   ├── surface_inductance    # L̃ = R⁻¹·L·R⁻†
-│   ├── permeability          # P̃ = R⁻¹·P·R  (P = Λ·L⁻¹)
-│   ├── reluctance            # ϱ̃ = R†·ϱ·R
-│   ├── rootarea_to_area_weight_operator  # S = Σ/√A at psilim; recover area-weighted field b̄ = S·b̃
-│   └── surface_area          # scalar A = ∫J|∇ψ|dθ; recover flux via Φ = A·b̄
-├── SingularCoupling/
-│   ├── C_resonant_area_weighted_field     # [n_rational × numpert_total] coupling matrix (b̃-space input, resonant area-weighted field b^r=Φ^r/A^r [T])
-│   ├── C_resonant_current
-│   ├── C_island_width_sq
-│   ├── C_penetrated_area_weighted_field
-│   ├── C_Delta_prime
-│   ├── resonant_area_weighted_field       # [n_rational] applied vector = C̃ · b̃_x (resonant area-weighted field b^r [T])
-│   ├── resonant_current
-│   ├── island_width_sq
-│   ├── penetrated_area_weighted_field
-│   ├── Delta_prime
-│   ├── island_half_width    # [n_rational] Float64
-│   ├── chirikov_parameter
-│   ├── rational_psi         # [n_rational] surface metadata
-│   ├── rational_q
-│   ├── rational_m
-│   ├── rational_n
-│   └── DominantMode/        # SVD U·diag(σ)·Vᴴ of C_resonant_area_weighted_field over the core-window rational surfaces (ψ_N ≤ 0.9)
-│       ├── singular_values          # σ, descending [rank]
-│       ├── right_singular_vectors   # V: applied-b̃ spectra ranked by resonant drive [numpert_total × rank]
-│       ├── left_singular_vectors    # U: resonant-field patterns over the retained surfaces [n_retained × rank]
-│       ├── rational_index           # rows of rational_* retained in the ψ_N window [n_retained]
-│       └── forcing_overlap          # Vᴴ·b̃_x, applied forcing's coefficient on each mode [rank]
-└── Energies/
-    ├── vacuum_energy
-    ├── surface_energy
-    ├── plasma_energy
-    └── toroidal_torque
-```
+Write the `PerturbedEquilibrium` group (forcing modes, control-surface spectra, response profiles, response
+matrices, singular coupling, energies, and the torque response when present) and record the coil and forcing
+inputs under `Input/RawInputs`. Dataset meanings and units are in `PE_H5_ANNOTATIONS`; layout rules are in
+`docs/development/hdf5-conventions.md`.
 """
-function write_outputs_to_HDF5(
-    state::PerturbedEquilibriumState,
-    intr::PerturbedEquilibriumInternal,
-    filename::String
-)
-    h5open(filename, "cw") do file
-        pe_group = haskey(file, "PerturbedEquilibrium") ? file["PerturbedEquilibrium"] : create_group(file, "PerturbedEquilibrium")
+function save_to_hdf5(file::Union{HDF5.File,HDF5.Group}, state::PerturbedEquilibriumState)
+    resp = state.response
+    pe_group = replace_group!(file, "PerturbedEquilibrium")
 
-        # Forcing modes
-        forcing_group = haskey(pe_group, "ForcingModes") ? pe_group["ForcingModes"] : create_group(pe_group, "ForcingModes")
-        forcing_group["n"] = [mode.n for mode in intr.forcing_modes]
-        forcing_group["m"] = [mode.m for mode in intr.forcing_modes]
-        forcing_group["amplitude"] = [mode.amplitude for mode in intr.forcing_modes]
+    # Forcing modes
+    forcing_group = haskey(pe_group, "ForcingModes") ? pe_group["ForcingModes"] : create_group(pe_group, "ForcingModes")
+    forcing_group["n"] = [mode.n for mode in state.forcing_modes]
+    forcing_group["m"] = [mode.m for mode in state.forcing_modes]
+    forcing_group["amplitude"] = [mode.amplitude for mode in state.forcing_modes]
 
-        # Labels of the mode axis shared by the spectra, matrices and profiles below
-        !isempty(intr.m_modes) && (pe_group["mode_m"] = intr.m_modes)
-        !isempty(intr.n_modes) && (pe_group["mode_n"] = intr.n_modes)
+    # Labels of the mode axis shared by the spectra, matrices and profiles below
+    !isempty(resp.m_modes) && (pe_group["mode_m"] = resp.m_modes)
+    !isempty(resp.n_modes) && (pe_group["mode_n"] = resp.n_modes)
 
-        # Control-surface forcing/response spectra in the three Pharr field representations
-        # (all tesla; flux/weber is never stored). b̃ = root-area-weighted (coordinate-invariant).
-        !isempty(state.forcing_b) && (pe_group["forcing_b"] = state.forcing_b)
-        !isempty(state.forcing_b_rootarea) && (pe_group["forcing_b_root_area"] = state.forcing_b_rootarea)
-        !isempty(state.forcing_b_area) && (pe_group["forcing_b_area"] = state.forcing_b_area)
-        !isempty(state.response_b) && (pe_group["response_b"] = state.response_b)
-        !isempty(state.response_b_rootarea) && (pe_group["response_b_root_area"] = state.response_b_rootarea)
-        !isempty(state.response_b_area) && (pe_group["response_b_area"] = state.response_b_area)
+    # Control-surface forcing/response spectra in the three Pharr field representations
+    # (all tesla; flux/weber is never stored). b̃ = root-area-weighted (coordinate-invariant).
+    !isempty(state.forcing_b) && (pe_group["forcing_b"] = state.forcing_b)
+    !isempty(state.forcing_b_rootarea) && (pe_group["forcing_b_root_area"] = state.forcing_b_rootarea)
+    !isempty(state.forcing_b_area) && (pe_group["forcing_b_area"] = state.forcing_b_area)
+    !isempty(state.response_b) && (pe_group["response_b"] = state.response_b)
+    !isempty(state.response_b_rootarea) && (pe_group["response_b_root_area"] = state.response_b_rootarea)
+    !isempty(state.response_b_area) && (pe_group["response_b_area"] = state.response_b_area)
 
-        # Control surface matrices [numpert_total × numpert_total], in coordinate-invariant
-        # root-area-weighted field (b̃) space. Recover the area-weighted field b̄ with the stored
-        # operator S ≡ rootarea_to_area_weight (b̄ = S·b̃): e.g. L_b̄ = S·L̃·S†; recover flux with the
-        # scalar surface_area A: Φ = A·b̄  (internally R = S·A, Φ = R·b̃). [Pharr 2026]
-        mat_group = haskey(pe_group, "ResponseMatrices") ? pe_group["ResponseMatrices"] : create_group(pe_group, "ResponseMatrices")
-        !isempty(state.plasma_inductance) && (mat_group["plasma_inductance"] = state.plasma_inductance)
-        !isempty(state.surface_inductance) && (mat_group["surface_inductance"] = state.surface_inductance)
-        !isempty(state.permeability) && (mat_group["permeability"] = state.permeability)
-        !isempty(state.reluctance) && (mat_group["reluctance"] = state.reluctance)
-        !isempty(state.rootarea_to_area_weight) && (mat_group["rootarea_to_area_weight_operator"] = state.rootarea_to_area_weight)
-        (state.surface_area != 0.0) && (mat_group["surface_area"] = state.surface_area)
+    # Control surface matrices [numpert_total × numpert_total], in coordinate-invariant
+    # root-area-weighted field (b̃) space. Recover the area-weighted field b̄ with the stored
+    # operator S ≡ rootarea_to_area_weight (b̄ = S·b̃): e.g. L_b̄ = S·L̃·S†; recover flux with the
+    # scalar surface_area A: Φ = A·b̄  (internally R = S·A, Φ = R·b̃). [Pharr 2026]
+    mat_group = haskey(pe_group, "ResponseMatrices") ? pe_group["ResponseMatrices"] : create_group(pe_group, "ResponseMatrices")
+    !isempty(resp.plasma_inductance) && (mat_group["plasma_inductance"] = resp.plasma_inductance)
+    !isempty(resp.surface_inductance) && (mat_group["surface_inductance"] = resp.surface_inductance)
+    !isempty(resp.permeability) && (mat_group["permeability"] = resp.permeability)
+    !isempty(resp.reluctance) && (mat_group["reluctance"] = resp.reluctance)
+    !isempty(resp.rootarea_to_area_weight) && (mat_group["rootarea_to_area_weight_operator"] = resp.rootarea_to_area_weight)
+    (resp.surface_area != 0.0) && (mat_group["surface_area"] = resp.surface_area)
 
-        # Response fields (ComplexF64 directly)
-        response_group = haskey(pe_group, "Response") ? pe_group["Response"] : create_group(pe_group, "Response")
-        !isempty(state.psi_grid) && (response_group["psi"] = state.psi_grid)
-        have_xi = !isnothing(state.xi_modes)
-        have_b = have_xi && !isnothing(state.b_modes)
-        response_group["xi_psi"] = have_xi ? state.xi_modes.psi : ComplexF64[]
-        response_group["b_psi_area_weighted"] = have_b ? state.b_modes.b_psi_area_weighted : ComplexF64[]
-        response_group["Jb_theta"] = have_b ? state.b_modes.theta : ComplexF64[]
-        response_group["Jb_zeta"] = have_b ? state.b_modes.zeta : ComplexF64[]
-        response_group["b_n"] = !isnothing(state.b_n_modes) ? state.b_n_modes : ComplexF64[]
-        response_group["xi_n"] = !isnothing(state.xi_n_modes) ? state.xi_n_modes : ComplexF64[]
-
-        # Clebsch displacements for PENTRC (matches Fortran gpout_xclebsch)
-        if have_xi
-            response_group["xi_clebsch_psi"] = state.xi_modes.clebsch_psi
-            response_group["dxi_clebsch_psidpsi"] = state.xi_modes.clebsch_psi1
-            response_group["xi_clebsch_alpha"] = state.xi_modes.clebsch_alpha
-        end
-
-        # Lagrangian δ|B|/B and ∇·ξ_⊥ (gpout_pmodb): the perturbation a neoclassical-transport
-        # calculation is driven by, written whether or not this run also computes the torque.
-        # Empty for npert > 1, which the geometric matrices behind them do not support.
-        if !isnothing(state.modb_modes)
-            response_group["dBoB_lagrangian"] = state.modb_modes.dbob
-            response_group["div_xi_perp"] = state.modb_modes.divx
-        end
-
-        # Contravariant displacement (from gpeq_contra, all J-weighted)
-        if have_xi
-            response_group["Jxi_psi"] = state.xi_modes.psi_J
-            response_group["Jxi_theta"] = state.xi_modes.theta
-            response_group["Jxi_zeta"] = state.xi_modes.zeta
-        end
-
-        # Covariant components (from gpeq_cova)
-        if have_xi
-            response_group["xi_cov_psi"] = state.xi_modes.cova_psi
-            response_group["xi_cov_theta"] = state.xi_modes.cova_theta
-            response_group["xi_cov_zeta"] = state.xi_modes.cova_zeta
-        end
-        if have_xi
-            response_group["Jxi_theta_reg"] = state.xi_modes.theta_reg
-            response_group["Jxi_zeta_reg"] = state.xi_modes.zeta_reg
-        end
-        if have_b
-            response_group["Jb_theta_reg"] = state.b_modes.theta_reg
-            response_group["Jb_zeta_reg"] = state.b_modes.zeta_reg
-            response_group["b_cov_psi"] = state.b_modes.cova_psi
-            response_group["b_cov_theta"] = state.b_modes.cova_theta
-            response_group["b_cov_zeta"] = state.b_modes.cova_zeta
-        end
-
-        # R,Z,φ cylindrical components in mode-space (from gpeq_rzphi)
-        if have_xi
-            response_group["xi_R"] = state.xi_modes.R
-            response_group["xi_Z"] = state.xi_modes.Z
-            response_group["xi_phi"] = state.xi_modes.phi
-        end
-        if have_b
-            response_group["b_R"] = state.b_modes.R
-            response_group["b_Z"] = state.b_modes.Z
-            response_group["b_phi"] = state.b_modes.phi
-        end
-
-        # Singular coupling
-        coupling_group = haskey(pe_group, "SingularCoupling") ? pe_group["SingularCoupling"] : create_group(pe_group, "SingularCoupling")
-
-        # Coupling matrices [n_rational × numpert_total]
-        !isempty(state.C_resonant_area_weighted_field) && (coupling_group["C_resonant_area_weighted_field"] = state.C_resonant_area_weighted_field)
-        !isempty(state.C_resonant_current) && (coupling_group["C_resonant_current"] = state.C_resonant_current)
-        !isempty(state.C_island_width_sq) && (coupling_group["C_island_width_sq"] = state.C_island_width_sq)
-        !isempty(state.C_penetrated_area_weighted_field) && (coupling_group["C_penetrated_area_weighted_field"] = state.C_penetrated_area_weighted_field)
-        !isempty(state.C_delta_prime) && (coupling_group["C_Delta_prime"] = state.C_delta_prime)
-
-        # Applied resonant vectors [n_rational]
-        !isempty(state.resonant_area_weighted_field) && (coupling_group["resonant_area_weighted_field"] = state.resonant_area_weighted_field)
-        !isempty(state.resonant_current) && (coupling_group["resonant_current"] = state.resonant_current)
-        !isempty(state.island_width_sq) && (coupling_group["island_width_sq"] = state.island_width_sq)
-        !isempty(state.penetrated_area_weighted_field) && (coupling_group["penetrated_area_weighted_field"] = state.penetrated_area_weighted_field)
-        !isempty(state.delta_prime) && (coupling_group["Delta_prime"] = state.delta_prime)
-        !isempty(state.forcing_solution_weights) && (coupling_group["forcing_solution_weights"] = state.forcing_solution_weights)
-        !isempty(state.rational_area) && (coupling_group["rational_area"] = state.rational_area)
-        !isempty(state.island_half_width) && (coupling_group["island_half_width"] = state.island_half_width)
-        !isempty(state.chirikov_parameter) && (coupling_group["chirikov_parameter"] = state.chirikov_parameter)
-
-        # Metadata [n_rational]
-        !isempty(state.rational_psi) && (coupling_group["rational_psi"] = state.rational_psi)
-        !isempty(state.rational_q) && (coupling_group["rational_q"] = state.rational_q)
-        !isempty(state.rational_m_res) && (coupling_group["rational_m"] = state.rational_m_res)
-        !isempty(state.rational_n) && (coupling_group["rational_n"] = state.rational_n)
-
-        # Dominant resonant-coupling modes (SVD of the b̃-space coupling matrix over the retained rows)
-        if !isempty(state.dominant_singular_values)
-            dominant_group = haskey(coupling_group, "DominantMode") ? coupling_group["DominantMode"] : create_group(coupling_group, "DominantMode")
-            dominant_group["singular_values"] = state.dominant_singular_values
-            dominant_group["right_singular_vectors"] = state.dominant_right_singular_vectors
-            dominant_group["left_singular_vectors"] = state.dominant_left_singular_vectors
-            dominant_group["rational_index"] = state.dominant_rational_index
-            !isempty(state.dominant_forcing_overlap) && (dominant_group["forcing_overlap"] = state.dominant_forcing_overlap)
-        end
-
-        # Energies
-        energy_group = haskey(pe_group, "Energies") ? pe_group["Energies"] : create_group(pe_group, "Energies")
-        energy_group["vacuum_energy"] = state.vacuum_energy
-        energy_group["surface_energy"] = state.surface_energy
-        energy_group["plasma_energy"] = state.plasma_energy
-        energy_group["toroidal_torque"] = state.toroidal_torque
-
-        annotate_pe!(pe_group)
+    # Response fields (ComplexF64 directly)
+    response_group = haskey(pe_group, "Response") ? pe_group["Response"] : create_group(pe_group, "Response")
+    !isempty(state.psi_grid) && (response_group["psi"] = state.psi_grid)
+    have_xi = !isnothing(state.xi_modes)
+    have_b = have_xi && !isnothing(state.b_modes)
+    # Fields the run did not reconstruct are left out rather than written empty.
+    have_xi && (response_group["xi_psi"] = state.xi_modes.psi)
+    if have_b
+        response_group["b_psi_area_weighted"] = state.b_modes.b_psi_area_weighted
+        response_group["Jb_theta"] = state.b_modes.theta
+        response_group["Jb_zeta"] = state.b_modes.zeta
     end
+    isnothing(state.b_n_modes) || (response_group["b_n"] = state.b_n_modes)
+    isnothing(state.xi_n_modes) || (response_group["xi_n"] = state.xi_n_modes)
+
+    # Clebsch displacements for PENTRC (matches Fortran gpout_xclebsch)
+    if have_xi
+        response_group["xi_clebsch_psi"] = state.xi_modes.clebsch_psi
+        response_group["dxi_clebsch_psidpsi"] = state.xi_modes.clebsch_psi1
+        response_group["xi_clebsch_alpha"] = state.xi_modes.clebsch_alpha
+    end
+
+    # Contravariant displacement (from gpeq_contra, all J-weighted)
+    if have_xi
+        response_group["Jxi_psi"] = state.xi_modes.psi_J
+        response_group["Jxi_theta"] = state.xi_modes.theta
+        response_group["Jxi_zeta"] = state.xi_modes.zeta
+    end
+
+    # Covariant components (from gpeq_cova)
+    if have_xi
+        response_group["xi_cov_psi"] = state.xi_modes.cova_psi
+        response_group["xi_cov_theta"] = state.xi_modes.cova_theta
+        response_group["xi_cov_zeta"] = state.xi_modes.cova_zeta
+    end
+    if have_xi
+        response_group["Jxi_theta_reg"] = state.xi_modes.theta_reg
+        response_group["Jxi_zeta_reg"] = state.xi_modes.zeta_reg
+    end
+    if have_b
+        response_group["Jb_theta_reg"] = state.b_modes.theta_reg
+        response_group["Jb_zeta_reg"] = state.b_modes.zeta_reg
+        response_group["b_cov_psi"] = state.b_modes.cova_psi
+        response_group["b_cov_theta"] = state.b_modes.cova_theta
+        response_group["b_cov_zeta"] = state.b_modes.cova_zeta
+    end
+
+    # R,Z,φ cylindrical components in mode-space (from gpeq_rzphi)
+    if have_xi
+        response_group["xi_R"] = state.xi_modes.R
+        response_group["xi_Z"] = state.xi_modes.Z
+        response_group["xi_phi"] = state.xi_modes.phi
+    end
+    if have_b
+        response_group["b_R"] = state.b_modes.R
+        response_group["b_Z"] = state.b_modes.Z
+        response_group["b_phi"] = state.b_modes.phi
+    end
+
+    # Singular coupling
+    coupling_group = haskey(pe_group, "SingularCoupling") ? pe_group["SingularCoupling"] : create_group(pe_group, "SingularCoupling")
+
+    # Coupling matrices [n_rational × numpert_total]
+    !isempty(resp.C_resonant_area_weighted_field) && (coupling_group["C_resonant_area_weighted_field"] = resp.C_resonant_area_weighted_field)
+    !isempty(resp.C_resonant_current) && (coupling_group["C_resonant_current"] = resp.C_resonant_current)
+    !isempty(resp.C_island_width_sq) && (coupling_group["C_island_width_sq"] = resp.C_island_width_sq)
+    !isempty(resp.C_penetrated_area_weighted_field) && (coupling_group["C_penetrated_area_weighted_field"] = resp.C_penetrated_area_weighted_field)
+    !isempty(resp.C_delta_mn) && (coupling_group["C_Delta_mn"] = resp.C_delta_mn)
+
+    # Applied resonant vectors [n_rational]
+    !isempty(state.resonant_area_weighted_field) && (coupling_group["resonant_area_weighted_field"] = state.resonant_area_weighted_field)
+    !isempty(state.resonant_current) && (coupling_group["resonant_current"] = state.resonant_current)
+    !isempty(state.island_width_sq) && (coupling_group["island_width_sq"] = state.island_width_sq)
+    !isempty(state.penetrated_area_weighted_field) && (coupling_group["penetrated_area_weighted_field"] = state.penetrated_area_weighted_field)
+    !isempty(state.delta_mn) && (coupling_group["Delta_mn"] = state.delta_mn)
+    !isempty(state.forcing_solution_weights) && (coupling_group["forcing_solution_weights"] = state.forcing_solution_weights)
+    !isempty(resp.rational_area) && (coupling_group["rational_area"] = resp.rational_area)
+    !isempty(state.island_half_width) && (coupling_group["island_half_width"] = state.island_half_width)
+    !isempty(state.chirikov_parameter) && (coupling_group["chirikov_parameter"] = state.chirikov_parameter)
+
+    # The same matrices and applied vectors from the jump of the asymptotic small solution
+    if !isempty(resp.C_delta_mn_asymptotic)
+        coupling_group["C_resonant_area_weighted_field_asymptotic"] = resp.C_resonant_area_weighted_field_asymptotic
+        coupling_group["C_resonant_current_asymptotic"] = resp.C_resonant_current_asymptotic
+        coupling_group["C_island_width_sq_asymptotic"] = resp.C_island_width_sq_asymptotic
+        coupling_group["C_Delta_mn_asymptotic"] = resp.C_delta_mn_asymptotic
+    end
+    if !isempty(state.delta_mn_asymptotic)
+        coupling_group["resonant_area_weighted_field_asymptotic"] = state.resonant_area_weighted_field_asymptotic
+        coupling_group["resonant_current_asymptotic"] = state.resonant_current_asymptotic
+        coupling_group["island_width_sq_asymptotic"] = state.island_width_sq_asymptotic
+        coupling_group["Delta_mn_asymptotic"] = state.delta_mn_asymptotic
+        coupling_group["island_half_width_asymptotic"] = state.island_half_width_asymptotic
+        coupling_group["chirikov_parameter_asymptotic"] = state.chirikov_parameter_asymptotic
+    end
+
+    # Metadata [n_rational]
+    !isempty(resp.rational_psi) && (coupling_group["rational_psi"] = resp.rational_psi)
+    !isempty(resp.rational_q) && (coupling_group["rational_q"] = resp.rational_q)
+    !isempty(resp.rational_m_res) && (coupling_group["rational_m"] = resp.rational_m_res)
+    !isempty(resp.rational_n) && (coupling_group["rational_n"] = resp.rational_n)
+
+    # Dominant resonant-coupling modes (SVD of the b̃-space coupling matrix over the retained rows)
+    if !isempty(resp.dominant_singular_values)
+        dominant_group = haskey(coupling_group, "DominantMode") ? coupling_group["DominantMode"] : create_group(coupling_group, "DominantMode")
+        dominant_group["singular_values"] = resp.dominant_singular_values
+        dominant_group["right_singular_vectors"] = resp.dominant_right_singular_vectors
+        dominant_group["left_singular_vectors"] = resp.dominant_left_singular_vectors
+        dominant_group["rational_index"] = resp.dominant_rational_index
+        !isempty(state.dominant_forcing_overlap) && (dominant_group["forcing_overlap"] = state.dominant_forcing_overlap)
+    end
+
+    # Energies
+    energy_group = haskey(pe_group, "Energies") ? pe_group["Energies"] : create_group(pe_group, "Energies")
+    energy_group["vacuum_energy"] = state.vacuum_energy
+    energy_group["surface_energy"] = state.surface_energy
+    energy_group["plasma_energy"] = state.plasma_energy
+    energy_group["toroidal_torque"] = state.toroidal_torque
+
+    # Torque response matrices (kinetic forward solves only)
+    tr = state.torque_response
+    if tr !== nothing
+        tr_group = haskey(pe_group, "TorqueResponse") ? pe_group["TorqueResponse"] : create_group(pe_group, "TorqueResponse")
+        tr_group["psi"] = tr.psi
+        tr_group["m"] = tr.m_modes
+        tr_group["n"] = tr.n_modes
+        tr_group["T_xe"] = tr.T_xe
+        if !isempty(tr.source_names)
+            tr_group["source_name"] = tr.source_names
+            tr_group["T_source"] = tr.T_source
+        end
+        if !isempty(tr.T_applied)
+            tr_group["T_applied"] = tr.T_applied
+            tr_group["total_torque"] = real(tr.T_applied[end])
+        end
+    end
+
+    annotate_pe!(pe_group)
+    if !isempty(state.coil_sets)
+        coils = replace_group!(file, "Input/RawInputs/Coils")
+        ForcingTerms.save_coils_to_h5(state.coil_sets, coils)
+    end
+    _record_forcing_snapshot!(file, state)
+    Utilities.record_inputs!(file, state)
+    return nothing
+end
+
+# The forcing a replay reads back from Input/RawInputs/ForcingTerms: a file source's raw contents with their
+# normalization, or the materialized control-surface modes of a field no deck can state (a weighted source, a spectrum,
+# a sum). Coil forcing is replayed from its recorded geometry instead.
+function _record_forcing_snapshot!(file, state::PerturbedEquilibriumState)
+    forcing = state.forcing
+    forcing === nothing && return nothing
+    snapshot = forcing isa ForcingTerms.RMPSource && forcing.scale == 1 ? ForcingTerms.snapshot_forcing_modes(forcing.ctrl) :
+               (state.forcing_modes, "unit_flux")
+    snapshot === nothing && return nothing
+    modes, normalization = snapshot
+    ForcingTerms.save_forcing_to_h5(modes, replace_group!(file, "Input/RawInputs/ForcingTerms"); normalization)
+    return nothing
 end
 
 # Metadata tables for the PerturbedEquilibrium group, applied post-write (paths are
@@ -301,16 +259,6 @@ const PE_H5_ANNOTATIONS = [
         (; long_name="regularized ψ_N derivative of ξ^ψ (× singfac²/(singfac²+regularization_width²))", dims=("psi", "mode"), attach=(1 => "Response/psi",)),
     "Response/xi_clebsch_alpha" =>
         (; long_name="Clebsch displacement component ξ^α/χ₁ (PENTRC input, gpout_xclebsch convention)", dims=("psi", "mode"), attach=(1 => "Response/psi",)),
-    "Response/dBoB_lagrangian" =>
-        (;
-            long_name="Lagrangian perturbation of the field strength δ|B|/B (gpout_pmodb lagbpar/|B|), the NTV drive; " *
-                      "δB/B(θ) = Σ_m value·exp(2πi·m·θ), θ ∈ [0,1). Eulerian form = this − ξ·∇|B|/|B| from xi_clebsch_*",
-            dims=("psi", "mode"), attach=(1 => "Response/psi",)),
-    "Response/div_xi_perp" =>
-        (;
-            long_name="∇·ξ_⊥ (gpout_pmodb divxprp/|B|), the second NTV input; same angle and sign convention as " *
-                      "dBoB_lagrangian, with κ·ξ = −(dBoB_lagrangian + div_xi_perp)", units="1/m",
-            dims=("psi", "mode"), attach=(1 => "Response/psi",)),
     "Response/xi_n" => (; long_name="physical normal displacement ξ_n", units="m", dims=("psi", "mode"), attach=(1 => "Response/psi",)),
     "Response/xi_R" => (; long_name="cylindrical displacement component ξ_R (mode space)", units="m", dims=("psi", "mode"), attach=(1 => "Response/psi",)),
     "Response/xi_Z" => (; long_name="cylindrical displacement component ξ_Z (mode space)", units="m", dims=("psi", "mode"), attach=(1 => "Response/psi",)),
@@ -349,8 +297,8 @@ const PE_H5_ANNOTATIONS = [
     "SingularCoupling/C_penetrated_area_weighted_field" =>
         (; long_name="coupling matrix: applied b̃ → penetrated area-weighted field", dims=("surface", "mode"),
             attach=(1 => "SingularCoupling/rational_psi", 1 => "SingularCoupling/rational_q")),
-    "SingularCoupling/C_Delta_prime" =>
-        (; long_name="coupling matrix: applied b̃ → forcing-driven Δ'", units="1/T", dims=("surface", "mode"),
+    "SingularCoupling/C_Delta_mn" =>
+        (; long_name="coupling matrix: applied b̃ → Δ_mn, the ∂b^ψ/∂ψ jump across |m − nq| = 5e-4 over 2π·χ₁", units="1/T", dims=("surface", "mode"),
             attach=(1 => "SingularCoupling/rational_psi", 1 => "SingularCoupling/rational_q")),
     "SingularCoupling/resonant_area_weighted_field" =>
         (; long_name="resonant area-weighted field b̄^r = Φ^r/A^r per rational surface (coordinate-invariant)", units="T", dims=("surface",),
@@ -364,8 +312,8 @@ const PE_H5_ANNOTATIONS = [
     "SingularCoupling/penetrated_area_weighted_field" =>
         (; long_name="penetrated area-weighted field per rational surface", units="T", dims=("surface",),
             attach=(1 => "SingularCoupling/rational_psi", 1 => "SingularCoupling/rational_q")),
-    "SingularCoupling/Delta_prime" =>
-        (; long_name="forcing-driven tearing Δ' per rational surface (Riccati; response to applied forcing)", dims=("surface",),
+    "SingularCoupling/Delta_mn" =>
+        (; long_name="forcing-driven Δ_mn per rational surface, the ∂b^ψ/∂ψ jump across |m − nq| = 5e-4 over 2π·χ₁", dims=("surface",),
             attach=(1 => "SingularCoupling/rational_psi", 1 => "SingularCoupling/rational_q")),
     "SingularCoupling/forcing_solution_weights" =>
         (; long_name="weights of the forcing solutions in the singular-coupling decomposition", dims=("surface",),
@@ -377,6 +325,36 @@ const PE_H5_ANNOTATIONS = [
         (; long_name="island half-width per rational surface (in ψ_N)", dims=("surface",), attach=(1 => "SingularCoupling/rational_psi", 1 => "SingularCoupling/rational_q")),
     "SingularCoupling/chirikov_parameter" =>
         (; long_name="Chirikov overlap parameter: island half-width / half-distance to the neighbouring rational surface", dims=("surface",),
+            attach=(1 => "SingularCoupling/rational_psi", 1 => "SingularCoupling/rational_q")),
+    "SingularCoupling/C_resonant_area_weighted_field_asymptotic" =>
+        (; long_name="coupling matrix: applied b̃ → resonant area-weighted field, from the jump of the asymptotic small solution", dims=("surface", "mode"),
+            attach=(1 => "SingularCoupling/rational_psi", 1 => "SingularCoupling/rational_q")),
+    "SingularCoupling/C_resonant_current_asymptotic" =>
+        (; long_name="coupling matrix: applied b̃ → pitch-resonant current, from the jump of the asymptotic small solution", units="A/T", dims=("surface", "mode"),
+            attach=(1 => "SingularCoupling/rational_psi", 1 => "SingularCoupling/rational_q")),
+    "SingularCoupling/C_island_width_sq_asymptotic" =>
+        (; long_name="coupling matrix: applied b̃ → squared island half-width, from the jump of the asymptotic small solution", units="1/T", dims=("surface", "mode"),
+            attach=(1 => "SingularCoupling/rational_psi", 1 => "SingularCoupling/rational_q")),
+    "SingularCoupling/C_Delta_mn_asymptotic" =>
+        (; long_name="coupling matrix: applied b̃ → Δ_mn of the asymptotic small solution, −2πi·χ₁·n·q′·(C_R − C_L) over 2π·χ₁", units="1/T", dims=("surface", "mode"),
+            attach=(1 => "SingularCoupling/rational_psi", 1 => "SingularCoupling/rational_q")),
+    "SingularCoupling/resonant_area_weighted_field_asymptotic" =>
+        (; long_name="resonant area-weighted field per rational surface, from the jump of the asymptotic small solution", units="T", dims=("surface",),
+            attach=(1 => "SingularCoupling/rational_psi", 1 => "SingularCoupling/rational_q")),
+    "SingularCoupling/resonant_current_asymptotic" =>
+        (; long_name="pitch-resonant current per rational surface, from the jump of the asymptotic small solution", units="A", dims=("surface",),
+            attach=(1 => "SingularCoupling/rational_psi", 1 => "SingularCoupling/rational_q")),
+    "SingularCoupling/island_width_sq_asymptotic" =>
+        (; long_name="squared island half-width per rational surface (in ψ_N²), from the jump of the asymptotic small solution", dims=("surface",),
+            attach=(1 => "SingularCoupling/rational_psi", 1 => "SingularCoupling/rational_q")),
+    "SingularCoupling/Delta_mn_asymptotic" =>
+        (; long_name="forcing-driven Δ_mn of the asymptotic small solution per rational surface, over 2π·χ₁", dims=("surface",),
+            attach=(1 => "SingularCoupling/rational_psi", 1 => "SingularCoupling/rational_q")),
+    "SingularCoupling/island_half_width_asymptotic" =>
+        (; long_name="island half-width per rational surface (in ψ_N), from the jump of the asymptotic small solution", dims=("surface",),
+            attach=(1 => "SingularCoupling/rational_psi", 1 => "SingularCoupling/rational_q")),
+    "SingularCoupling/chirikov_parameter_asymptotic" =>
+        (; long_name="Chirikov overlap parameter from the asymptotic island half-widths", dims=("surface",),
             attach=(1 => "SingularCoupling/rational_psi", 1 => "SingularCoupling/rational_q")),
     "SingularCoupling/rational_psi" => (; long_name="normalized poloidal flux ψ_N of each rational surface", scale="psi_rational"),
     "SingularCoupling/rational_q" =>
@@ -405,7 +383,27 @@ const PE_H5_ANNOTATIONS = [
     "Energies/surface_energy" => (; long_name="perturbed surface energy", units="J"),
     "Energies/plasma_energy" => (; long_name="perturbed plasma energy", units="J"),
     "Energies/toroidal_torque" => (;
-        long_name="boundary-response toroidal torque −2n·Im⟨Φ_tot,Λ⁻¹Φ_tot⟩/4: equals the volume-integrated Euler-Lagrange kinetic torque for converged self-consistent solutions; distinct construction from the KineticForces NTV torque",
+        long_name="boundary-response toroidal torque −2n·Im⟨Φ_tot,Λ⁻¹Φ_tot⟩/4: the volume-integrated Euler-Lagrange kinetic torque of a converged kinetic solve, or the torque absorbed in the inner layers of a matched one; distinct from the KineticForces NTV torque",
+        units="N*m"
+    ),
+    "TorqueResponse/psi" => (; long_name="normalized poloidal flux ψ_N of each stored node of the solve; the torque response matrices are cumulative inside it", scale="psi"),
+    "TorqueResponse/m" => (; long_name="poloidal mode number of each row and column of T_xe", scale="m"),
+    "TorqueResponse/n" => (; long_name="toroidal mode number of each row and column of T_xe", dims=("mode",), attach=(1 => "TorqueResponse/m",)),
+    "TorqueResponse/T_xe" =>
+        (;
+            long_name="torque response matrix on the applied root-area-weighted field b̃, cumulative inside ψ_N: b̃†·T_xe·b̃/2 is the complex torque (Re = toroidal torque, Im = 2n·δW ideal+kinetic); the Hermitian part is the torque quadratic form",
+            units="N*m/T^2", dims=("mode_row", "mode_col", "psi"), attach=(1 => "TorqueResponse/m", 2 => "TorqueResponse/m", 3 => "TorqueResponse/psi")),
+    "TorqueResponse/source_name" => (; long_name="name of each forcing source of T_source (coil set or forcing file)"),
+    "TorqueResponse/T_source" =>
+        (;
+            long_name="torque response matrix in forcing-source space, cumulative inside ψ_N: s†·T_source·s/2 is the complex torque of the sources driven at s times their strength as built",
+            units="N*m", dims=("source_row", "source_col", "psi"), attach=(3 => "TorqueResponse/psi",)),
+    "TorqueResponse/T_applied" =>
+        (;
+            long_name="run's own forcing contracted with the torque response, b̃ₓ†·T_xe(ψ)·b̃ₓ/2: Re = toroidal torque on the plasma inside ψ_N, Im = 2n·δW (ideal + kinetic) of that plasma",
+            units="N*m", dims=("psi",), attach=(1 => "TorqueResponse/psi",)),
+    "TorqueResponse/total_torque" => (;
+        long_name="toroidal torque of the run's own forcing from the torque response at the control surface, Re T_applied(ψ_lim); equals Energies/toroidal_torque",
         units="N*m"
     )
 ]
