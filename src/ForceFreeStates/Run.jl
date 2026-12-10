@@ -57,7 +57,7 @@ function run_force_free_states(
 
     # The three formalisms are exclusive. Galerkin solves the same Euler-Lagrange system
     # variationally rather than by radial ODE integration, and supplies its own vacuum response at
-    # psilim; its EF columns (error_field_response) give the plasma response the free-boundary energies need.
+    # psilim; its EF columns give the plasma response the free-boundary energies need.
     odet = nothing
     free_energies = nothing
     gal_data = nothing
@@ -110,7 +110,7 @@ function run_force_free_states(
             warn_unresolved_surfaces(riccati.bases, intr.sing[1:intr.msing], ctrl.algorithm.eulerlagrange_tolerance)
             delta_prime, coefficients = compute_delta_prime_matrix(intr, riccati.propagators, riccati.chunks, riccati.columns.axis_state;
                 wv=free_energies === nothing ? nothing : free_energies.wv, wp=free_energies === nothing ? nothing : free_energies.wp,
-                psio=equil.psio, extended_precision=ctrl.algorithm.extended_precision_bvp, error_field_response=ctrl.algorithm.error_field_response)
+                psio=equil.psio, extended_precision=ctrl.algorithm.extended_precision_bvp)
             if coefficients !== nothing
                 basis = outer_solution_basis(coefficients, riccati.propagators, riccati.chunks, riccati.columns, riccati.bases,
                     intr.sing, equil, mats, ModeIndices(intr), crossing_fill_fractions(ctrl))

@@ -335,7 +335,7 @@ edge poloidal harmonic, as a heatmap.
 
 ### Arguments
 
-  - `src`: A Riccati or Galerkin `ForceFreeStatesResult` solved with `error_field_response = true`, or the path of a `gpec.h5` it was saved to
+  - `src`: A Riccati or Galerkin `ForceFreeStatesResult`, or the path of a `gpec.h5` it was saved to
 
 ### Keyword arguments
 

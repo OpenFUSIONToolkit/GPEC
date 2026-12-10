@@ -33,7 +33,7 @@ const _MOVED_KEYS = Dict{String,Dict{String,String}}(
         "extended_precision_bvp" => "moved to [Riccati]",
         "nchunks" => "moved to [Riccati]",
         "gal_match_flag" => "add a [Match] section to match the inner layer",
-        "gal_ideal_flag" => "removed: a Galerkin solve with [Galerkin] error_field_response = true is the ideal solution",
+        "gal_ideal_flag" => "removed: a Galerkin solve is the ideal solution",
         "gal_inner_solver" => "moved to [GGJ] as solver",
         (k => "moved to the integrator's section, [Forward] or [Riccati]" for k in _ODE_DECK_KEYS)...,
         (k => "moved to [Forward]" for k in _FORWARD_DECK_KEYS)...,
@@ -41,10 +41,11 @@ const _MOVED_KEYS = Dict{String,Dict{String,String}}(
         ("gal_inner_$k" => "moved to [GGJ] as $k" for k in ("xfac", "nx", "nq", "cutoff", "kmax"))...,
         ("gal_$k" => "moved to [Galerkin] as $k" for k in ("nx", "nq", "pfac", "dx0", "dx1", "dx2", "cutoff", "tol", "gnstep",
             "dx1dx2_flag", "edge_onesided"))...,
-        "gal_rpec_flag" => "moved to [Galerkin] as error_field_response",
+        "gal_rpec_flag" => "removed: Δ_EF is always computed",
         "gal_sing_order_ceiling" => "moved to [Galerkin] as frobenius_order_ceiling"),
-    "Galerkin" => Dict{String,String}("rpec_flag" => "renamed to error_field_response"),
-    "Match" => Dict{String,String}("ideal" => "removed: a Galerkin solve with [Galerkin] error_field_response = true is the ideal solution"),
+    "Galerkin" => Dict{String,String}(k => "removed: Δ_EF is always computed" for k in ("rpec_flag", "error_field_response")),
+    "Riccati" => Dict{String,String}("error_field_response" => "removed: Δ_EF is always computed"),
+    "Match" => Dict{String,String}("ideal" => "removed: a Galerkin solve is the ideal solution"),
     "LocalStability" => Dict{String,String}(
         k => "moved to [Ballooning]" for k in ("ode_tol", "n_scan", "max_alpha_scale", "alpha_tol", "psi_window")),
     "KineticForces" => Dict{String,String}(
@@ -483,15 +484,12 @@ function parse_deck(inputs::AbstractDict, path::AbstractString)
     if match !== nothing
         (; keywords, algorithm) = force_balance
         first(keywords[:nn]) == last(keywords[:nn]) || error("[Match] is single-n: set [ForceFreeStates] nn to one toroidal mode number")
-        hasproperty(algorithm, :error_field_response) && algorithm.error_field_response ||
-            error("[Match] needs Δ_EF: use the \"Galerkin\" or \"Riccati\" integrator with error_field_response = true")
+        algorithm isa Union{Galerkin,Riccati} || error("[Match] needs Δ_EF: use the \"Galerkin\" or \"Riccati\" integrator")
     end
-    # The plasma response needs the free-boundary δW, which a Galerkin solve publishes only with its error-field columns.
+    # The plasma response needs the free-boundary δW.
     if haskey(inputs, "PerturbedEquilibrium") && has_ffs
-        (; keywords, algorithm) = force_balance
-        get(keywords, :vac_flag, true) || error("[PerturbedEquilibrium] needs the free-boundary δW: set [ForceFreeStates] vac_flag = true")
-        algorithm isa Galerkin && !algorithm.error_field_response &&
-            error("[PerturbedEquilibrium] with the \"Galerkin\" integrator needs [Galerkin] error_field_response = true")
+        get(force_balance.keywords, :vac_flag, true) ||
+            error("[PerturbedEquilibrium] needs the free-boundary δW: set [ForceFreeStates] vac_flag = true")
     end
     tearing = tearing_from_deck(inputs)
     perturbed_equilibrium = perturbed_equilibrium_from_deck(inputs)

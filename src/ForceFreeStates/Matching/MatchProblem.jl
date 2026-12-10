@@ -8,8 +8,8 @@
 Driven inner-layer matching on a finished force-free-states solve `ffs`: each rational surface
 is matched at the forced eigenvalue γ = 2πi·n·f, with f the plasma rotation frequency there.
 `solve(prob, GGJModel())` (or another toroidal layer model, e.g. `CCCModel()`) returns a copy of `ffs` with the matched solution and its
-`penetrated_area_weighted_field`. `ffs` needs `Delta_EF`, from `Galerkin()` or `Riccati()` with `error_field_response`; without
-`vac_flag` the matched result has no free-boundary energies and cannot drive `plasma_response`.
+`penetrated_area_weighted_field`. `ffs` needs `Delta_EF`, from `Galerkin()` or `Riccati()`; without `vac_flag` the matched result has no
+free-boundary energies and cannot drive `plasma_response`.
 
 # Keywords
 
@@ -51,7 +51,7 @@ function MatchProblem(
     dp === nothing &&
         error("MatchProblem: the $(ffs.integrator) result has no Δ′; solve with Galerkin() or Riccati()")
     (isempty(dp.ef) || isempty(dp.raw_fixedboundary)) &&
-        error("MatchProblem: needs Δ_EF and the fixed-boundary Δ′; solve with error_field_response=true")
+        error("MatchProblem: needs Δ_EF and the fixed-boundary Δ′; solve with Galerkin() or Riccati()")
 
     msing = length(ffs.surfaces)
     if ffs.galerkin !== nothing

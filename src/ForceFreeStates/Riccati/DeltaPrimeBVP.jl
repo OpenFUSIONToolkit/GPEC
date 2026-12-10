@@ -27,7 +27,7 @@ end
 
 """
     compute_delta_prime_matrix(intr, propagators, chunks, axis_state; wv=nothing, wp=nothing, psio=0.0,
-        extended_precision=false, error_field_response=true) -> (delta_prime, coefficients)
+        extended_precision=false) -> (delta_prime, coefficients)
 
 Solve the STRIDE boundary-value problem for the inter-surface Δ' matrices
 [Glasser & Kolemen 2018, Phys. Plasmas 25, 082502, Eq. 37]: with the vacuum at the edge, and with ξ(edge) = 0.
@@ -42,13 +42,12 @@ Solve the STRIDE boundary-value problem for the inter-surface Δ' matrices
     solve differs from it by more than `DELTA_PRIME_RESPONSE_MISMATCH`.
   - `psio`: Poloidal flux normalization.
   - `extended_precision`: Solve in `Complex{Double64}`.
-  - `error_field_response`: Also solve for Δ_EF.
 
 ### Returns
 
   - `delta_prime`: A [`DeltaPrimeData`](@ref).
   - `coefficients`: The solution vectors of the ξ(edge) = 0 problem, one column per solution: the 2·msing Δ' solves,
-    side-major, then the N of Δ_EF. Input of `outer_solution_basis`; `nothing` without Δ_EF.
+    side-major, then the N of Δ_EF. Input of `outer_solution_basis`.
 
 Both are `nothing` when no surface is crossed or, with a warning, when a surface carries more than one resonant mode.
 """
@@ -60,8 +59,7 @@ function compute_delta_prime_matrix(
     wv::Union{Nothing,Matrix{ComplexF64}}=nothing,
     wp::Union{Nothing,Matrix{ComplexF64}}=nothing,
     psio::Float64=0.0,
-    extended_precision::Bool=false,
-    error_field_response::Bool=true
+    extended_precision::Bool=false
 )
     intr.msing == 0 && return nothing, nothing
     _has_unsupported_multi_resonance(intr) && return nothing, nothing
@@ -82,8 +80,6 @@ function compute_delta_prime_matrix(
     Mc = wv === nothing ? M : _fixed_edge_bvp(M, msing, N, col_edge)
     solve_fixed = _bvp_solver(Mc, extended_precision)
     raw_fixedboundary, edge_response, delta_prime_solutions = _solve_bvp_raw(solve_fixed, size(Mc, 1), msing, N, ipert_all, col_edge)
-    error_field_response || return DeltaPrimeData(raw_freeboundary, raw_fixedboundary, none, edge_response), nothing
-
     delta_ef, delta_ef_solutions = _solve_bvp_delta_ef(solve_fixed, size(Mc, 1), msing, N, ipert_all)
     if wp !== nothing
         # Unit edge displacement, so the edge unknowns U₂(edge) are the plasma response times ψ₀².

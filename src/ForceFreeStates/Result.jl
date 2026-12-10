@@ -44,7 +44,7 @@ Galerkin results without `free_boundary`, and builds only the asymptotic singula
 
 Every final result records how its basis crosses the rational surfaces, so `penetrated_area_weighted_field` and `closure` are always present.
 A Forward or Riccati solve applies the ideal jump condition at the rationals; a Galerkin solve
-is ideal-closed by its EF columns (`error_field_response`), and is unclosed without them.
+is ideal-closed by its EF columns.
 
 ## Fields
 
@@ -65,7 +65,7 @@ is ideal-closed by its EF columns (`error_field_response`), and is unclosed with
     layer center over the surface area, in T, per surface (rows follow `surfaces`) and driving mode; all zeros under `:ideal` and `:regular` closure.
   - `match::Union{Nothing,MatchResult}` - The [`MatchResult`](@ref) of a `MatchProblem` solve; `nothing` otherwise.
   - `solution::Union{Nothing,SolutionProfiles}` - THE solve's ξ solution; `nothing` when the
-    formalism produced none (Galerkin without `error_field_response`).
+    formalism produced none.
   - `basis::Union{Nothing,OuterSolutionBasis}` - The outer-region solutions a `MatchProblem` combines, from a
     Galerkin solve or a Riccati solve that computed Δ_EF; `nothing` otherwise.
   - `diagnostics::Union{Nothing,OdeState}` - The integrator's raw ODE state (ψ trace, `crit`,
@@ -151,7 +151,7 @@ function require_solution(result::ForceFreeStatesResult, calc::AbstractString)
     return false
 end
 
-# Columns of the Galerkin error-field (EF) drives (error_field_response).
+# Columns of the Galerkin error-field (EF) drives.
 gal_ef_columns(gal::GalerkinResult) = (2gal.msing+1):size(gal.edge_response, 2)
 
 # Plasma energy matrix W_P of the Galerkin EF columns, in the units of `(U₂·U₁⁻¹)/ψ₀²`.

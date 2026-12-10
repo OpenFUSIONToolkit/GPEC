@@ -75,4 +75,3 @@ tol                    = 1e-10 # Resonant-cell adaptive-quadrature (QuadGK) tole
 gnstep                 = 5000  # Maximum resonant-integration steps
 dx1dx2_flag            = true  # Enable the special dx1/dx2 element sizing for resonant/extension cells
 frobenius_order_ceiling = true  # Auto-raise the series order by ceil(2*Re(alpha)) on high-Mercier-index surfaces
-error_field_response              = true  # Add the error-field (EF) columns, a unit edge displacement per mode: gives Delta_EF, the ideal solution and wp
