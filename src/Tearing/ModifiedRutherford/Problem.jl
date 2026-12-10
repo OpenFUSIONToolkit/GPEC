@@ -269,15 +269,16 @@ function validate(prob::ModifiedRutherfordProblem)
     prob.delta_prime_source in (:computed, :cylindrical) || throw(ArgumentError("delta_prime_source must be :computed or :cylindrical"))
     if prob.delta_prime_source === :computed
         dp = ffs.delta_prime
-        (dp === nothing || isempty(dp.matrix)) &&
+        (dp === nothing || dp.freeboundary === nothing) &&
             throw(
                 ArgumentError(
                     "ModifiedRutherfordProblem needs Δ′: solve with Riccati() and vac_flag=true, Galerkin(; rpec_flag=true), " *
                     "or set delta_prime_source = :cylindrical"
                 )
             )
-        size(dp.matrix, 1) == length(ffs.surfaces) ||
-            throw(ArgumentError("ModifiedRutherfordProblem: the Δ′ matrix is $(size(dp.matrix, 1))×$(size(dp.matrix, 2)) for $(length(ffs.surfaces)) surfaces"))
+        Delta = dp.freeboundary.Delta
+        size(Delta, 1) == length(ffs.surfaces) ||
+            throw(ArgumentError("ModifiedRutherfordProblem: the Δ′ matrix is $(size(Delta, 1))×$(size(Delta, 2)) for $(length(ffs.surfaces)) surfaces"))
     end
     ffs.equil.kinetic === nothing && throw(ArgumentError("ModifiedRutherfordProblem needs kinetic profiles; set kinetic_file in [Equilibrium]"))
     prob.delta_prime_model in (:mercier_power, :constant, :callen) || throw(ArgumentError("delta_prime_model must be :mercier_power, :constant or :callen"))
