@@ -139,7 +139,7 @@ const KF_METHOD_H5_ANNOTATIONS = [
         attach=(1 => "psi",)
     ),
     "exterior_fraction" => (;
-        long_name="shares of the launch phase space whose lost orbits, followed in (R, Z) past the control surface, return to close, strike the wall, or leave the psi grid (columns in that order; forb with a wall only; these orbits carry no torque)",
+        long_name="shares of the launch phase space whose lost orbits, followed in (R, Z) past the control surface, return to close, strike the wall, or leave the psi grid (columns in that order; forb with a wall only; the returning orbits are driven when the run has a free-boundary response)",
         dims=("psi", "outcome"),
         attach=(1 => "psi",)
     ),

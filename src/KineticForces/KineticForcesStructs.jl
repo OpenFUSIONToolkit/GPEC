@@ -212,6 +212,9 @@ perturbation and geometric-matrix interpolants. Equilibrium and kinetic profiles
   - `orbit_potential`: whether `orbit_field` carries the potential
   - `orbit_field_rz`: the [`CylindricalOrbitField`](@ref) with the equilibrium's wall ([`orbit_wall`](@ref)), in which the
     `forb` orbits lost at ψ_lim are followed further; `nothing` without a wall
+  - `orbit_exterior`: the [`ExteriorDrive`](@ref) that drives the `forb` orbits which cross ψ_lim and return; `nothing`
+    without a wall or a free-boundary response
+  - `perturbed_state`: the perturbed equilibrium the perturbation data came from, for the field outside ψ_lim
   - `vacuum_wall`: the (R, Z) contour of the free-boundary calculation's [Wall], the fallback of [`orbit_wall`](@ref);
     `nothing` without a wall or a free-boundary result
 """
@@ -253,6 +256,8 @@ perturbation and geometric-matrix interpolants. Equilibrium and kinetic profiles
     orbit_umax::Float64 = 6.5
     orbit_potential::Bool = false
     orbit_field_rz::Any = nothing
+    orbit_exterior::Any = nothing
+    perturbed_state::Any = nothing
     vacuum_wall::Union{Nothing,Matrix{Float64}} = nothing
 
     # θ knot grid (length mthsurf+1) read by the per-surface setup; never written after construction.
@@ -308,6 +313,7 @@ function set_perturbation_data!(kf_intr::KineticForcesInternal, pe_state::Pertur
     equil::Equilibrium.PlasmaEquilibrium,
     metric::ForceFreeStates.MetricData)
     ffs.npert == 1 || error("KineticForces supports a single toroidal mode; this run has n = $(ffs.nlow):$(ffs.nhigh).")
+    kf_intr.perturbed_state = pe_state
 
     # Copy mode numbers from FFS
     kf_intr.mlow = ffs.mlow
