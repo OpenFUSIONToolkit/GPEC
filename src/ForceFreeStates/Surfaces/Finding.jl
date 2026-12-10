@@ -19,7 +19,8 @@ function _find_rational_surfaces(equil::Equilibrium.PlasmaEquilibrium, nlow::Int
             dq = equil.params.qextrema_q[iex] - equil.params.qextrema_q[iex-1]
             dq == 0 && continue
             m = trunc(Int, n * equil.params.qextrema_q[iex-1])
-            if dq > 0
+            # An increasing segment starts above a rational at its lower extremum, except at the first node, which no earlier segment covers
+            if dq > 0 && !(iex == 2 && m == n * equil.params.qextrema_q[1])
                 m += 1
             end
             dm = Int(sign(dq * n))
@@ -176,6 +177,9 @@ function sing_lim!(intr::ForceFreeStatesInternal, ctrl::ForceFreeStatesControl, 
             profiles.xs[jpsi], Roots.Newton()
         )
         intr.q1lim = profiles.q_deriv(intr.psilim)
+    else
+        # The domain ends at psihigh: pair it with its own q, which lies below qmax when q peaks inside.
+        intr.qlim = profiles.q_spline(intr.psilim)
     end
 end
 
@@ -218,7 +222,8 @@ end
 
 Set the lower integration bound `intr.psilow` to `qlow_start_psi`, the one bound every
 integrator starts from, moved off any rational surface it lands on by
-`move_start_off_rational!`. Excluding the q < qlow region matters most for the outer-region Galerkin
+`move_start_off_rational!`. Kinetic runs cross the kinetic singular surfaces instead, so their start is
+checked against those once they are found. Excluding the q < qlow region matters most for the outer-region Galerkin
 solve, whose Hermite FEM would otherwise integrate through unhandled q ≤ 1 ideal singularities and
 contaminate Δ′ at the innermost kept surface.
 """
@@ -228,26 +233,26 @@ function sing_min!(intr::ForceFreeStatesInternal, ctrl::ForceFreeStatesControl, 
     intr.psilow > profiles.xs[1] &&
         @info "sing_min: qlow=$(@sprintf("%.3f", ctrl.qlow)); raising psilow from $(@sprintf("%.5f", profiles.xs[1])) " *
               "to $(@sprintf("%.5f", intr.psilow)) (excludes the q < qlow region)"
-    move_start_off_rational!(intr, ctrl)
+    ctrl.kinetic === nothing && move_start_off_rational!(intr, ctrl)
     return intr.psilow
 end
 
 """
-    move_start_off_rational!(intr::ForceFreeStatesInternal, ctrl::ForceFreeStatesControl)
+    move_start_off_rational!(intr::ForceFreeStatesInternal, ctrl::ForceFreeStatesControl, surfaces=intr.sing)
 
-Move `intr.psilow` just past any singular surface it lands on. A start on a rational, or inside its
+Move `intr.psilow` just past any of `surfaces` it lands on (the kinetic singular surfaces on kinetic runs). A start on a rational, or inside its
 crossing standoff `singfac_min/|n q'|`, sits where the resonant Euler-Lagrange coefficients diverge
 and the first chunk would have to run backwards to the standoff; the start is placed one standoff
 beyond that surface instead, which then counts as inside the domain start and is not crossed. A
 rational `qlow` lands here for every n that makes `n·qlow` an integer (qlow = 1.5 at n = 2, qlow = 3
 at n = 3, 6, 9, ...).
 """
-function move_start_off_rational!(intr::ForceFreeStatesInternal, ctrl::ForceFreeStatesControl)
+function move_start_off_rational!(intr::ForceFreeStatesInternal, ctrl::ForceFreeStatesControl, surfaces::Vector{SingType}=intr.sing)
     ctrl.singfac_min > 0 || return intr.psilow   # no standoff, no crossings: nothing to clear
-    for s in intr.sing
-        standoff = ctrl.singfac_min / (minimum(s.n) * abs(s.q1))
+    for s in surfaces
+        standoff = ctrl.singfac_min / abs(minimum(s.n) * s.q1)   # as chunk_el_integration_bounds computes it, so both agree at the endpoints
         isfinite(standoff) || continue   # q' = 0 at the surface: not a crossing the chunker stands off from
-        if abs(intr.psilow - s.psifac) <= standoff
+        if s.psifac - standoff <= intr.psilow <= s.psifac + standoff
             moved = s.psifac + standoff
             moved < intr.psilim ||
                 error(

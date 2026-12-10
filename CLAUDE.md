@@ -25,6 +25,9 @@ julia --project=. -e 'using Pkg; Pkg.activate("."); Pkg.instantiate(); include("
 # Run specific test file
 julia --project=. test/runtests.jl test/runtests_solovev.jl
 
+# The plot tests (runtests_analysis_plots.jl, runtests_error_fields_plots.jl) need CairoMakie in the default
+# environment: cd ~; julia -e 'using Pkg; Pkg.add("CairoMakie")'. A full run without it skips them and says so.
+
 # Available test files:
 
 # - test/runtests_vacuum_julia.jl   # Julia vacuum module
@@ -55,6 +58,16 @@ using GeneralizedPerturbedEquilibrium
 ### Benchmarking
 
 Use the generic benchmarking tool at `benchmarks/benchmark_git_branches.jl` to compare performance between branches or commits (default case: `examples/DIIID-like_ideal_example`). Full usage, flags, and benchmark-script conventions (never duplicate example inputs into `benchmarks/`; outputs go under `benchmarks/`, not committed) are in **[`docs/development/benchmarking.md`](docs/development/benchmarking.md)**.
+
+### Running cases and scans
+
+A fresh Julia process spends ~12 s loading GPEC and tens of seconds compiling its first case before computing anything, and an edit under `src/` adds a ~3 min package rebuild. Structure runs to pay that once:
+- Loop over deck variants in one process, each case in its own directory with its own log; never one `julia` per case. Parallelize with a job array of chunks (one process per task) rather than threads.
+- Build the image once before submitting (`Pkg.precompile()`), with a `JULIA_CPU_TARGET` covering every node type when login and compute CPUs differ.
+- Run scans from a worktree pinned to a commit and do not edit it while jobs run; keep edit-test loops in one warm Julia session with Revise.
+- Keep threads, build mode and commit fixed across compared points, and log load/first-case time separately from compute.
+
+Measurements, a scan script, a warm-worker pattern for agents, and the state-isolation rules are in **[`docs/development/running-scans.md`](docs/development/running-scans.md)**.
 
 ### Regression Harness
 
@@ -92,9 +105,9 @@ Full branch-naming table, hotfix workflow, versioning scheme, and merge-conflict
 
 ## Agent Team
 
-This repo ships a small team of specialized Claude Code subagents in `.claude/agents/`. They are **stateless reviewers** — each runs in its own context on a specific deliverable and reports back; **the main session is the integrator**, not a delegator. Invoke an agent by name for the matching job (e.g. *"review this with the fortran-physics-reviewer"*); don't reflexively consult all of them.
+This repo ships a small team of specialized Claude Code subagents in `.claude/agents/`. They are **stateless reviewers** — each runs in its own context on a specific deliverable and reports back; **the main session is the integrator**, not a delegator. Invoke an agent by name for the matching job (e.g. *"review this with the fortran-physics-reviewer"*); don't reflexively consult all of them. They register only in a session started in this repository; from a session started elsewhere, paste the agent file's body into a general-purpose agent's prompt rather than writing your own checklist.
 
-Roster, the recommended review pipeline (physics fidelity → readability → performance → regression), and per-consultation budget rules are in **[`.claude/agents/README.md`](.claude/agents/README.md)**.
+Roster, the recommended review pipeline (architecture → physics fidelity → readability → performance → regression), and per-consultation budget rules are in **[`.claude/agents/README.md`](.claude/agents/README.md)**.
 
 ## Important Notes
 
@@ -111,7 +124,24 @@ Roster, the recommended review pipeline (physics fidelity → readability → pe
 - **No PR/issue references in source** - Do not cite specific GitHub PR or issue numbers (e.g. `#171`, `#202`) in source or test comments/docstrings. During dynamic development these references quickly go stale and pollute the code. Just concisely state the objective or what the code does; the git history and PR threads track the provenance.
 - **Document struct fields in the docstring, not inline** - When adding a field to a struct, put its description in the struct's `## Fields` docstring rather than (or in addition to) a trailing inline comment, and document any non-obvious contract (e.g. which keys a `Dict`/ingest carries per variant). Do not annotate outer constructors with positional-argument counts ("passes 11 positional args") — those rot when a field is added; describe the intent instead.
 
+### Architecture conventions
+Many authors extend this code quickly, most with AI assistants. A feature that works but sits in the wrong place makes the code harder for everyone after it, so a pull request is reviewed on its structure first (`architecture-reviewer` in `.claude/agents/`). Before writing a new capability, check the design against these rules and against [`docs/src/api.md`](docs/src/api.md) and [`docs/development/architecture.md`](docs/development/architecture.md):
+- **One meaning per name.** Never pass a new quantity through an existing field, keyword or code path that means something else (for example a new physical term through a kinetic knob). If two features need the same mechanism, abstract it and name it for both.
+- **Each module does what its name says.** A new workflow, such as a root search or scan over repeated solves, goes in its own module or a shared one, not inside the stage it calls. Ask what layout the next two or three related features would want.
+- **Follow the solve pattern.** A stage is `solve(Problem, Algorithm)` or a function on the previous stage's result: physics on the problem, numerics on the algorithm, one deck section per problem or algorithm with keys matching the keywords one to one, and no private calls from `main`.
+- **Do not close off what is next — without building for it in advance.** A new capability should not be tied to one integrator or exclude the known extensions without a stated reason, but do not invent abstract type hierarchies, single-use wrappers, or speculative hooks for features that do not exist yet. Abstract a shared mechanism when two concrete features actually need it. Above all, consider what you would want to maintain and use (a series of abstract shims can be just as annoying as a feature in an unintuitive place). If you are hacking something in to get a quick result for a check, which has a place, leave a comment saying that it should be re-implemented in a way that does not negatively impact the repo. Such work should never be merged into develop.
+- **One concern per pull request.** Separable machinery goes in its own PR.
+- **Restructure before merging, not after.** "Land now, restructure later" is not accepted; if the right layout is unclear, open a draft and ask the lead developers.
+
+### Documentation
+No capability may be hidden or insider knowledge.
+- **Major features are documented on the website**, not only in docstrings. A new module or stage, a new `gpec.h5` output group, or a new deck section gets prose on its `docs/src` page: what it computes and its limits, the deck keys with a snippet from a shipped example, the scripting call, and its outputs, following [`docs/DOC_STANDARD.md`](docs/DOC_STANDARD.md). A new stage also gets a row in the `docs/src/api.md` stage table. An `@autodocs` block alone does not count.
+- **Smaller features scale down.** A new key, option or dataset usually needs a sentence or a table row on the existing page, sometimes only a clear docstring. Use judgment; the test is whether a user could find out the capability exists without reading the source.
+- **Every change confirms whether documentation needs updating.** Grep `docs/`, the examples and the docstrings for the names, keys, defaults and behavior you changed, and fix what is now wrong. Renamed or removed names must leave no stale mention.
+- The `**Documentation:**` line of the PR release note records the result: what was updated, or `none needed` with what was checked. CI requires the line; reviewers judge whether the answer is enough.
+
 ### Minimal-change discipline
+- **Minimal change never justifies overloading an unrelated path.** Size new capabilities to the problem too, without speculative abstraction — but never build a new feature on a field or path made for something else; see Architecture conventions.
 - **Reuse native ops and existing utilities before writing new ones.** FastInterpolations splines integrate and differentiate natively (`integrate`, `cumulative_integrate`, `deriv1`); the Equilibrium module already has flux-surface integration/average patterns. Do not reimplement spline integration, quadrature, or differentiation — grep for the existing idiom first.
 - **Size the change to the problem.** A small numerical correction (e.g. a ~1% fix) should be a handful of lines, not new general-purpose machinery. Resist faithfully porting Fortran scaffolding (custom integrators, power-law spline bases) when a native call plus a one-line correction gives the same numbers — verify equivalence instead of assuming the elaborate version is needed.
 - **Replacing a solver with its closed form is a reduction, not new machinery.** The rule above targets ported scaffolding, not exact methods. Where the data structure already determines the answer — a spline cell is a cubic, so a level set of it is a root formula and the stationary points are roots of a quadratic — writing that solution and deleting the iterative solver removes machinery even when the line count rises. Justify it with the residual, not the line count.
@@ -121,7 +151,9 @@ Roster, the recommended review pipeline (physics fidelity → readability → pe
 - **Default output**: `gpec.h5` (previously `euler.h5` in older versions)
 
 ### Plotting
-Spectrum-plot (`seriestype=:steppre` / `step_series`) and figure-saving conventions are in **[`docs/development/plotting.md`](docs/development/plotting.md)** — read before writing any plotting code.
+Figures are drawn with Makie through the package extension `ext/GPECMakieExt/`. Read **[`docs/development/plotting.md`](docs/development/plotting.md)** before writing any plotting code: it has the figure conventions and the guide to adding an Analysis plot. In short, Analysis plots are added sparingly (frequent everyday-workflow figures only, approved by a human), and each is registered, follows the shared theme, carries little text, and throws an `ArgumentError` when its data are absent. Never offer to add an Analysis plot unprompted.
+
+**REPL summaries.** `src/Display.jl` gives every result type a one-line `show` and a short `text/plain` summary. A new result type gets both, plus an entry in `_DISPLAY_FIELDS`; a new field on a summarized type is classified there as shown or omitted, which `test/display_check.jl` enforces.
 
 ### Subagent Consultations
 
