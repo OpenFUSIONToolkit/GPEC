@@ -10,7 +10,8 @@ field). The two differ by a total derivative along the orbit (with s, psio and �
 with δA = (R/(in)) ϕ̂ × δB, which has no toroidal component, so the action is unchanged when the drive switches at a
 crossing provided G is continuous there. Across each outside stretch G blends the two gauges that cancel the Eulerian drive from the exit and from the entry, so
 the stretch contributes its net action spread over its duration; at a resonance (Ω = 0) the blend drops out of the
-action. δΦ is taken as zero beyond the switch surface, which sits `ORBIT_SWITCH_MARGIN` inside ψ_lim.
+action. Beyond the switch surface, which sits `ORBIT_SWITCH_MARGIN` inside ψ_lim, δΦ is taken as zero: a model choice,
+since the perturbed potential outside the response is not computed, and the drive there is μ b·δB − Ze v_gc·δA.
 """
 
 # Margin in ψ_N between the edge of the flux grid and the switch to the Eulerian drive, so every Lagrangian node inverts
@@ -136,6 +137,7 @@ function _orbit_action_rz!(out, o::GuidingCenterOrbit, g::GuidingCenterField, c:
     # Nodes: uniform samples, the period end and each crossing (bisection on the dense solution).
     τs = collect(range(0.0, τn, nsample + 1))
     ins = inside.(τs)
+    ins[end] = ins[1]                     # the orbit is periodic: the period end takes the start's side
     nodes = Tuple{Float64,Int}[]          # (τ, side): side 1 inside, 0 outside, 2 a crossing (both sides evaluated)
     for k in 1:nsample
         push!(nodes, (τs[k], ins[k] ? 1 : 0))
@@ -147,7 +149,7 @@ function _orbit_action_rz!(out, o::GuidingCenterOrbit, g::GuidingCenterField, c:
         end
         push!(nodes, ((a + b) / 2, 2))
     end
-    push!(nodes, (τn, ins[1] ? 1 : 0))
+    push!(nodes, (τn, ins[end] ? 1 : 0))
     m1 = first(intr.mfac)
     dbob, divx, xs = zeros(ComplexF64, intr.mpert), zeros(ComplexF64, intr.mpert), zeros(ComplexF64, intr.mpert)
     θprev = Ref(atan(sol.u[1][2] - c.zo, sol.u[1][1] - c.ro) / twopi)
@@ -177,8 +179,9 @@ function _orbit_action_rz!(out, o::GuidingCenterOrbit, g::GuidingCenterField, c:
         A = (w^2 * divxfac * sd + (w^2 - 0.5 * lam * g.B((ψ, θ)) / g.bo) * sb) * eν
         return A, chrg * c.s * c.psio * sx * eν / (im * n), ψ
     end
-    # Outside: −(μ b·δB − Ze v_gc·δA)/(2E) on ϕ = 0, without the gauge term.
-    function eulerian(u)
+    # Eulerian drive −(μ b·δB − Ze v_gc·δA + Ze δΦ)/(2E) on ϕ = 0, without the gauge term. Ze δΦ = −ZeΦ′ξ^ψ is added only
+    # with `potential` and where ξ^ψ exists; the action evaluates it outside the switch surface, where δΦ is taken as zero.
+    function eulerian(u; potential::Bool=true)
         R, Z = u[1], u[2]
         f = cylindrical_field(c, R, Z)
         _gc_rhs_rz!(du, u, p, 0.0)
@@ -186,8 +189,7 @@ function _orbit_action_rz!(out, o::GuidingCenterOrbit, g::GuidingCenterField, c:
         VR, VZ = du[1] * sc, du[2] * sc
         XR, Xφ, XZ = _ext_field(ext.BR, R, Z), _ext_field(ext.Bphi, R, Z), _ext_field(ext.BZ, R, Z)
         AP = mu * (f.BR * XR + f.Bφ * Xφ + f.BZ * XZ) / f.B + chrg * R / (im * n) * (VZ * XR - VR * XZ)
-        # Ze δΦ = −ZeΦ′ξ^ψ where the displacement is defined (inside the flux grid less the margin), zero beyond.
-        if g.phi !== nothing && f.ψN < g.psi_max - ORBIT_SWITCH_MARGIN && _inside_lcfs(c, f.ψN, Z)
+        if potential && g.phi !== nothing && f.ψN < g.psi_max - ORBIT_SWITCH_MARGIN && _inside_lcfs(c, f.ψN, Z)
             _, G, ψ = lagrangian(u, f.ψN)
             AP -= _dphi(g, ψ) * G * (im * n) / (c.s * c.psio)
         end
@@ -205,7 +207,7 @@ function _orbit_action_rz!(out, o::GuidingCenterOrbit, g::GuidingCenterField, c:
             push!(vals, (τ, eulerian(u), zero(ComplexF64), false))
         else
             A, G = lagrangian(u, min(ψN, ext.psi_switch))
-            P = eulerian(u)
+            P = eulerian(u; potential=false)
             # order the two sides along the orbit
             wasin = isempty(vals) ? true : vals[end][4]
             wasin ? (push!(vals, (τ, A, G, true)); push!(vals, (τ, P, G, false))) : (push!(vals, (τ, P, G, false)); push!(vals, (τ, A, G, true)))
