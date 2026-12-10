@@ -966,3 +966,70 @@ function _apply_rzphi_transform(
 
     return R_modes, Z_modes, phi_modes
 end
+
+"""
+    compute_field_strength_modes(xi_modes, psi_grid, ffs, geometric_matrices) -> (dB_over_B, div_xi_perp)
+
+Lagrangian δ|B|/B and ∇·ξ⊥ in mode space, `[npsi, numpert_total]` on `psi_grid`, the perturbation a
+neoclassical-transport (NTV) calculation is driven by. Nothing kinetic enters them: the Clebsch displacements
+`xi_modes` go through the S, T, X, Y, Z geometric matrices `geometric_matrices`
+([`ForceFreeStates.build_kinetic_metric_matrices`](@ref GeneralizedPerturbedEquilibrium.ForceFreeStates.build_kinetic_metric_matrices))
+into the J·B²-weighted κ·ξ and ∇·ξ⊥, which an inverse DFT, a division by J·B² and a forward DFT de-weight on each
+surface (Fortran PENTRC `set_peq`). Then δ|B|/B = −(∇·ξ⊥ + κ·ξ), so the curvature term is not stored.
+Each n block uses its own geometric-matrix block.
+"""
+function compute_field_strength_modes(xi_modes::NamedTuple, psi_grid::Vector{Float64}, ffs::ForceFreeStatesResult, geometric_matrices::NamedTuple)
+    equil = ffs.equil
+    npsi = length(psi_grid)
+    (; mpert, npert) = ffs
+    mthsurf = length(equil.rzphi_ys) - 1
+    ft = FourierTransforms.FourierTransform(mthsurf, mpert, ffs.mlow)
+
+    dB_over_B = zeros(ComplexF64, npsi, ffs.numpert_total)
+    div_xi_perp = zeros(ComplexF64, npsi, ffs.numpert_total)
+    names = (:smats, :tmats, :xmats, :ymats, :zmats)
+    flat = Dict(name => Vector{ComplexF64}(undef, mpert^2 * npert) for name in names)
+    hints = Dict(name => Ref(1) for name in names)
+    kapx = Vector{ComplexF64}(undef, mpert)
+    divx = Vector{ComplexF64}(undef, mpert)
+    dbob = Vector{ComplexF64}(undef, mpert)
+    jbb = Vector{Float64}(undef, mthsurf)
+    theta_buf = Vector{ComplexF64}(undef, mthsurf)
+
+    # Serial over ψ: the bracket hints are shared mutable state.
+    for (ipsi, psi) in enumerate(psi_grid)
+        for name in names
+            geometric_matrices[name](flat[name], psi; hint=hints[name])
+        end
+        for j in 1:mthsurf
+            pt = (psi, (j - 1) / mthsurf)
+            jbb[j] = equil.rzphi_jac(pt) * equil.eqfun_B(pt)^2
+        end
+        for k in 1:npert
+            blk = ((k-1)*mpert^2+1):(k*mpert^2)
+            S, T, X, Y, Z = (reshape(view(flat[name], blk), mpert, mpert) for name in names)
+            cols = ((k-1)*mpert+1):(k*mpert)
+            xsp = view(xi_modes.clebsch_psi, ipsi, cols)
+            xsp1 = view(xi_modes.clebsch_psi1, ipsi, cols)
+            xms = view(xi_modes.clebsch_alpha, ipsi, cols)
+            # J·B²·κ·ξ = S·ξ^ψ + T·ξ^α;  J·B²·∇·ξ⊥ = X·∂ξ^ψ/∂ψ + Y·ξ^ψ + Z·ξ^α
+            mul!(kapx, S, xsp)
+            mul!(kapx, T, xms, true, true)
+            mul!(divx, X, xsp1)
+            mul!(divx, Y, xsp, true, true)
+            mul!(divx, Z, xms, true, true)
+            @. dbob = -(divx + kapx)
+            _deweight_jbb!(view(dB_over_B, ipsi, cols), dbob, ft, jbb, theta_buf)
+            _deweight_jbb!(view(div_xi_perp, ipsi, cols), divx, ft, jbb, theta_buf)
+        end
+    end
+    return dB_over_B, div_xi_perp
+end
+
+# Remove the J·B² weight from m-space modes: inverse DFT, divide by J·B² on the θ grid, forward DFT into `out`.
+function _deweight_jbb!(out::AbstractVector{ComplexF64}, modes::Vector{ComplexF64}, ft::FourierTransforms.FourierTransform,
+    jbb::Vector{Float64}, theta_buf::Vector{ComplexF64})
+    theta_buf .= FourierTransforms.inverse(ft, modes) ./ jbb
+    out .= ft(theta_buf)
+    return nothing
+end

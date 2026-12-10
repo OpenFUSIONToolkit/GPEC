@@ -552,7 +552,7 @@ function efc_couplings(
     function response_of(modes::Vector{ForcingMode})
         pe_state = PerturbedEquilibrium.compute_perturbed_equilibrium(resp, ForcingTerms.RMPField(modes); regularization_width, verbose)
         kf_intr = KineticForces.KineticForcesInternal(equil; verbose=verbose)
-        KineticForces.set_perturbation_data!(kf_intr, pe_state, ffs, equil, ffs.metric)
+        KineticForces.set_perturbation_data!(kf_intr, pe_state)
         return kf_intr
     end
     # One quiet logger for the whole scan, so a `maxlog` warning prints once per scan rather than once per point.
