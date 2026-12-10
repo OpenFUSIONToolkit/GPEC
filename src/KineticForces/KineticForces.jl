@@ -38,6 +38,7 @@ include("Orbits.jl")
 include("OrbitsRZ.jl")
 include("OrbitTorque.jl")
 include("SlowingDown.jl")
+include("FirstOrbitLoss.jl")
 
 # High-level computation functions
 include("Compute.jl")
