@@ -10,13 +10,28 @@ field). The two differ by a total derivative along the orbit (with s, psio and �
 with δA = (R/(in)) ϕ̂ × δB, which has no toroidal component, so the action is unchanged when the drive switches at a
 crossing provided G is continuous there. Across each outside stretch G blends the two gauges that cancel the Eulerian drive from the exit and from the entry, so
 the stretch contributes its net action spread over its duration; at a resonance (Ω = 0) the blend drops out of the
-action. Beyond the switch surface, which sits `ORBIT_SWITCH_MARGIN` inside ψ_lim, δΦ is taken as zero: a model choice,
+action. Beyond the switch surface (`orbit_switch_surface`: inside ψ_lim, with no rational surface between them), δΦ is taken as zero: a model choice,
 since the perturbed potential outside the response is not computed, and the drive there is μ b·δB − Ze v_gc·δA.
 """
 
 # Margin in ψ_N between the edge of the flux grid and the switch to the Eulerian drive, so every Lagrangian node inverts
 # inside the grid; the cylindrical ψ(R, Z) and the flux-grid map differ by ~1e-4 m at the grid edge.
 const ORBIT_SWITCH_MARGIN = 2e-3
+
+"""
+    orbit_switch_surface(psi_max, rationals) → Float64
+
+ψ_N of the switch from the Lagrangian to the Eulerian drive, for orbits lost in flux coordinates at `psi_max` (ψ_lim).
+The gauge function G ∝ ξ^ψ has no single value across a rational surface, where the response regularizes ∂ξ^ψ/∂ψ
+but not ξ^ψ, so each rational layer between the switch and ψ_lim would add to the action a term that does not vanish
+at resonance. The switch therefore sits `ORBIT_SWITCH_MARGIN` inside ψ_lim when no rational surface of `rationals`
+lies in that band, and otherwise half way between the outermost such surface and ψ_lim.
+"""
+function orbit_switch_surface(psi_max::Real, rationals)
+    ψs = psi_max - ORBIT_SWITCH_MARGIN
+    inband = [r for r in rationals if ψs <= r < psi_max]
+    return isempty(inband) ? Float64(ψs) : (maximum(inband) + psi_max) / 2
+end
 
 """
     ExteriorDrive
@@ -189,7 +204,7 @@ function _orbit_action_rz!(out, o::GuidingCenterOrbit, g::GuidingCenterField, c:
         VR, VZ = du[1] * sc, du[2] * sc
         XR, Xφ, XZ = _ext_field(ext.BR, R, Z), _ext_field(ext.Bphi, R, Z), _ext_field(ext.BZ, R, Z)
         AP = mu * (f.BR * XR + f.Bφ * Xφ + f.BZ * XZ) / f.B + chrg * R / (im * n) * (VZ * XR - VR * XZ)
-        if potential && g.phi !== nothing && f.ψN < g.psi_max - ORBIT_SWITCH_MARGIN && _inside_lcfs(c, f.ψN, Z)
+        if potential && g.phi !== nothing && f.ψN < ext.psi_switch && _inside_lcfs(c, f.ψN, Z)
             _, G, ψ = lagrangian(u, f.ψN)
             AP -= _dphi(g, ψ) * G * (im * n) / (c.s * c.psio)
         end
