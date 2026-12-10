@@ -11,6 +11,7 @@ using .PerturbedEquilibrium: PerturbedEquilibriumState
 using .KineticForces: MethodResult, KineticForcesState
 using .ErrorFields: MonteCarloResult, RiskResult, EFCCoupling
 using .Tearing: GrowthRateResult
+using .ForcingTerms: RMPSource, RMPSpectrum, RMPFieldSum
 
 _fmt(x::Real) = @sprintf("%.4g", x)
 _fmt(::Nothing) = "—"
@@ -133,8 +134,9 @@ function Base.show(io::IO, fb::FreeBoundaryResult)
 end
 
 function Base.show(io::IO, d::DeltaPrimeData)
-    source = d.A === nothing ? "Riccati" : "Galerkin"
-    return print(io, "DeltaPrimeData(", source, ", ", _shape(d.matrix), ")")
+    boundaries = join([b for (b, blocks) in (("free", d.freeboundary), ("fixed", d.fixedboundary)) if blocks !== nothing], " + ")
+    msing = size(something(d.freeboundary, d.fixedboundary).Delta, 1)
+    return print(io, "DeltaPrimeData(", boundaries, " boundary, ", _plural(msing, "surface"), isempty(d.ef) ? "" : ", Δ_EF", ")")
 end
 
 function Base.show(io::IO, g::GalerkinResult)
@@ -179,13 +181,12 @@ end
 
 function _solution_note(r::ForceFreeStates.ForceFreeStatesResult)
     r.solution === nothing || return "ξ profiles stored ($(r.solution.step) ψ nodes, $(r.solution.basis) basis)"
-    return r.integrator === :riccati ? "not computed (Riccati stores no ξ profiles)" : "not computed ($(r.integrator) without a match)"
+    return "not computed ($(r.integrator) without a match)"
 end
 
 # The crit sign-change count is not yet a validated stability verdict, so it is reported raw.
 function _fixed_boundary_note(r::ForceFreeStates.ForceFreeStatesResult)
     r.diagnostics === nothing && return "not computed by the $(r.integrator) integrator"
-    r.integrator === :riccati && return "not reported (the Riccati (S, I) history cannot show crossings)"
     r.control.kinetic === nothing || return "not reported (crit assumes a Hermitian W)"
     return "$(_plural(r.diagnostics.nzero, "crit sign change")) (unvalidated, not a stability verdict)"
 end
@@ -193,17 +194,18 @@ end
 function _free_boundary_note(r::ForceFreeStates.ForceFreeStatesResult)
     fb = r.free_boundary
     if fb === nothing
-        r.closure === :matched && return "not computed (a matched closure carries no ideal δW)"
         return r.control.vac_flag ? "not computed by the $(r.integrator) integrator" : "not computed (vac_flag = false)"
     end
-    verdict = real(first(fb.et)) < 0 ? "unstable" : "stable"
     e(z) = _energy(r, first(z))
-    return "$verdict: et₁ = $(e(fb.et)), ep₁ = $(e(fb.ep)), ev₁ = $(e(fb.ev)), vacuum λ = $(_fmt(fb.vacuum_eigenvalue))"
+    energies = "et₁ = $(e(fb.et)), ep₁ = $(e(fb.ep)), ev₁ = $(e(fb.ev)), vacuum λ = $(_fmt(fb.vacuum_eigenvalue))"
+    # A matched closure's non-Hermitian W carries no stability verdict.
+    r.closure === :matched && return energies
+    return (real(first(fb.et)) < 0 ? "unstable" : "stable") * ": " * energies
 end
 
 # m/n of each row of the Δ′ matrix: Galerkin solves across its in-band subset of the surfaces.
 function _delta_prime_labels(r::ForceFreeStates.ForceFreeStatesResult)
-    k = minimum(size(r.delta_prime.matrix))
+    k = size(something(r.delta_prime.freeboundary, r.delta_prime.fixedboundary).Delta, 1)
     g = r.galerkin
     g !== nothing && length(g.sing_m) == k && return ["$(m)/$(n)" for (m, n) in zip(g.sing_m, g.sing_n)]
     length(r.surfaces) == k && return _surface_label.(r.surfaces)
@@ -217,11 +219,14 @@ function Base.show(io::IO, ::MIME"text/plain", r::ForceFreeStates.ForceFreeState
     _row(io, "Domain", "ψ ∈ [$(_fmt(r.psilow)), $(_fmt(r.psilim))], q_lim = $(_fmt(r.qlim))" * (r.layer_overlap === nothing ? "" : " (capped by layer overlap)"))
     surf = isempty(r.surfaces) ? "none" : _list(["$(_surface_label(s)) @ ψ = $(_fmt(s.psifac))" for s in r.surfaces]; max=4)
     _row(io, "Surfaces", "$(length(r.surfaces)): " * surf)
+    isempty(r.surfaces) || any(s -> isempty(s.alpha), r.surfaces) ||
+        _row(io, "Mercier α − ½", _list(["$(_surface_label(s)): $(_fmt(real(s.alpha[1]) - 0.5))" for s in r.surfaces]; max=4))
     _row(io, "Fixed boundary", _fixed_boundary_note(r))
     _row(io, "Free boundary", _free_boundary_note(r))
     if r.delta_prime !== nothing
-        dp = r.delta_prime.matrix
-        _row(io, "Δ′_ii (ψ_N)", _list(["$l: $(_fmt(real(dp[i, i])))" for (i, l) in enumerate(_delta_prime_labels(r))]; max=4))
+        free = r.delta_prime.freeboundary !== nothing
+        dp = something(r.delta_prime.freeboundary, r.delta_prime.fixedboundary).Delta
+        _row(io, free ? "Δ′_ii (ψ_N)" : "Δ′_ii fixed boundary (ψ_N)", _list(["$l: $(_fmt(real(dp[i, i])))" for (i, l) in enumerate(_delta_prime_labels(r))]; max=4))
     end
     _row(io, "Solution", _solution_note(r))
     r.galerkin === nothing || _row(io, "Galerkin", "$(_plural(r.galerkin.msing, "surface")), $(r.galerkin.solver) factorization")
@@ -240,7 +245,7 @@ function Base.show(io::IO, ::MIME"text/plain", m::MatchResult)
     print(io, "MatchResult  ", InnerLayer.model_name(m.model))
     _row(io, "Surfaces", "$(size(m.deltar, 1)) matched, $(size(m.cout, 2)) edge drives")
     _row(io, "Residual", _fmt(m.residual))
-    _row(io, "Forced γ [rad/s]", isempty(m.rpec_eig) ? "none" : _list(_fmt.(m.rpec_eig); max=3))
+    _row(io, "Forced γ [rad/s]", isempty(m.forced_eigenvalue) ? "none" : _list(_fmt.(m.forced_eigenvalue); max=3))
     outer = isempty(m.xi) ? "not computed" : "$(_shape(m.xi)) (one column per edge drive)"
     _row(io, "Stored", "matched outer ξ $outer, inner profiles $(isempty(m.inner_psi) ? "not computed" : "on $(length(m.inner_psi)) surfaces")")
     return nothing
@@ -272,22 +277,57 @@ function Base.show(io::IO, ::MIME"text/plain", r::PlasmaResponse)
     _row(io, "Modes", "n = $(_irange(r.n_modes)), m = $(_irange(r.m_modes)) ($(length(r.m_modes)) total)")
     _row(io, "Operators", isempty(r.permeability_flux) ? _missing_operators_note(r) : "permeability, inductances $(_shape(r.permeability_flux))")
     _row(io, "Resonances", isempty(r.rational_psi) ? "none" : _list(_resonances(r)))
-    _row(io, "Coupling", isempty(r.C_resonant_area_weighted_field) ? _missing_coupling_note(r) : "C $(_shape(r.C_resonant_area_weighted_field))")
+    coupling =
+        !isempty(r.C_resonant_area_weighted_field) ? "C $(_shape(r.C_resonant_area_weighted_field))" :
+        !isempty(r.C_delta_mn_asymptotic) ? "asymptotic only, C $(_shape(r.C_delta_mn_asymptotic))" : _missing_coupling_note(r)
+    _row(io, "Coupling", coupling)
     isempty(r.dominant_singular_values) || _row(io, "Dominant σ", _list(_fmt.(r.dominant_singular_values); max=3))
     _row(io, "Torque resp.", isempty(r.T_xe) ? "not computed" : "T_xe $(_shape(r.T_xe))")
-    r.odet_from_gal && _row(io, "Basis", "Galerkin-native solution")
+    r.unit_edge_basis && _row(io, "Basis", "unit edge displacement")
+    _plots_row(io, r)
+    return nothing
+end
+
+# Forcing sources: the source, and its weight when it is not 1 (always in a sum, where the weights are the point).
+
+_weight(w) = string(iszero(real(w)) && !iszero(imag(w)) ? _fmt(imag(w)) * "im" : _fmt(w), " × ")
+
+function _rmp_label(f::RMPSource)
+    c = f.ctrl
+    c.forcing_data_format == "coil" || return string(basename(c.forcing_data_file), " (", c.forcing_data_format, ")")
+    sets = [isempty(get(d, "name", "")) ? get(d, "source", "coil set") : d["name"] for d in c.coil_sets_raw]
+    return string(isempty(c.machine) ? "" : c.machine * " ", "coils ", _list(sets))
+end
+_rmp_label(f::RMPSpectrum) = string("spectrum of ", _plural(length(f.modes), "mode"), ", n = ", _irange([m.n for m in f.modes]))
+
+Base.show(io::IO, f::Union{RMPSource,RMPSpectrum}) = print(io, "RMPField(", f.scale == 1 ? "" : _weight(f.scale), _rmp_label(f), ")")
+Base.show(io::IO, f::RMPFieldSum) = print(io, "RMPField(sum of ", _plural(length(f.terms), "term"), ")")
+
+function Base.show(io::IO, ::MIME"text/plain", f::RMPFieldSum)
+    print(io, "RMPField  sum of ", _plural(length(f.terms), "term"))
+    for t in f.terms
+        print(io, "\n  ", _weight(t.scale), _rmp_label(t))
+    end
     return nothing
 end
 
 function _forcing_label(s::PerturbedEquilibriumState)
     isempty(s.coil_sets) || return "coils: " * _list([c.name for c in s.coil_sets])
     s.forcing === nothing && return "none"
-    return string(nameof(typeof(s.forcing)))
+    return sprint(show, s.forcing)
+end
+
+# The finite-width resonant metrics, or the asymptotic ones when only those exist (a matched result), with a label suffix.
+function _shown_resonances(s::PerturbedEquilibriumState)
+    isempty(s.island_half_width) || return (; field=s.resonant_area_weighted_field, hw=s.island_half_width, chirikov=s.chirikov_parameter, tag="")
+    return (; field=s.resonant_area_weighted_field_asymptotic, hw=s.island_half_width_asymptotic, chirikov=s.chirikov_parameter_asymptotic,
+        tag=" (asymptotic)")
 end
 
 function Base.show(io::IO, s::PerturbedEquilibriumState)
     print(io, "PerturbedEquilibriumState(", _forcing_label(s), ", ", _plural(length(s.response.rational_psi), "resonant surface"))
-    isempty(s.chirikov_parameter) || print(io, ", max Chirikov = ", _fmt(maximum(s.chirikov_parameter)))
+    chirikov = _shown_resonances(s).chirikov
+    isempty(chirikov) || print(io, ", max Chirikov = ", _fmt(maximum(chirikov)))
     return print(io, ")")
 end
 
@@ -300,14 +340,15 @@ function Base.show(io::IO, ::MIME"text/plain", s::PerturbedEquilibriumState)
         _row(io, "Energy", "vacuum $(_fmt(s.vacuum_energy)) J, surface $(_fmt(s.surface_energy)) J, plasma $(_fmt(s.plasma_energy)) J")
         _row(io, "Torque", "$(_fmt(s.toroidal_torque)) N·m (boundary response; not the KineticForces NTV torque)")
     end
-    if isempty(s.island_half_width)
+    res = _shown_resonances(s)
+    if isempty(res.hw)
         _row(io, "Resonances", _missing_coupling_note(r))
     else
-        _row(io, "Resonances", _list(_resonances(r)))
-        _row(io, "|b̄_res| [T]", _list(_fmt.(abs.(s.resonant_area_weighted_field))))
+        _row(io, "Resonances", _list(_resonances(r)) * res.tag)
+        _row(io, "|b̄_res| [T]", _list(_fmt.(abs.(res.field))))
         isempty(s.penetrated_area_weighted_field) || _row(io, "|b̄_pen| [T]", _list(_fmt.(abs.(s.penetrated_area_weighted_field))))
-        _row(io, "Island w/2 [ψ_N]", _list(_fmt.(s.island_half_width)))
-        _row(io, "Chirikov", "max $(_fmt(maximum(s.chirikov_parameter)))")
+        _row(io, "Island w/2 [ψ_N]", _list(_fmt.(res.hw)))
+        _row(io, "Chirikov", "max $(_fmt(maximum(res.chirikov)))")
     end
     isempty(s.dominant_forcing_overlap) || _row(io, "Dominant", "overlap with mode 1 = $(_fmt(abs(first(s.dominant_forcing_overlap)))) T")
     _row(io, "Profiles", s.xi_modes === nothing ? "not computed" : "ξ, b on $(length(s.psi_grid)) ψ nodes")
