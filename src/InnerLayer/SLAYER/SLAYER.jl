@@ -25,7 +25,8 @@ using ...Utilities.NeoclassicalResistivity
 using ...Utilities.NeoclassicalResistivity: NeoResistivityModel, SpitzerModel,
     SpitzerHarmModel, SauterNeoModel, RedlNeoModel,
     coulomb_log_e, eta_spitzer, tau_ee_spitzer_harm, eta_spitzer_harm,
-    trapped_fraction_eps, nu_star_e, eta_neoclassical
+    nu_star_e, eta_neoclassical
+using ...Utilities.TrappedFraction: trapped_fraction_eps
 
 """
     SLAYERModel(; variant=:fitzpatrick, P_perp_model=:D_perp, D_c_type=:none, D_R=nothing, D_geo=nothing, chi_perp_Dc=nothing,
