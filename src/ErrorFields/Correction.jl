@@ -63,7 +63,7 @@ The currents a set of arrays needs to correct one error field, and what is left:
 dominant-mode factor, the minimum-current dominant-mode solution, and the joint least-squares factors
 that minimize the resonant field `C·(b̃_source + Σ_k f_k b̃_k)` over every rational surface, with the
 resonant field left after each. Every input is a [`CoilOverlap`](@ref), so any geometry can be a source
-or an array. The `h5path` form takes names among the run's coil sets (or `coil_sets` when given) and
+or an array. The `h5path` form takes names among the coil sets stored in the run (or `coil_sets` when given) and
 evaluates them on the run's control surface. See [`uncorrectable_probability`](@ref) for the
 NTV-limited counterpart.
 """
@@ -96,7 +96,7 @@ end
 function correction_requirement(h5path::AbstractString, source_name::AbstractString, array_names::AbstractVector{<:AbstractString}; mode::Int=1,
     coil_sets=nothing, psi_low::Real=0.0, psi_high::Real=PerturbedEquilibrium.CORE_PSI_HIGH, kwargs...)
     ctx = ResonantDriveContext(h5path; psi_low, psi_high, kwargs...)
-    sets = coil_sets === nothing ? ForcingTerms.load_coil_sets(ctx.cfg, 1; equil=ctx.equil) : collect(coil_sets)
+    sets = coil_sets === nothing ? coil_snapshot(h5path) : collect(coil_sets)
     by_name = Dict(cs.name => cs for cs in sets)
     pick(nm) = haskey(by_name, nm) ? by_name[nm] : throw(ArgumentError("no coil set named \"$nm\" (have $(join(sort(collect(keys(by_name))), ", ")))"))
     overlaps = coil_overlaps(ctx, vcat([pick(source_name)], [pick(nm) for nm in array_names]); mode)

@@ -418,12 +418,7 @@ function tolerance_scan(h5path::AbstractString; scales::AbstractVector{<:Real}, 
     ts = read_tolerance_snapshot(h5path)
     ts === nothing && throw(ArgumentError("$h5path carries no tolerance snapshot (the run named no tolerance_file)"))
     table = without_coils(sensitivity_table(h5path; psi_low, psi_high, mode), excluded_coil_names(h5path))
-    coil_sets, _ = h5open(h5path, "r") do f
-        haskey(f, "Input/RawInputs/Coils") || throw(ArgumentError("$h5path has no Input/RawInputs/Coils snapshot"))
-        sets = CoilSet[]
-        ForcingTerms.load_coils_from_h5_group!(sets, f["Input/RawInputs/Coils"])
-        sets, nothing
-    end
+    coil_sets = coil_snapshot(h5path)
     n = scaling_toroidal_mode(h5path)
     sc = threshold_scaling(; n, year=risk_ctrl.year, dataset=risk_ctrl.dataset, fit=risk_ctrl.fit)
     scen = ScenarioParameters(h5path; n_e)

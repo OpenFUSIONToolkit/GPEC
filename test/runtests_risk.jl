@@ -115,7 +115,7 @@ using Statistics
         # Columns are abs_delta_shift_per_mm, abs_delta_tilt_per_deg, abs_delta_rim_per_mm; this coil has no
         # tilt sensitivity, so the last two are zero.
         table = EF.SensitivityTable(["a"], 1, [0.0im], ComplexF64[S; -im*S; 0.0;;], zeros(ComplexF64, 3, 1),
-            [S], [0.0], [0.0], zeros(2, 1), zeros(2, 1))
+            [S], [0.0], [0.0], zeros(2, 1), zeros(2, 1), [1])
         ts = EF.parse_tolerance_toml("[[ErrorFields.coil]]\nname = \"a\"\nshift_tol_mm = 1.0\nradial_shape = \"flat\"\n")
         sets = [FT.make_pf_hoop(; radius=1.5, height=0.0, name="a")]
         mc_ctrl = EF.MonteCarloControl(; nsample=100_000, nbatch=2, seed=7, nbins=200)
@@ -157,7 +157,7 @@ using Statistics
         S = 0.2
         σ = 1e-3
         a = S * σ
-        table = EF.SensitivityTable(["a"], 1, [0.0im], ComplexF64[S; -im*S; 0.0;;], zeros(ComplexF64, 3, 1), [S], [0.0], [0.0], zeros(2, 1), zeros(2, 1))
+        table = EF.SensitivityTable(["a"], 1, [0.0im], ComplexF64[S; -im*S; 0.0;;], zeros(ComplexF64, 3, 1), [S], [0.0], [0.0], zeros(2, 1), zeros(2, 1), [1])
         ts = EF.parse_tolerance_toml("[[ErrorFields.coil]]\nname = \"a\"\nshift_tol_mm = 0.0\nshift_sigma_mm = $(1e3 * σ)\n")
         sets = [FT.make_pf_hoop(; radius=1.5, height=0.0, name="a")]
         ctrl = EF.MonteCarloControl(; nsample=400_000, nbatch=10, seed=21, nbins=300)

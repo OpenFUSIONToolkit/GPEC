@@ -42,6 +42,11 @@ end
 `forcing_data_format = "coil"` computes the field from coil geometry: the plasma boundary is sampled on an `mtheta_coil × nzeta_coil` grid, the Biot–Savart field of every coil set is evaluated there, projected onto the normal flux and Fourier decomposed.
 The toroidal angle of each observation point includes the straight-field-line offset ``\nu(\psi, \theta)`` and the helicity ``\mathrm{sign}(B_T)\,\mathrm{sign}(I_p)`` of the equilibrium, without which the decomposition would be wrong.
 Each `[[ForcingTerms.coil_set]]` block supplies one coil set, selected by `source`; shifts and tilts (`shiftx/y/z`, `tiltx/y/z`, `n_tilt`, …) apply to every source, which is what the [Error Fields](error_fields.md) stage sweeps.
+`n_tilt` (default: the lowest n of the run) sets the toroidal shape of the in-plane shifts and tilts: 0 is a rigid shift with no tilt, 1 a rigid tilt with the radial part of a rigid shift, and n ≥ 2 an n-fold distortion.
+For n ≥ 2 the shift is a radial displacement ``\delta R = \Delta x \cos n\phi + \Delta y \sin n\phi`` and the tilt a vertical one, ``\delta z = A_y \cos n\phi + A_x \sin n\phi`` on a planar coil, where ``A = R\,\theta`` is the rim displacement of the tilt (`tilt_in_meters = true` gives ``A`` directly): `tilty` and `tiltx` are the two orthogonal phases of a pure harmonic n, and ``A`` is both its amplitude and the peak displacement.
+So `tiltx = [2.0]` on the hoop above is a rigid 2° tilt in an n = 1 run and a 63 mm two-fold saddle in an n = 2 run.
+`shiftz` and `tiltz` stay a rigid vertical shift and a rigid clocking about the coil's centre at every n, so every n has the same six inputs.
+φ is the angle about each conductor's own centre, so these are harmonics of the machine angle only for coils centred on the machine axis; for off-axis conductors such as window panes, set `rotation_center_x = rotation_center_y = 0`.
 From `examples/DIIID-like_ideal_example/gpec.toml` (the first block) and the other sources:
 
 ```toml

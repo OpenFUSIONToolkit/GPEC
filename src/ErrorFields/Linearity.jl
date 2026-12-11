@@ -6,7 +6,7 @@
 Field names follow the ErrorFields result grammar `<quantity>[_instance][_efc][_statistic][_unit]` (see the manual's
 "Result names"); every field name is also its HDF5 dataset name.
 
-The linear sensitivity model against finite rigid displacements, one row per coil set (or
+The linear sensitivity model against finite displacements, one row per coil set (or
 coherent group), degree of freedom, scale and sign. Vectors are all `[nrow]`.
 
 ## Fields
@@ -40,7 +40,7 @@ end
     linearity_check(h5path; scales=(1.0, 2.0), mode=1, psi_low=0.0, psi_high=CORE_PSI_HIGH, ctrl=ErrorFieldsControl(), kwargs...) -> LinearityCheck
 
 Compare the linear overlap model of [`sensitivity_table`](@ref) with the overlap recomputed for finite
-displacements: each toleranced coil set is shifted and tilted in-plane by `±scale × tolerance` (a
+displacements: each toleranced coil set is shifted and tilted in-plane (rigidly or n-fold, as the taps were) by `±scale × tolerance` (a
 cylinder coil's tilt range is `atan(shift_tol / half_height)`), and each coherent group is shifted and
 rigidly rotated about its pivot. Include the largest scale a tolerance scan will use. Costs one
 Biot–Savart pass per row. The file form rebuilds its inputs from `gpec.h5`.
@@ -82,7 +82,7 @@ function linearity_check(ctx::ResonantDriveContext, coil_sets::AbstractVector{Co
         for (k, tol, M) in ((:shift, t.shift_tol_m, S), (:tilt, tilt_tol, T)), a in 1:2, s in scales, sgn in (-1, 1)
             Δ = sgn * s * tol
             Δ == 0 && continue
-            record!(t.name, k, a, s, Δ, δ0, δ0 + M[a, i] * Δ, overlap(_rigidly_perturbed(cs, k, a, Δ, pivot)))
+            record!(t.name, k, a, s, Δ, δ0, δ0 + M[a, i] * Δ, overlap(_displaced(cs, k, a, Δ, pivot, table.distortion_harmonic[i])))
         end
     end
     for g in ts.groups
@@ -96,13 +96,13 @@ function linearity_check(ctx::ResonantDriveContext, coil_sets::AbstractVector{Co
             Δ == 0 && continue
             if k === :shift
                 lin = δ0 + sum(S[1, i] * Δ for i in idx)
-                act = sum(overlap(_rigidly_perturbed(cs, :shift, 1, Δ, nothing)) for cs in members)
+                act = sum(overlap(_displaced(cs, :shift, 1, Δ, nothing, table.distortion_harmonic[i])) for (cs, i) in zip(members, idx))
             else
                 # A rigid rotation about the pivot on the machine axis tilts each member and shifts it
                 # laterally by −h·θ, the term the Monte Carlo carries as R; the geometry pass does both at once.
                 θ = deg2rad(Δ)
                 lin = δ0 + sum(T[1, i] * Δ - (_set_center(set_of[g.members[j]])[3] - g.rotation_center_z_m) * S[2, i] * θ for (j, i) in enumerate(idx))
-                act = sum(overlap(_rigidly_perturbed(cs, :tilt, 1, Δ, pivot)) for cs in members)
+                act = sum(overlap(_displaced(cs, :tilt, 1, Δ, pivot, table.distortion_harmonic[i])) for (cs, i) in zip(members, idx))
             end
             record!(g.name, k, 1, s, Δ, δ0, lin, act)
         end

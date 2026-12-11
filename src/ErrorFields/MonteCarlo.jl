@@ -86,7 +86,7 @@ function apply_current_factors(table::SensitivityTable, ts::ToleranceSet)
     return SensitivityTable(copy(table.coil_names), table.mode, table.delta_as_designed .* f,
         scale_cols(table.shift_sensitivity_per_m), scale_cols(table.tilt_sensitivity_per_deg),
         table.abs_delta_shift_per_mm .* abs.(f), table.abs_delta_tilt_per_deg .* abs.(f), table.abs_delta_rim_per_mm .* abs.(f),
-        copy(table.cancelling_shift_m), copy(table.cancelling_tilt_deg))
+        copy(table.cancelling_shift_m), copy(table.cancelling_tilt_deg), copy(table.distortion_harmonic))
 end
 
 """
@@ -186,7 +186,8 @@ where `(Δ_c, θ_c)` is the coil's own draw (additive: independent shift and til
 [`sample_cylinder`](@ref)), `u_c`, `v_c` its Gaussian placement uncertainties, `(Δ_g, θ_g)` one
 draw shared by every member of coherent group `g` (groups with equal `phase_group` share the
 direction), `Δ_rot = −(z_m − z_pivot)·(θy_g + iθx_g)` the lateral shift a rigid rotation of the
-group about its pivot (in the sense `apply_transforms` uses) gives a member at height `z_m`, and
+group about its pivot (in the sense `apply_transforms` uses) gives a member at height `z_m` (for n-fold sets, the
+same rotation of each poloidal cross-section modulated by the n-fold phase, so `S` there is the elongation), and
 `δ_other` the unattributed budget with a random direction. `S·Δ` means `S_x·real(Δ) + S_y·imag(Δ)`.
 The corrected histogram divides every correctable term (coils and groups not listed as
 uncorrectable, and the unattributed budget) by `efc_factor`.
@@ -262,13 +263,21 @@ function _monte_carlo_inputs(h5path::AbstractString; psi_low::Real, psi_high::Re
     ts = read_tolerance_snapshot(h5path)
     ts === nothing && throw(ArgumentError("$h5path carries no tolerance snapshot (the run named no tolerance_file)"))
     table = without_coils(sensitivity_table(h5path; psi_low, psi_high, mode), excluded_coil_names(h5path))
-    coil_sets = h5open(h5path, "r") do f
+    return table, ts, coil_snapshot(h5path)
+end
+
+"""
+    coil_snapshot(h5path) -> Vector{CoilSet}
+
+The coil geometry a run used, with its shifts, tilts and n-fold distortions applied, from `Input/RawInputs/Coils`.
+"""
+function coil_snapshot(h5path::AbstractString)
+    return h5open(h5path, "r") do f
         haskey(f, "Input/RawInputs/Coils") || throw(ArgumentError("$h5path has no Input/RawInputs/Coils snapshot"))
         sets = CoilSet[]
         ForcingTerms.load_coils_from_h5_group!(sets, f["Input/RawInputs/Coils"])
         sets
     end
-    return table, ts, coil_sets
 end
 
 # One sample: returns (correctable, uncorrectable) complex overlaps. `phases` is scratch for
@@ -353,8 +362,10 @@ function _resolve_terms(table::SensitivityTable, ts::ToleranceSet, coil_sets::Ve
     p_radial = ones(n)
     model = fill(_ADDITIVE, n)
     z_top = zeros(n)
+    nfold(nm) = table.distortion_harmonic[index[nm]] > 1
     for t in ts.coils
         i = index[t.name]
+        t.tolerance_model == "cylinder" && nfold(t.name) && throw(ArgumentError(_cylinder_nfold_message(t.name)))
         active(t.name) || continue
         cs = set_of[t.name]
         shift_tol[i] = scale_of(t.name) * t.shift_tol_m
@@ -386,6 +397,7 @@ function _resolve_terms(table::SensitivityTable, ts::ToleranceSet, coil_sets::Ve
     labels = unique(g.phase_group for g in kept)
     phase_index = [findfirst(==(g.phase_group), labels) for g in kept]
     for (gi, g) in enumerate(kept)
+        g.tolerance_model == "cylinder" && any(nfold, g.members) && throw(ArgumentError(_cylinder_nfold_message(g.name)))
         for m in g.members
             i = index[m]
             h = _set_center(set_of[m])[3] - g.rotation_center_z_m
@@ -406,6 +418,10 @@ function _resolve_terms(table::SensitivityTable, ts::ToleranceSet, coil_sets::Ve
     groups = _GroupTerms(gSx, gSy, gTx, gTy, gRx, gRy, g_shift, g_tilt, g_p, g_model, g_ztop, phase_index, length(labels), g_corr)
     return coils, groups
 end
+
+_cylinder_nfold_message(name) =
+    "\"$name\" uses the cylinder tolerance model, which describes a rigid lean of the coil's axis line, but its sensitivities " *
+    "are n-fold distortions (an n ≥ 2 run). Give its tolerance as shift_tol_m and tilt_tol (the elongation and saddle amplitudes)."
 
 # Worst-case alignment bound used to size the histogram: every term at its tolerance edge and in
 # phase. Gaussian uncertainties enter at _WORST_CASE_SIGMA standard deviations, not a hard limit.
