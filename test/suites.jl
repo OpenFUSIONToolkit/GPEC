@@ -1,6 +1,8 @@
 # Keep the full suite order while assigning each file to exactly one CI group.
 const TEST_SUITES = [
     "runtests_utilities.jl" => "core",
+    "runtests_trapped_fraction.jl" => "core",
+    "runtests_bootstrap_current.jl" => "core",
     "runtests_fouriertransforms.jl" => "core",
     "runtests_vacuum.jl" => "core",
     "runtests_equil.jl" => "core",
@@ -48,6 +50,7 @@ const TEST_SUITES = [
     "runtests_dispersion_winding.jl" => "errorfields",
     "runtests_dispersion_ggj.jl" => "errorfields",
     "runtests_critical_resonant_field.jl" => "errorfields",
+    "runtests_modified_rutherford.jl" => "errorfields",
     "runtests_slayer_runner.jl" => "errorfields",
     "runtests_kinetic.jl" => "core",
     "runtests_kinetic_validity.jl" => "core",

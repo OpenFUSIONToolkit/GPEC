@@ -34,6 +34,7 @@ foreach(r -> save_to_hdf5("gpec.h5", r), (pe, kf, ef, tear))
 | KineticForces | `[KineticForces]` | `kinetic_torque(pe, KineticForcesControl(; ...))` | `KineticForcesResult` |
 | ErrorFields | `[ErrorFields]` | `error_fields(resp, pe.coil_sets, CoilConfig(...); ...)` | `ErrorFieldsResult` |
 | Tearing | `[Tearing]` + `[SLAYER]`, `[GGJ]` or `[CCC]` | `solve(TearingProblem(ffs; ...), SLAYERModel() \| GGJModel() \| CCCModel(); config=TearingConfig(...))` | `TearingResult` |
+| Modified Rutherford equation | `[Tearing.ModifiedRutherford]` | `solve(ModifiedRutherfordProblem(ffs; ...))` | `ModifiedRutherfordResult` |
 
 The [Workflow](workflow.md) page describes what each stage computes; the module pages document the keywords, which are the deck keys of the matching section.
 

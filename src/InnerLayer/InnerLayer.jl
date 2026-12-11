@@ -42,7 +42,7 @@ model_name(::CCCModel{S}) where {S} = "ccc_$S"
 model_name(::SLAYERModel{S}) where {S} = "slayer_$S"
 
 export InnerLayerModel, InnerLayerParameters, InnerLayerResponse, solve_inner, solve_inner_profile, layer_response
-export layer_eta, layer_rho, layer_omega_E, layer_omega_star_e
+export layer_plasma, layer_eta, layer_rho, layer_omega_E, layer_omega_star_e
 export ToroidalLayer, ToroidalLayerModel, ToroidalLayerParameters
 export GGJ, GGJModel, GGJParameters
 export CCC, CCCModel, CCCParameters
