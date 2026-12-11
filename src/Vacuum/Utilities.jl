@@ -3,9 +3,12 @@
 """
     periodic_wrap(x, n) -> Int
 
-`mod1(x, n)` without a division. Only valid for `1 - n ≤ x ≤ 2n`.
+`mod1(x, n)` without a division. Only valid for `1 - n ≤ x ≤ 2n`, checked unless inlined under `@inbounds`.
 """
-@inline periodic_wrap(x::Int, n::Int) = x < 1 ? x + n : (x > n ? x - n : x)
+@inline function periodic_wrap(x::Int, n::Int)
+    @boundscheck 1 - n ≤ x ≤ 2n || throw(ArgumentError("periodic_wrap: x = $x outside [1 - n, 2n] for n = $n"))
+    return x < 1 ? x + n : (x > n ? x - n : x)
+end
 
 # cᵢ = 1/∏_{j≠i}(i - j) on the nodes 0:N-1, for every order up to 21 (factorial(21) overflows Int)
 const LAGRANGE_DENOMINATORS = ntuple(N -> ntuple(i -> (-1)^(N - i) / (factorial(i - 1) * factorial(N - i)), N), 21)
