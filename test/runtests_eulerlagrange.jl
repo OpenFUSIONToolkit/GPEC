@@ -327,9 +327,92 @@ end
         @test all(tol[:, 2, 2] .≈ 1e-14)
         @test FFS.column_abstol!(tol, u, 1e-6) === tol
         @test all(FFS.column_abstol(zeros(ComplexF64, 2, 2, 2), 1e-6) .> 0)
-        # Pin the defaults: every shipped deck sets both, so the harness would not catch a revert
-        @test Forward().renorm_threshold == 1e3
+        # Pin the defaults: the harness decks do not exercise them, so it would not catch a revert
+        @test Forward().renorm_threshold == 1e6
         @test Forward().save_interval == 1 && Riccati().save_interval == 1
+    end
+
+    @testset "grow_reduction_store! keeps the written records and doubles the capacity" begin
+        FFS = GeneralizedPerturbedEquilibrium.ForceFreeStates
+        mpert = 2
+        odet = FFS.OdeState(mpert, 10, 2, 1)
+        odet.ifix = 2
+        odet.fixstep[1:2] = [3, 6]
+        odet.sing_flag[1:2] = [false, true]
+        odet.zeroed_idx[2] = [1]
+        for ifix in 1:2
+            odet.fixfac[:, :, ifix] = ComplexF64[1 0.5im*ifix; 0 1]
+            odet.index[:, ifix] = [2, 1]
+        end
+        kept = (copy(odet.fixfac), copy(odet.index), copy(odet.fixstep), copy(odet.sing_flag), deepcopy(odet.zeroed_idx))
+
+        FFS.grow_reduction_store!(odet)
+        @test length(odet.fixstep) == 4 && size(odet.fixfac) == (mpert, mpert, 4) && size(odet.index) == (mpert, 4)
+        @test length(odet.sing_flag) == 4 && length(odet.zeroed_idx) == 4 && odet.numunorms_init == 4
+        @test length(FFS.grow_reduction_store!(FFS.OdeState(mpert, 10, 0, 1)).fixstep) == 1   # a zero capacity still grows
+        @test odet.fixfac[:, :, 1:2] == kept[1] && odet.index[:, 1:2] == kept[2] && odet.fixstep[1:2] == kept[3]
+        @test odet.sing_flag[1:2] == kept[4] && odet.zeroed_idx[1:2] == kept[5] && isempty(odet.zeroed_idx[3])
+
+        # A reduction past the initial capacity grows the store instead of dropping the record
+        intr = FFS.ForceFreeStatesInternal(; mpert=mpert, numpert_total=mpert)
+        ctrl = FFS.ForceFreeStatesControl(; algorithm=Forward(; renorm_threshold=10.0, numunorms_init=1))
+        odet = FFS.OdeState(mpert, 10, 1, 1)
+        odet.u[:, 1, 1] .= [1, 0]
+        odet.u[:, 2, 1] .= [0, 1]
+        for _ in 1:3
+            FFS.compute_solution_norms!(odet.u, odet, ctrl, intr, true)
+        end
+        @test odet.ifix == 3 && length(odet.fixstep) == 4 && all(odet.sing_flag[1:3])
+    end
+
+    @testset "move_start_off_rational! steps the start one standoff past a rational it lands on" begin
+        FFS = GeneralizedPerturbedEquilibrium.ForceFreeStates
+        intr = FFS.ForceFreeStatesInternal(; mpert=2, numpert_total=2)
+        intr.sing = [FFS.SingType(; psifac=p, q=q, q1=2.0, m=[m], n=[2]) for (p, q, m) in ((0.25, 1.5, 3), (0.50, 2.0, 4))]
+        intr.msing = 2
+        intr.psilim = 1.0
+        ctrl = FFS.ForceFreeStatesControl(; algorithm=Forward(), singfac_min=1e-4)
+        standoff = 1e-4 / (2 * 2.0)
+
+        intr.psilow = 0.25
+        @test (@test_logs (:warn, r"lands on the q=1.5000 rational surface") FFS.move_start_off_rational!(intr, ctrl)) ≈ 0.25 + standoff
+        intr.psilow = 0.50 - 0.5 * standoff   # inside the standoff, just short of the surface
+        @test (@test_logs (:warn, r"m/n = 4/2") FFS.move_start_off_rational!(intr, ctrl)) ≈ 0.50 + standoff
+        intr.psilow = 0.30                     # off every rational: untouched, no warning
+        @test (@test_logs FFS.move_start_off_rational!(intr, ctrl)) == 0.30
+        intr.psilow = 0.25                     # no standoff when singfac_min = 0: the start is left where it is
+        @test (@test_logs FFS.move_start_off_rational!(intr, FFS.ForceFreeStatesControl(; algorithm=Forward(), singfac_min=0.0))) == 0.25
+        intr.sing[2].q1 = 0.0                  # q' = 0 at a surface: an infinite standoff is skipped, not applied
+        intr.psilow = 0.50
+        @test (@test_logs FFS.move_start_off_rational!(intr, ctrl)) == 0.50
+        intr.sing[2].q1 = 2.0
+        intr.psilim = 0.50 + 0.5 * standoff    # the moved start would pass psilim: an error, not a silent move
+        @test_throws ErrorException FFS.move_start_off_rational!(intr, ctrl)
+
+        # Exactly one standoff short of a surface: the helper and the chunker agree at the rounded endpoint
+        intr = FFS.ForceFreeStatesInternal(; mpert=8, numpert_total=8, mlow=0, mhigh=7, psilim=1.0, msing=1)
+        intr.sing = [FFS.SingType(; psifac=0.75, q=1.5, q1=2.0, m=[3], n=[2])]
+        intr.psilow = 0.75 - standoff
+        @test (@test_logs (:warn,) FFS.move_start_off_rational!(intr, ctrl)) ≈ 0.75 + standoff
+        odet = FFS.OdeState(8, 10, 2, 1)
+        odet.psifac = intr.psilow
+        odet.ising_start = 1
+        @test length(FFS.chunk_el_integration_bounds(odet, ctrl, intr)) == 1
+
+        # Kinetic runs check the start against the kinetic surfaces passed in, not intr.sing
+        intr.psilow = 0.75
+        ksurf = FFS.SingType(; psifac=0.75 + 0.5 * standoff, q=1.5, q1=2.0, m=[3], n=[2])
+        @test (@test_logs (:warn,) FFS.move_start_off_rational!(intr, ctrl, [ksurf])) ≈ 0.75 + 1.5 * standoff
+    end
+
+    @testset "plasma_energy_matrix pivots on u₁" begin
+        # Graded columns: `u₂ / u₁` is off by ~0.15 here, the LU of u₁ by ~1e-16
+        FFS = GeneralizedPerturbedEquilibrium.ForceFreeStates
+        L = [i == j ? 1.0 + 0im : i > j ? 0.8cis(i + 2j) : 0.0im for i in 1:4, j in 1:4]
+        U1 = (L.*exp10.(range(110, 0; length=4))')[4:-1:1, :]
+        A = [cis(0.3i * j) / (i + j) for i in 1:4, j in 1:4]
+        W = A + A'
+        @test FFS.plasma_energy_matrix(cat(U1, W * U1; dims=3), 2.0) ≈ W / 4 rtol = 1e-12
     end
 
     @testset "compute_solution_norms!" begin
@@ -368,6 +451,16 @@ end
         odet.u[:, 2, 1] .= [1, 0]      # small norm
         GeneralizedPerturbedEquilibrium.ForceFreeStates.compute_solution_norms!(odet.u, odet, ctrl, intr, false)
         @test odet.new == true  # implies fixup ran
+
+        # Case 4b: a large norm spread with independent columns does not reduce; nearly parallel columns do
+        odet.new = false
+        odet.unorm0 = ones(intr.mpert)
+        odet.u[:, :, 1] .= [1e6 0; 0 1]
+        GeneralizedPerturbedEquilibrium.ForceFreeStates.compute_solution_norms!(odet.u, odet, ctrl, intr, false)
+        @test odet.new == false
+        odet.u[:, :, 1] .= [1 1; 0 1e-7]
+        GeneralizedPerturbedEquilibrium.ForceFreeStates.compute_solution_norms!(odet.u, odet, ctrl, intr, false)
+        @test odet.new == true
 
         # Case 5: Trigger fixup via sing_flag
         odet.new = false
