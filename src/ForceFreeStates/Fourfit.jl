@@ -64,6 +64,7 @@ rather than a transpose of the forward one. The `_adj` suffix marks those adjoin
     components of the kinetic energy and torque matrices, which have no ideal counterpart. R3 is the
     adjoint-side partner of R2.
   - `G_spline_adj` - adjoint-side Ḡ, Ḡ_adj = H_kin − C_adj†A_kin⁻¹C_kin.
+  - `axis_psi_c` - near-axis kinetic validity boundary ψ_c copied from `KineticMatrices` (0 when unsuppressed or synthetic).
 
 All nine reduced blocks are pre-computed per ψ by the FKG Schur complement
 (Logan 2015 Appendix C, Eqs C.1-C.11) so `sing_der!` can assemble the ODE right-hand side with
@@ -82,6 +83,7 @@ explicit (m−nq) factors instead of 1/(m−nq).
     R2_spline::S
     R3_spline::S
     G_spline_adj::S
+    axis_psi_c::Float64 = 0.0
 end
 
 """

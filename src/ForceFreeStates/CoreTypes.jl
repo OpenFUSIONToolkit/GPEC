@@ -94,8 +94,6 @@ Physical and workflow controls for a force-balance solve, together with its sele
   - `vac_flag::Bool` - Enable vacuum region calculation
   - `mtheta_vacuum::Int` - Number of vacuum poloidal grid points (corresponds to `mtheta` in VacuumInput)
   - `nzeta_vacuum::Int` - Number of vacuum toroidal grid points (corresponds to `nzeta` in VacuumInput3D)
-  - `frobenius_psi_max::Float64` - Largest starting ψ_N at which the opt-in diagonal Frobenius start is used; default `0` always uses the fixed start U₁ = 0, U₂ = I. The
-    Frobenius start is currently unreliable (warns when used); leave at 0 unless testing it.
   - `nn_low::Int` - Lower bound for toroidal modes
   - `nn_high::Int` - Upper bound for toroidal modes
   - `delta_mlow::Int` - Expands lower bound of Fourier harmonics by delta_mlow
@@ -129,6 +127,8 @@ Physical and workflow controls for a force-balance solve, together with its sele
     peak by hand. Δ' then depends on where the peak falls in the edge band. Default `false`.
   - `write_el_matrices::Bool` - Write the ideal (and on a kinetic run, kinetic) Euler-Lagrange matrices on the ψ grid to `ForceFreeStates/EulerLagrangeMatrices`; scales
     as numpert_total²·npsi and dominates the file size. Default `false`.
+  - `axis_init::String` - Axis boundary condition at `ψ₀`: `"variational"` (default, Schur-complement core cap on `[0, ψ₀]`) or `"unit"` (fixed start `U₁ = 0, U₂ = I`).
+  - `axis_cap_order::Int` - Interior Jacobi bubble order `P ∈ 0:4` for the variational core cap (default `1`; `P = 0` uses no interior bubbles so `core_nneg == 0`).
 """
 @kwdef struct ForceFreeStatesControl{A<:AbstractIntegrator}
     algorithm::A = Riccati()
@@ -154,15 +154,20 @@ Physical and workflow controls for a force-balance solve, together with its sele
     truncate_at_dW_peak::Bool = false
     write_el_matrices::Bool = false
 
-    frobenius_psi_max::Float64 = 0.0
+    axis_init::String = "variational"
+    axis_cap_order::Int = 1
 end
 
 ForceFreeStatesControl(algorithm::A, fields...) where {A<:AbstractIntegrator} = ForceFreeStatesControl{A}(algorithm, fields...)
 
-# Galerkin solves from the fixed start on the full domain, so the start and edge-truncation controls must keep their defaults.
+# Validate cross-integrator options; Galerkin solves on the full domain, so edge-truncation controls must keep their defaults.
 function validate_algorithm(ctrl::ForceFreeStatesControl)
+    ctrl.axis_init in ("unit", "variational") ||
+        throw(ArgumentError("`axis_init` must be \"variational\" or \"unit\" (got $(repr(ctrl.axis_init)))."))
+    0 <= ctrl.axis_cap_order <= 4 ||
+        throw(ArgumentError("`axis_cap_order` must be in 0:4 (got $(ctrl.axis_cap_order))."))
     if ctrl.algorithm isa Galerkin
-        for (name, default) in ((:frobenius_psi_max, 0.0), (:truncate_at_dW_peak, false), (:dW_edge_scan_start, 0.99))
+        for (name, default) in ((:truncate_at_dW_peak, false), (:dW_edge_scan_start, 0.99))
             getfield(ctrl, name) == default || throw(ArgumentError("Galerkin does not support non-default `$name`."))
         end
     end

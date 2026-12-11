@@ -35,7 +35,21 @@ function gal_make_arrays!(ws::GalWorkspace, ctrl::ForceFreeStatesControl, equil,
     end
 
     edge_mat = copy(ws.intvl[msing+1].cells[ws.nx].mat)
-    gal_set_boundary!(ws, mpert, nothing)
+    W_cap = nothing
+    if ctrl.axis_init == "variational"
+        psi0 = ws.intvl[1].cells[1].x[1]
+        cap = compute_axis_cap(mats, profiles, intr, psi0; P=ctrl.axis_cap_order)
+        if cap.guarded
+            @warn "Variational axis cap disabled in Galerkin at ψ_N = $(round(psi0; sigdigits=4)) ($(_axis_cap_guard_message(cap.guard_reason))); " *
+                  "falling back to fixed Dirichlet axis BC."
+        elseif cap.W_cap === nothing
+            @warn "Variational axis cap interior block is singular in Galerkin at ψ_N = $(round(psi0; sigdigits=4)); " *
+                  "falling back to fixed Dirichlet axis BC."
+        else
+            W_cap = cap.W_cap
+        end
+    end
+    gal_set_boundary!(ws, mpert, nothing; W_cap=W_cap)
     gal_assemble_mat!(ws, mpert)
     gal_assemble_rhs!(ws, mpert)
     return edge_mat
@@ -51,7 +65,7 @@ solution, which gives the free-boundary Δ′.
 function gal_vacuum_edge_solve(ws::GalWorkspace, edge_mat::Array{ComplexF64,4}, wv_edge::Matrix{ComplexF64}, mpert::Int)
     msing = length(ws.intvl) - 1
     ws.intvl[msing+1].cells[ws.nx].mat .= edge_mat
-    gal_set_boundary!(ws, mpert, wv_edge; nef=0)
+    gal_set_boundary!(ws, mpert, wv_edge; nef=0, set_axis=false)
     fill!(ws.mat, 0)
     gal_assemble_mat!(ws, mpert)
     sol = ws.rhs[:, 1:(2msing)]
@@ -228,7 +242,7 @@ function gal_scaled_lu_solve!(mat::Matrix{ComplexF64}, sol::AbstractVecOrMat{Com
     n = size(mat, 2)
     off = kl + ku + 1  # band row holding the diagonal
     d = [iszero(mat[off, j]) ? 1.0 : 1 / sqrt(abs(mat[off, j])) for j in 1:n]
-    for j in 1:n, i in max(1, j - ku):min(n, j + kl)
+    for j in 1:n, i in max(1, j-ku):min(n, j+kl)
         mat[off+i-j, j] *= d[i] * d[j]
     end
     sol .*= d
@@ -355,18 +369,18 @@ function gal_cholesky_solve!(mat::Matrix{ComplexF64}, sol::AbstractVecOrMat{Comp
     n = size(mat, 2)
     off = 2kl + 1
     a(i, j) = mat[off+i-j, j]
-    band(i) = max(1, i - kl):min(n, i + kl)
+    band(i) = max(1, i-kl):min(n, i+kl)
     fixed = [all(j == i ? a(i, j) == 1 : iszero(a(i, j)) for j in band(i)) for i in 1:n]
     for j in 1:n
         isfinite(a(j, j)) || return false
-        for i in (j+1):min(n, j + kl)
+        for i in (j+1):min(n, j+kl)
             isfinite(a(i, j)) && isfinite(a(j, i)) || return false
             fixed[i] || fixed[j] ||
                 abs(a(i, j) - conj(a(j, i))) <= 1e-10 * sqrt(abs(a(i, i))) * sqrt(abs(a(j, j))) || return false
         end
     end
     ab = zeros(ComplexF64, kl + 1, n)
-    for j in 1:n, i in j:min(n, j + kl)
+    for j in 1:n, i in j:min(n, j+kl)
         ab[1+i-j, j] = fixed[i] || fixed[j] ? (i == j ? one(ComplexF64) : zero(ComplexF64)) : a(i, j)
     end
     gal_zpbtrf!(ab, kl) || return false

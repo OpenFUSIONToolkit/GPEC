@@ -42,7 +42,8 @@ const _MOVED_KEYS = Dict{String,Dict{String,String}}(
         ("gal_$k" => "moved to [Galerkin] as $k" for k in ("nx", "nq", "pfac", "dx0", "dx1", "dx2", "cutoff", "tol", "gnstep",
             "dx1dx2_flag", "edge_onesided"))...,
         "gal_rpec_flag" => "removed: Δ_EF is always computed",
-        "gal_sing_order_ceiling" => "moved to [Galerkin] as frobenius_order_ceiling"),
+        "gal_sing_order_ceiling" => "moved to [Galerkin] as frobenius_order_ceiling",
+        "frobenius_psi_max" => "replaced by axis_init (\"variational\" or \"unit\") and axis_cap_order"),
     "Galerkin" => Dict{String,String}(k => "removed: Δ_EF is always computed" for k in ("rpec_flag", "error_field_response")),
     "Riccati" => Dict{String,String}("error_field_response" => "removed: Δ_EF is always computed"),
     "Match" => Dict{String,String}("ideal" => "removed: a Galerkin solve is the ideal solution"),
@@ -135,7 +136,7 @@ _deck_value(::Type{Vector{T}}, v::AbstractVector) where {T} = convert(Vector{T},
 # The keyword fields of struct `T` with their types (a type parameter becomes `Any`), less `exclude`.
 function _struct_fields(T::Type, exclude=())
     S = Base.unwrap_unionall(T)
-    return Dict{Symbol,Any}(f => (t = fieldtype(S, f); t isa Type ? t : Any) for f in fieldnames(S) if !(f in exclude))
+    return Dict{Symbol,Any}(f => (t=fieldtype(S, f); t isa Type ? t : Any) for f in fieldnames(S) if !(f in exclude))
 end
 
 """
@@ -668,7 +669,8 @@ function deck_sections(pe::PerturbedEquilibrium.PerturbedEquilibriumState)
     sections = Dict{String,Any}("PerturbedEquilibrium" => table)
     forcing === nothing && return sections
     sections["ForcingTerms"] =
-        forcing isa ForcingTerms.RMPSource && forcing.scale == 1 ? _forcing_table(forcing.ctrl) :
+        forcing isa ForcingTerms.RMPSource && forcing.scale == 1 &&
+        (forcing.ctrl.forcing_data_format != "coil" || !isempty(forcing.ctrl.coil_sets_raw)) ? _forcing_table(forcing.ctrl) :
         Dict{String,Any}("forcing_data_format" => "hdf5", "forcing_data_file" => _RECORDED_FORCING)
     return sections
 end

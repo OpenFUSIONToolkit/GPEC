@@ -547,7 +547,7 @@ end
         @test length(odet.unorm0) == numpert_total
     end
 
-    @testset "axis start defaults to the fixed initialization" begin
+    @testset "axis start defaults to the variational core cap" begin
         FFS = GeneralizedPerturbedEquilibrium.ForceFreeStates
         ex = joinpath(@__DIR__, "test_data", "regression_solovev_ideal_example")
         inputs = TOML.parsefile(joinpath(ex, "gpec.toml"))
@@ -573,24 +573,25 @@ end
             odet = FFS.OdeState(intr.numpert_total, ctrl.algorithm.numsteps_init, ctrl.algorithm.numunorms_init, intr.msing)
             return odet, ctrl, mats, equil, intr
         end
-        # The default threshold is 0: near the axis the fixed start is used, with no warning.
+        # Default uses variational core cap (order 1) silently with Hermitian W_cap = U₂ U₁⁻¹.
         odet, ctrl, mats, equil, intr = axis_state(1e-4)
-        @test ctrl.frobenius_psi_max == 0
+        @test ctrl.axis_init == "variational"
+        @test ctrl.axis_cap_order == 1
         @test_logs FFS.initialize_el_at_axis!(odet, ctrl, mats, equil.profiles, intr)
-        @test iszero(odet.u[:, :, 1]) && odet.u[:, :, 2] ≈ I
-        # A start above a positive threshold uses the fixed start, still with no warning.
-        odet, ctrl, mats, equil, intr = axis_state(0.3; frobenius_psi_max=0.01)
-        @test_logs FFS.initialize_el_at_axis!(odet, ctrl, mats, equil.profiles, intr)
-        @test iszero(odet.u[:, :, 1]) && odet.u[:, :, 2] ≈ I
-        # Raising the threshold to cover the start opts into the Frobenius start and warns.
-        odet, ctrl, mats, equil, intr = axis_state(0.3; frobenius_psi_max=0.5)
-        @test_logs (:warn, r"Frobenius axis start") FFS.initialize_el_at_axis!(odet, ctrl, mats, equil.profiles, intr)
-        @test odet.u[:, :, 2] ≈ I
         @test any(!iszero, odet.u[:, :, 1])
-        # An explicit zero selects the fixed start silently even near the axis.
-        odet, ctrl, mats, equil, intr = axis_state(1e-4; frobenius_psi_max=0.0)
+        W_cap = odet.u[:, :, 2] / odet.u[:, :, 1]
+        @test norm(W_cap - W_cap') / norm(W_cap) < 1e-12
+        @test odet.core_nneg == 0
+        # Explicit unit start gives the fixed initialization silently.
+        odet, ctrl, mats, equil, intr = axis_state(1e-4; axis_init="unit")
         @test_logs FFS.initialize_el_at_axis!(odet, ctrl, mats, equil.profiles, intr)
         @test iszero(odet.u[:, :, 1]) && odet.u[:, :, 2] ≈ I
+        @test odet.core_nneg == 0
+        # Starting past an inner rational surface (q = 2) triggers Guard 1 and falls back to unit.
+        odet, ctrl, mats, equil, intr = axis_state(1e-4; qlow=2.2)
+        @test_logs (:warn, r"Variational axis start disabled") FFS.initialize_el_at_axis!(odet, ctrl, mats, equil.profiles, intr)
+        @test iszero(odet.u[:, :, 1]) && odet.u[:, :, 2] ≈ I
+        @test odet.core_nneg == 0
     end
 
     @testset "chunk_el_integration_bounds tests" begin
@@ -668,7 +669,7 @@ end
         function reverse_shear_pair(ε; a=3.0, psi0=0.4)
             intr = FFS.ForceFreeStatesInternal(; mpert=1, numpert_total=1)
             dpsi, q1 = sqrt(ε / a), 2 * sqrt(a * ε)
-            intr.sing = [FFS.SingType(; psifac=psi0 - dpsi, n=[1], m=[2], q=2.0, q1=-q1), FFS.SingType(; psifac=psi0 + dpsi, n=[1], m=[2], q=2.0, q1=q1)]
+            intr.sing = [FFS.SingType(; psifac=psi0 - dpsi, n=[1], m=[2], q=2.0, q1=(-q1)), FFS.SingType(; psifac=psi0 + dpsi, n=[1], m=[2], q=2.0, q1=q1)]
             intr.msing = 2
             intr.psilim = 1.0
             intr.mlow = 1

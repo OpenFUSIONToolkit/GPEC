@@ -355,9 +355,11 @@ include("display_check.jl")
         @test_throws ArgumentError solve(equil, forward; nn=1, ffs_kwargs..., integrator="riccati")
         @test_throws ArgumentError solve(equil, riccati; nn=1, ffs_kwargs..., nchunks=8)
         @test_throws ErrorException solve(equil, forward; nn=1, ffs_kwargs..., nn_low=2)
-        for (key, value) in ((:frobenius_psi_max, 0.1), (:truncate_at_dW_peak, true), (:dW_edge_scan_start, 0.9))
+        for (key, value) in ((:truncate_at_dW_peak, true), (:dW_edge_scan_start, 0.9))
             @test_throws ArgumentError solve(equil, Galerkin(); nn=1, ffs_kwargs..., (key => value,)...)
         end
+        @test_throws ArgumentError solve(equil, forward; nn=1, ffs_kwargs..., axis_init="bogus")
+        @test_throws ArgumentError solve(equil, forward; nn=1, ffs_kwargs..., axis_cap_order=5)
     end
 
     # Path of the first field where `a` and `b` differ (recursing into structs, arrays and
@@ -493,7 +495,7 @@ include("display_check.jl")
         ω_star_e = -sp.Q_e / sp.tauk                       # SLAYER's ω*ₑ (Q_e = −τ_k·ω*ₑ), the full mode's
         @test ω_star_e ≈ nn * IL.layer_omega_star_e(keq, [sing])[1] rtol = 1e-10
         # A linear residual's zero in the real lab frequency ω.
-        zero_of(f) = (f0 = f(0.0); -real(f0 / (f(1.0) - f0)))
+        zero_of(f) = (f0=f(0.0); -real(f0 / (f(1.0) - f0)))
         for Ω_E in (0.0, 2π * 3e3)
             # SLAYER scans Q_lab = τ_k·ω_lab (γ = 0); its layer sees ĝ = −i·(Q_lab + q_shift).
             slayer = DS.surface_coupling(slayer_model, sp, 0.0; q_shift=TR._q_shift(sp, Ω_E))
@@ -885,9 +887,9 @@ include("display_check.jl")
                 # The collision keys reach the torque path: a zero collisionality factor is the collisionless operator.
                 kf_with(kw...) =
                     kinetic_torque(reference.pe, GPEC.kinetic_forces_control(merge(ntv_deck, Dict("KineticForces" => merge(ntv_deck["KineticForces"], Dict{String,Any}(kw...))))))
-                t_zero = kf_with("nutype" => "zero").total.method_results["fgar"].total_torque
+                t_zero = kf_with("nutype"=>"zero").total.method_results["fgar"].total_torque
                 @test t_zero != reference.kinetic.total.method_results["fgar"].total_torque
-                @test t_zero ≈ kf_with("collisionality_factor" => 0.0).total.method_results["fgar"].total_torque rtol = 1e-6
+                @test t_zero ≈ kf_with("collisionality_factor"=>0.0).total.method_results["fgar"].total_torque rtol = 1e-6
                 @test kf.axis_psi_c == reference.kinetic.axis_psi_c
 
                 api_file = joinpath(dir, "api.h5")

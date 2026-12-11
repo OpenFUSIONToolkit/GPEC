@@ -64,7 +64,8 @@ records needed to undo it, and singular-surface asymptotic coefficients.
   - `u::Array{ComplexF64,3}` - Current solution, shape `(numpert_total, numpert_total, 2)`.
   - `ising_start::Int` - Index of the last singular surface inside the starting ψ.
   - `needs_crossing::Bool` - Whether a rational surface must be crossed after the current region.
-  - `nzero::Int` - Number of detected zero crossings of the critical eigenvalue.
+  - `core_nneg::Int` - Negative-eigenvalue count of the interior variational core cap `K_ii` on `[0, ψ₀]`.
+  - `nzero::Int` - Number of detected zero crossings of the critical eigenvalue (including `core_nneg`).
   - `new::Bool` - Whether the next norm call records fresh reference norms `unorm0`.
   - `unorm::Vector{Float64}` - Current solution-column norms.
   - `unorm0::Vector{Float64}` - Reference norms since the last reduction.
@@ -106,6 +107,7 @@ records needed to undo it, and singular-surface asymptotic coefficients.
     u::Array{ComplexF64,3} = zeros(ComplexF64, numpert_total, numpert_total, 2)
     ising_start::Int = 0
     needs_crossing::Bool = false
+    core_nneg::Int = 0
     nzero::Int = 0
 
     # Used for Gaussian reduction
@@ -283,6 +285,9 @@ function forward_eulerlagrange_integration(ctrl::ForceFreeStatesControl, equil::
 
     odet = OdeState(intr.numpert_total, ctrl.algorithm.numsteps_init, ctrl.algorithm.numunorms_init, intr.msing)
     initialize_el_at_axis!(odet, ctrl, mats, equil.profiles, intr)
+    # Seed the initial state at ψ₀ so u_store[:, :, :, 1] aligns with the axis boundary condition
+    odet.q = equil.profiles.q_spline(odet.psifac; hint=odet.spline_hint)
+    store_ode_data!(odet, odet.psifac, odet.u)
 
     chunks = chunk_el_integration_bounds(odet, ctrl, intr)
     bases = ctrl.kinetic === nothing ? asymptotic_bases(chunks, ctrl, equil, mats, intr) : nothing
@@ -290,7 +295,7 @@ function forward_eulerlagrange_integration(ctrl::ForceFreeStatesControl, equil::
     bases === nothing || foreach(((ising, basis),) -> intr.sing[ising].alpha = basis.right_series.alpha, pairs(bases))
 
     if verbose
-        @info "   ψ = $((@sprintf "%.3f" odet.psifac)),  q = $((@sprintf "%.3f" equil.profiles.q_spline(odet.psifac)))"
+        @info "   ψ = $((@sprintf "%.3f" odet.psifac)),  q = $((@sprintf "%.3f" odet.q))"
     end
 
     for chunk in chunks
@@ -318,7 +323,7 @@ function forward_eulerlagrange_integration(ctrl::ForceFreeStatesControl, equil::
     if verbose
         @info "Evaluating fixed-boundary stability criterion"
     end
-    odet.nzero = evaluate_stability_criterion!(odet, equil.profiles)
+    odet.nzero = odet.core_nneg + evaluate_stability_criterion!(odet, equil.profiles)
 
     # Undo Gaussian reduction to get true solution vectors
     transform_u!(odet, intr)
@@ -328,93 +333,12 @@ function forward_eulerlagrange_integration(ctrl::ForceFreeStatesControl, equil::
 end
 
 """
-    compute_axis_init(mats, profiles, intr, psi_low) -> (U1_init, U2_init)
+    initialize_el_at_axis!(odet, ctrl, mats, profiles, intr)
 
-Opt-in diagonal approximation to the axis Frobenius problem [Glasser Phys. Plasmas 2016 112506 Eq. 51],
-evaluated at finite `psi_low` rather than in the limit ψ → 0. Used only when `frobenius_psi_max` is
-positive and the integration starts at or below it.
-
-For each mode, forms the 2×2 diagonal block of ψ_low · M from the diagonal entries of F̄⁻¹, K̄, and Ḡ,
-discards mode coupling, and returns that block's eigenvector normalized so that U₂ = I (or U₁ = 1, U₂ = 0
-when the momentum component underflows). The component ratio does not scale as a positive power of
-`psi_low`. A negative Ḡ diagonal, including the m = 0 block, gives an imaginary conjugate pair, so the
-returned U₁ is non-real and which branch is stored follows the eigen-solver's column order.
-"""
-function compute_axis_init(mats::MatrixSplines, profiles::Equilibrium.ProfileSplines,
-    intr::ForceFreeStatesInternal, psi_low::Float64)
-    N = intr.numpert_total
-    hint = Ref(1)
-
-    F_lower = zeros(ComplexF64, N, N)
-    kmat = zeros(ComplexF64, N, N)
-    gmat = zeros(ComplexF64, N, N)
-    mats.ideal.F_spline_lower(vec(F_lower), psi_low; hint=hint)
-    mats.ideal.K_spline(vec(kmat), psi_low; hint=hint)
-    mats.ideal.G_spline(vec(gmat), psi_low; hint=hint)
-
-    # singfac[j] = 1 / (m_j − n_j · q) for each mode j
-    q0 = profiles.q_spline(psi_low; hint=hint)
-    singfac = vec(1.0 ./ ((intr.mlow:intr.mhigh) .- q0 .* (intr.nlow:intr.nhigh)'))
-
-    # F̄⁻¹ = (F_lower · F_lower')⁻¹ via the Cholesky factor
-    Finv = Matrix{ComplexF64}(I, N, N)
-    ldiv!(LowerTriangular(F_lower), Finv)
-    ldiv!(UpperTriangular(F_lower'), Finv)
-
-    U1_init = zeros(ComplexF64, N, N)
-    U2_init = Matrix{ComplexF64}(I, N, N)
-
-    for j in 1:N
-        sf = singfac[j]
-        fi = Finv[j, j]
-        k = kmat[j, j]
-        kd = conj(k)          # K̄†[j,j]
-        g = gmat[j, j]
-
-        # 2×2 ODE matrix block for mode j [Glasser 2016 Eq. 22-24, diagonal approximation]
-        m11 = -sf * fi * k
-        m12 = sf^2 * fi
-        m21 = g - kd * fi * k
-        m22 = sf * kd * fi
-
-        # Frobenius matrix A₀_j = ψ_low · M_j [Glasser 2016 Eq. 51]
-        #! format: off
-        F_eig = eigen([psi_low*m11  psi_low*m12;
-                       psi_low*m21  psi_low*m22])
-        #! format: on
-        eig_vals = F_eig.values
-        eig_vecs = F_eig.vectors
-
-        # Regular eigenvector: larger Re(a); if degenerate (m = 0), the one dominated by U₁
-        r1 = real(eig_vals[1])
-        r2 = real(eig_vals[2])
-        i_reg = if abs(r1 - r2) > Base.sqrt(Base.eps(Float64))
-            r1 > r2 ? 1 : 2
-        else
-            abs(eig_vecs[1, 1]) >= abs(eig_vecs[2, 1]) ? 1 : 2
-        end
-
-        v1, v2 = eig_vecs[1, i_reg], eig_vecs[2, i_reg]
-
-        # Normalize to U₂ = 1, or U₁ = 1, U₂ = 0 if v₂ ≈ 0
-        if abs(v2) > Base.sqrt(Base.eps(Float64)) * abs(v1)
-            U1_init[j, j] = v1 / v2
-        else
-            U1_init[j, j] = one(ComplexF64)
-            U2_init[j, j] = zero(ComplexF64)
-        end
-    end
-
-    return U1_init, U2_init
-end
-
-"""
-    initialize_el_at_axis!(odet::OdeState, ctrl::ForceFreeStatesControl, mats::MatrixSplines, profiles::Equilibrium.ProfileSplines, intr::ForceFreeStatesInternal)
-
-Initialize the OdeState at the axis start: `psifac`, `ising_start` and `u`.
-The default `ctrl.frobenius_psi_max = 0` uses the fixed start, U₁ = 0, U₂ = I, with no warning. The
-Frobenius start is used only when `frobenius_psi_max` is positive and the starting surface lies at or
-below it.
+Initialize `odet` at the starting flux surface `ψ₀ = max(intr.psilow, profiles.xs[1])`: sets
+`psifac`, `ising_start`, `core_nneg`, and `u`. Uses the variational core cap ([`compute_axis_cap`](@ref))
+when `ctrl.axis_init == "variational"`, falling back with a warning to the fixed unit start
+(`U₁ = 0, U₂ = I`) if an inner rational surface or active kinetic forces lie inside `[0, ψ₀]`.
 """
 function initialize_el_at_axis!(odet::OdeState, ctrl::ForceFreeStatesControl, mats::MatrixSplines,
     profiles::Equilibrium.ProfileSplines, intr::ForceFreeStatesInternal)
@@ -429,20 +353,30 @@ function initialize_el_at_axis!(odet::OdeState, ctrl::ForceFreeStatesControl, ma
         odet.ising_start = searchsortedfirst(getfield.(intr.sing, :psifac), odet.psifac) - 1
     end
 
-    fixed_start = odet.psifac > ctrl.frobenius_psi_max
-    if fixed_start
-        # U₁ = 0, U₂ = I: ξ^ψ = 0 at the starting surface [Glasser 2016 §VI]
-        for ipert in 1:intr.numpert_total
-            odet.u[ipert, ipert, 2] = 1
+    fill!(odet.u, zero(ComplexF64))
+    odet.core_nneg = 0
+
+    if ctrl.axis_init == "variational"
+        kinetic_active = !_kinetic_suppressed_at_axis(ctrl, mats, odet.psifac)
+        cap = compute_axis_cap(mats, profiles, intr, odet.psifac; P=ctrl.axis_cap_order, kinetic_active=kinetic_active)
+        if !cap.guarded
+            odet.u[:, :, 1] .= cap.U1
+            odet.u[:, :, 2] .= cap.U2
+            odet.core_nneg = cap.core_nneg
+            return nothing
         end
-    else
-        @warn "Frobenius axis start at ψ_N = $(round(odet.psifac; sigdigits=4)). " *
-              "This start is currently unreliable - use only if explicitly requested." *
-              "Set frobenius_psi_max = 0 for the fixed start (U₁ = 0, U₂ = I)."
-        U1_init, U2_init = compute_axis_init(mats, profiles, intr, odet.psifac)
-        odet.u[:, :, 1] .= U1_init
-        odet.u[:, :, 2] .= U2_init
+        reason = _axis_cap_guard_message(cap.guard_reason)
+        @warn "Variational axis start disabled at ψ_N = $(round(odet.psifac; sigdigits=4)) ($reason); " *
+              "falling back to unit start (U₁ = 0, U₂ = I)."
+    elseif ctrl.axis_init != "unit"
+        throw(ArgumentError("`axis_init` must be \"variational\" or \"unit\" (got $(repr(ctrl.axis_init)))."))
     end
+
+    # Fixed unit start: U₁ = 0, U₂ = I (ξ^ψ = 0 at ψ₀; Glasser 2016 §VI)
+    for ipert in 1:intr.numpert_total
+        odet.u[ipert, ipert, 2] = 1
+    end
+    return nothing
 end
 
 """
@@ -964,7 +898,7 @@ function transform_u!(odet::OdeState, intr::ForceFreeStatesInternal)
                     temp[ksol, jsol] = odet.fixfac[ksol, jsol, ifix]
                 end
             end
-            mul!(gauss_buffer, view(gauss, :, :, ifix), temp)
+            mul!(gauss_buffer, view(gauss,:,:,ifix), temp)
             gauss[:, :, ifix] .= gauss_buffer
         end
         # Drop the resonant solutions zeroed at an ideal crossing
@@ -978,7 +912,7 @@ function transform_u!(odet::OdeState, intr::ForceFreeStatesInternal)
     # Region i lies between fixups i-1 and i; its transform is the product of all later reductions
     transforms[:, :, end] .= identity
     for ifix in odet.ifix:-1:1
-        mul!(view(transforms, :, :, ifix), view(gauss, :, :, ifix), view(transforms, :, :, (ifix + 1)))
+        mul!(view(transforms,:,:,ifix), view(gauss,:,:,ifix), view(transforms,:,:,(ifix+1)))
     end
 
     jfix = 1
