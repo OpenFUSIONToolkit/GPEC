@@ -76,7 +76,7 @@ using TOML
                 "regression_tj_ideal_example";
                 ffs=Dict{String,Any}("dW_edge_scan_start" => 0.95),
                 sections=Dict{String,Any}(
-                    "ForcingTerms" => Dict{String,Any}("forcing_data_format" => "coil", "mtheta_coil" => 240, "nzeta_coil" => 32,
+                    "ForcingTerms" => Dict{String,Any}("mtheta_coil" => 240, "nzeta_coil" => 32,
                         "coil_set" => [Dict{String,Any}("name" => "hoop", "source" => "pf_hoop", "radius" => 12.0, "height" => 1.2,
                             "currents" => [2.0e3], "tiltx" => [3.0])]),
                     "PerturbedEquilibrium" => Dict{String,Any}("compute_singular_coupling" => true))
@@ -128,10 +128,10 @@ using TOML
             bare, solved = A.Equilibrium._surfaces(ret.equil), A.Equilibrium._surfaces(ret.ffs)
             @test all(q -> any(≈(q), bare.sing_q), solved.sing_q) && !isempty(bare.sing_q)
             @test plot_equilibrium_summary(ret.equil; n=2) isa Figure
-            # An RMPField draws its coil sources in 3D before any plasma; a mode table has no geometry to draw.
-            hoop = RMPField((name="hoop", source="pf_hoop", radius=12.0, height=1.2, currents=[2.0e3], tiltx=[3.0]))
+            # A ForcingField draws its coil sources in 3D before any plasma; a mode table has no geometry to draw.
+            hoop = ForcingField((name="hoop", source="pf_hoop", radius=12.0, height=1.2, currents=[2.0e3], tiltx=[3.0]))
             @test plot_sources(hoop) isa Figure && plot_sources(2hoop - 0.5im * hoop; color=:set) isa Figure
-            @test_throws A.REASONS[:coil_source] plot_sources(RMPField([GPEC.ForcingTerms.ForcingMode(; n=1, m=2, amplitude=1e-4)]))
+            @test_throws A.REASONS[:coil_source] plot_sources(ForcingField([GPEC.ForcingTerms.ForcingMode(; n=1, m=2, amplitude=1e-4)]))
             # A summary none of whose panels this run supplies is listed as unavailable, and says so when called.
             @test occursin("✗ plot_error_field_summary", repr(MIME"text/plain"(), available_plots(h5)))
             @test_throws A.REASONS[:ef_sensitivities] plot_error_field_summary(h5)
@@ -167,7 +167,7 @@ using TOML
                 edit=d -> (d["ForceFreeStates"]["integrator"] = "Riccati"; d["Riccati"] = delete!(pop!(d, "Forward"), "renorm_threshold")),
                 sections=Dict{String,Any}(
                     "Match" => Dict{String,Any}("eta" => 1e-7, "rho" => 3e-7, "rotation" => 1.0),
-                    "ForcingTerms" => Dict{String,Any}("forcing_data_format" => "coil", "mtheta_coil" => 240, "nzeta_coil" => 32,
+                    "ForcingTerms" => Dict{String,Any}("mtheta_coil" => 240, "nzeta_coil" => 32,
                         "coil_set" => [Dict{String,Any}("name" => "hoop", "source" => "pf_hoop", "radius" => 12.0, "height" => 1.2,
                             "currents" => [2.0e3], "tiltx" => [3.0])]),
                     "PerturbedEquilibrium" => Dict{String,Any}("compute_singular_coupling" => true))

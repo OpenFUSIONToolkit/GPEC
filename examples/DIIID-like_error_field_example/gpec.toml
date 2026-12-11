@@ -70,10 +70,8 @@ eulerlagrange_tolerance = 1e-10 # Relative tolerance for ODE integration of Eule
 save_interval = 1              # Save every Nth ODE step (1=all). Always saves near rational surfaces.
 
 [ForcingTerms]
-forcing_data_format = "coil"            # Format: "ascii", "hdf5", or "coil" (Biot-Savart from 3D wires)
 machine = "d3d"                         # Geometry prefix; resolves to bundled coil_geometries/d3d_*.dat
 mtheta_coil = 480                       # Poloidal grid for boundary B·n̂ evaluation
-nzeta_coil = 32                         # Toroidal grid (0 = auto = 32·n)
 
 [[ForcingTerms.coil_set]]
 name = "c"                              # Coil set; resolves to coil_geometries/d3d_c.dat (DIII-D C-coil, 6 coils): the nominal n=1 source
@@ -210,8 +208,6 @@ compute_singular_coupling = true        # Compute singular layer coupling metric
 regularization_width = 0.05             # Regularization width for singular surfaces (0 = disabled)
 
 [ErrorFields]
-fd_step_shift_m = 1e-3                  # Central-difference step for the rigid shifts [m]
-fd_step_tilt_deg = 0.1                  # Central-difference step for the rigid tilts [degrees]
 rotation_center = "conductor"           # Tilt pivot: each conductor's own centre ("conductor") or the whole set's ("set")
 tolerance_file = "tolerances.toml"      # Manufacturing-tolerance TOML, relative to the deck directory
 exclude_coils = []                      # Coil sets that are not error-field sources (the NTV efc_coils are excluded automatically)

@@ -130,7 +130,6 @@ vac_flag = true
 integrator = "Forward"   # [PerturbedEquilibrium] needs a dense ξ solution and no [Wall]; "Riccati" (the default) supplies one too
 
 [ForcingTerms]
-forcing_data_format = "coil"
 machine = "d3d"
 
 [[ForcingTerms.coil_set]]
@@ -230,7 +229,7 @@ Pass the file in place of a directory to replay it, from the shell or as `main([
 
 The replay writes `gpec_rerun.h5` (or `--output-name`) into `--output-dir`, default the current directory, and never overwrites its source; the inputs it replays from the snapshot (a forcing spectrum, tolerances, kinetic profiles, a wall file) are written beside it as `<stem>_forcing.h5`, `<stem>_tolerances.toml`, `<stem>_kinetic.h5` and `<stem>_wall.dat`.
 `--override section.key=value` may repeat, and `--override-file` merges a TOML file of changes.
-A coil-driven run re-reads the coil files its deck names unless `--coil-source coils` is given, which rebuilds the field from the coil geometry stored in the file, so the original coil files are not needed.
+Each forcing source keeps its name: coil sets are rebuilt from the coil geometry stored in the file, so the original coil files are not needed and an overridden equilibrium gets their field on its own control surface, and every other source is replayed from the spectrum the file records for it.
 
 A replay is tied to the GPEC version that wrote the file, which `Info/git_version` records.
 When the current version cannot replay it, because a key the stored deck uses has since moved or the file predates a snapshot this version needs, GPEC stops and prints both ways forward: check out that version in your clone (`git checkout <commit>`, then `julia --project -e 'using Pkg; Pkg.instantiate()'`), or write the stored deck out of the file and run it with the current version, fixing the keys the error names.
