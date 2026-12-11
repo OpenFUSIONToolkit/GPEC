@@ -448,7 +448,7 @@ include("error_fields_fixture.jl")
             kp = KF.ntv_profiles(kf_ctrl, ffs.equil)
             resolve(list) = EQ.resolve_ntv_species(kin, list; electron=false, zimp=kin.impurity_charge, mimp=kin.impurity_mass)
             kf_intr = KF.KineticForcesInternal(ffs.equil; verbose=false)
-            KF.set_perturbation_data!(kf_intr, pe, ffs, ffs.equil, ffs.metric)
+            KF.set_perturbation_data!(kf_intr, pe)
             psi_c = KF.axis_validity_boundary(kf_ctrl, nothing, kp, ffs.equil, Float64[sng.psifac for sng in ffs.surfaces])
             torque(species) = EF.ntv_torque_state(kf_intr, kf_ctrl, ffs.equil, kp, species, 0.0; axis_psi_c=psi_c).method_results["fgar"].total_torque
             single = torque(nothing)

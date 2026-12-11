@@ -281,8 +281,10 @@ function run_benchmark(fortran_dir::String=default_fortran_dir())
     # Initialize KF internal state
     kf_intr = KF.KineticForcesInternal(equil; verbose=false)
 
-    # Run set_perturbation_data! — builds dbob_m, divx_m, xs_m via JBB deweighting
-    KF.set_perturbation_data!(kf_intr, pe_state, ffs, equil, metric)
+    # δ|B|/B and ∇·ξ⊥ from the Fortran Clebsch data (JBB de-weighting), then the KF interpolants
+    geometric_matrices = GPE.ForceFreeStates.build_kinetic_metric_matrices(equil, ffs, metric)
+    pe_state.dB_over_B_modes, pe_state.div_xi_perp_modes = PE.compute_field_strength_modes(pe_state.xi_modes, psi_grid_f, ffs, geometric_matrices)
+    KF.set_perturbation_data!(kf_intr, pe_state)
 
     _pf("  JBB deweighting completed in %.1f s\n", time() - t1)
 

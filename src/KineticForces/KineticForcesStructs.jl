@@ -246,17 +246,15 @@ function KineticForcesInternal(equil; verbose::Bool=false)
 end
 
 """
-    set_perturbation_data!(kf_intr, pe_state, ffs, equil, metric)
+    set_perturbation_data!(kf_intr, pe_state)
 
-Populate the perturbation interpolants of `kf_intr` from the PE Clebsch displacements: `xs_m`
-([ξ^ψ, ∂ξ^ψ/∂ψ, ξ^α] over ψ), and the δB/B (`dbob_m`) and ∇·ξ⊥ (`divx_m`) Fourier modes, obtained by applying
-the S,T,X,Y,Z geometric matrices and removing the J·B² weight (see `_jbb_deweight!`). Port of Fortran
-`set_peq` (pentrc/inputs.f90). Errors unless the run has a single toroidal mode.
+Populate the perturbation interpolants of `kf_intr` over ψ from the perturbed equilibrium: `xs_m`
+([ξ^ψ, ∂ξ^ψ/∂ψ, ξ^α], the Clebsch displacements) and the Lagrangian δ|B|/B (`dbob_m`) and ∇·ξ⊥ (`divx_m`) spectra
+that `PerturbedEquilibrium` derives and writes (Fortran PENTRC `set_peq`). Errors unless the run has a single
+toroidal mode.
 """
-function set_perturbation_data!(kf_intr::KineticForcesInternal, pe_state::PerturbedEquilibrium.PerturbedEquilibriumState,
-    ffs::ForceFreeStates.ForceFreeStatesResult,
-    equil::Equilibrium.PlasmaEquilibrium,
-    metric::ForceFreeStates.MetricData)
+function set_perturbation_data!(kf_intr::KineticForcesInternal, pe_state::PerturbedEquilibrium.PerturbedEquilibriumState)
+    ffs = pe_state.response.ffs
     ffs.npert == 1 || error("KineticForces supports a single toroidal mode; this run has n = $(ffs.nlow):$(ffs.nhigh).")
 
     # Copy mode numbers from FFS
@@ -296,104 +294,14 @@ function set_perturbation_data!(kf_intr::KineticForcesInternal, pe_state::Pertur
     xs_m_3 = cubic_interp(psi_grid, Series(clebsch_alpha_mat); itp_opts...)
     kf_intr.xs_m = [xs_m_1, xs_m_2, xs_m_3]
 
-    # Build geometric matrices (S,T,X,Y,Z) for JBB deweighting
-    geom_mats = ForceFreeStates.build_kinetic_metric_matrices(equil, ffs, metric)
-
-    # Build FourierTransform for the JBB deweighting DFT round-trip
-    mthsurf = kf_intr.mthsurf
-    ft = Utilities.FourierTransforms.FourierTransform(mthsurf, mpert, ffs.mlow)
-
-    # JBB deweighting: convert Clebsch modes → physical δB/B and ∇·ξ⊥ modes
-    dbob_m_data = zeros(ComplexF64, npsi, mpert)
-    divx_m_data = zeros(ComplexF64, npsi, mpert)
-
-    # Pre-allocate buffers
-    smat_flat = Vector{ComplexF64}(undef, mpert^2)
-    tmat_flat = Vector{ComplexF64}(undef, mpert^2)
-    xmat_flat = Vector{ComplexF64}(undef, mpert^2)
-    ymat_flat = Vector{ComplexF64}(undef, mpert^2)
-    zmat_flat = Vector{ComplexF64}(undef, mpert^2)
-    jbb_kapx = Vector{ComplexF64}(undef, mpert)
-    jbb_divx = Vector{ComplexF64}(undef, mpert)
-    jbb_dbob = Vector{ComplexF64}(undef, mpert)
-    theta_buf = Vector{ComplexF64}(undef, mthsurf)
-
-    hint_s = Ref(1)
-    hint_t = Ref(1)
-    hint_x = Ref(1)
-    hint_y = Ref(1)
-    hint_z = Ref(1)
-
-    for ipsi in 1:npsi
-        psi = psi_grid[ipsi]
-
-        # Get Clebsch displacement vectors at this ψ
-        xsp = view(xi_modes.clebsch_psi, ipsi, :)       # ξ^ψ [mpert]
-        xmp1 = view(xi_modes.clebsch_psi1, ipsi, :)       # ∂ξ^ψ/∂ψ [mpert]
-        xms = view(clebsch_alpha_mat, ipsi, :)            # ξ^α [mpert]
-
-        # Evaluate geometric matrices at ψ → mpert² flat vectors, reshape to mpert×mpert
-        geom_mats.smats(smat_flat, psi; hint=hint_s)
-        geom_mats.tmats(tmat_flat, psi; hint=hint_t)
-        geom_mats.xmats(xmat_flat, psi; hint=hint_x)
-        geom_mats.ymats(ymat_flat, psi; hint=hint_y)
-        geom_mats.zmats(zmat_flat, psi; hint=hint_z)
-
-        smat = reshape(smat_flat, mpert, mpert)
-        tmat = reshape(tmat_flat, mpert, mpert)
-        xmat = reshape(xmat_flat, mpert, mpert)
-        ymat = reshape(ymat_flat, mpert, mpert)
-        zmat = reshape(zmat_flat, mpert, mpert)
-
-        # jbb_kapx = smat·xsp + tmat·xms;  jbb_divx = xmat·xmp1 + ymat·xsp + zmat·xms
-        mul!(jbb_kapx, smat, xsp)
-        mul!(jbb_kapx, tmat, xms, 1.0 + 0.0im, 1.0 + 0.0im)   # += tmat * xms
-        mul!(jbb_divx, xmat, xmp1)
-        mul!(jbb_divx, ymat, xsp, 1.0 + 0.0im, 1.0 + 0.0im)  # += ymat * xsp
-        mul!(jbb_divx, zmat, xms, 1.0 + 0.0im, 1.0 + 0.0im)  # += zmat * xms
-        @. jbb_dbob = -(jbb_divx + jbb_kapx)
-
-        # Inverse DFT to θ-space, divide by J·B², forward DFT back
-        _jbb_deweight!(view(dbob_m_data, ipsi, :), jbb_dbob, ft, psi, equil, mthsurf, theta_buf)
-        _jbb_deweight!(view(divx_m_data, ipsi, :), jbb_divx, ft, psi, equil, mthsurf, theta_buf)
-    end
-
-    # Build CubicSeriesInterpolants over ψ for dbob_m and divx_m
-    kf_intr.dbob_m = cubic_interp(psi_grid, Series(dbob_m_data); itp_opts...)
-    kf_intr.divx_m = cubic_interp(psi_grid, Series(divx_m_data); itp_opts...)
+    kf_intr.dbob_m = cubic_interp(psi_grid, Series(pe_state.dB_over_B_modes); itp_opts...)
+    kf_intr.divx_m = cubic_interp(psi_grid, Series(pe_state.div_xi_perp_modes); itp_opts...)
 
     if kf_intr.verbose
         @info "set_perturbation_data!: built dbob_m/divx_m/xs_m interpolants " *
               "(npsi=$npsi, mpert=$mpert)"
     end
 end
-
-"""
-    _jbb_deweight!(out, jbb_modes, ft, psi, equil, mthsurf, theta_buf)
-
-Remove the J·B² weight from m-space modes: inverse DFT, divide by J(ψ,θ)·B(ψ,θ)², forward DFT into `out`.
-"""
-function _jbb_deweight!(out::AbstractVector{ComplexF64}, jbb_modes::Vector{ComplexF64},
-    ft::Utilities.FourierTransforms.FourierTransform,
-    psi::Float64, equil::Equilibrium.PlasmaEquilibrium,
-    mthsurf::Int, theta_buf::Vector{ComplexF64})
-    # Inverse DFT: m-space → θ-space
-    theta_buf .= Utilities.FourierTransforms.inverse(ft, jbb_modes)
-
-    # Divide by J·B² at each θ point
-    for j in 1:mthsurf
-        theta_norm = (j - 1) / mthsurf   # θ ∈ [0, 1)
-        pt = (psi, theta_norm)
-        jac = equil.rzphi_jac(pt)
-        B = equil.eqfun_B(pt)
-        theta_buf[j] /= jac * B^2
-    end
-
-    # Forward DFT: θ-space → m-space
-    out .= ft(theta_buf)
-    return nothing
-end
-
 
 # Result structs
 

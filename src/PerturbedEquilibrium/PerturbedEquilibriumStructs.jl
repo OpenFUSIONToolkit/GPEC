@@ -182,6 +182,8 @@ Response fields (mode space):
     theta/zeta=unregularized, theta_reg/zeta_reg=regularized [npsi, numpert_total]
   - `b_n_modes::Union{Nothing, Matrix{ComplexF64}}` - Physical normal field b_n [npsi, numpert_total]
   - `xi_n_modes::Union{Nothing, Matrix{ComplexF64}}` - Physical normal displacement xi_n [npsi, numpert_total]
+  - `dB_over_B_modes`, `div_xi_perp_modes` - Lagrangian δ|B|/B and ∇·ξ⊥ [npsi, numpert_total], the perturbation a
+    neoclassical-transport calculation is driven by (see `compute_field_strength_modes`)
 
 Applied resonant vectors [n_rational] = C · forcing, on the rows of `response`.
 Matches Fortran `Phi_res` (with the opposite sign, as for its coupling matrix), `w_isl`, `K_isl`, `Delta`.
@@ -238,6 +240,8 @@ Torque response (kinetic forward solves with `compute_torque_response`):
     b_modes::Union{Nothing,NamedTuple} = nothing
     b_n_modes::Union{Nothing,Matrix{ComplexF64}} = nothing  # physical normal field b_n [npsi, numpert_total]
     xi_n_modes::Union{Nothing,Matrix{ComplexF64}} = nothing  # physical normal displacement xi_n [npsi, numpert_total]
+    dB_over_B_modes::Union{Nothing,Matrix{ComplexF64}} = nothing  # Lagrangian δ|B|/B [npsi, numpert_total]
+    div_xi_perp_modes::Union{Nothing,Matrix{ComplexF64}} = nothing  # ∇·ξ⊥ [npsi, numpert_total]
 
     # Applied resonant vectors [n_rational] = C · amp_vec
     resonant_area_weighted_field::Vector{ComplexF64} = ComplexF64[]

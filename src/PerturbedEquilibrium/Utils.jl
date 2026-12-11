@@ -72,6 +72,8 @@ function save_to_hdf5(file::Union{HDF5.File,HDF5.Group}, state::PerturbedEquilib
     end
     isnothing(state.b_n_modes) || (response_group["b_n"] = state.b_n_modes)
     isnothing(state.xi_n_modes) || (response_group["xi_n"] = state.xi_n_modes)
+    isnothing(state.dB_over_B_modes) || (response_group["delta_B_over_B_lagrangian"] = state.dB_over_B_modes)
+    isnothing(state.div_xi_perp_modes) || (response_group["div_xi_perp"] = state.div_xi_perp_modes)
 
     # Clebsch displacements for PENTRC (matches Fortran gpout_xclebsch)
     if have_xi
@@ -259,6 +261,12 @@ const PE_H5_ANNOTATIONS = [
         (; long_name="regularized ψ_N derivative of ξ^ψ (× singfac²/(singfac²+regularization_width²))", dims=("psi", "mode"), attach=(1 => "Response/psi",)),
     "Response/xi_clebsch_alpha" =>
         (; long_name="Clebsch displacement component ξ^α/χ₁ (PENTRC input, gpout_xclebsch convention)", dims=("psi", "mode"), attach=(1 => "Response/psi",)),
+    "Response/delta_B_over_B_lagrangian" =>
+        (; long_name="Lagrangian perturbation of the field strength δ|B|/B, the NTV drive; the Eulerian form subtracts ξ·∇|B|/|B|",
+            units="1", dims=("psi", "mode"), attach=(1 => "Response/psi",)),
+    "Response/div_xi_perp" =>
+        (; long_name="∇·ξ⊥, the second NTV input; the curvature term κ·ξ = −(delta_B_over_B_lagrangian + div_xi_perp)", units="1",
+            dims=("psi", "mode"), attach=(1 => "Response/psi",)),
     "Response/xi_n" => (; long_name="physical normal displacement ξ_n", units="m", dims=("psi", "mode"), attach=(1 => "Response/psi",)),
     "Response/xi_R" => (; long_name="cylindrical displacement component ξ_R (mode space)", units="m", dims=("psi", "mode"), attach=(1 => "Response/psi",)),
     "Response/xi_Z" => (; long_name="cylindrical displacement component ξ_Z (mode space)", units="m", dims=("psi", "mode"), attach=(1 => "Response/psi",)),

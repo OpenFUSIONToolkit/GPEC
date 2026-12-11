@@ -115,6 +115,10 @@ function apply_response!(state::PerturbedEquilibriumState; verbose::Bool=false)
     state.b_n_modes = b_n_modes
     state.xi_n_modes = xi_n_modes
 
+    # Lagrangian δ|B|/B and ∇·ξ⊥, the drive of a neoclassical-transport calculation (Fortran gpout_pmodb).
+    geometric_matrices = ForceFreeStates.build_kinetic_metric_matrices(equil, ffs, ffs.metric)
+    state.dB_over_B_modes, state.div_xi_perp_modes = compute_field_strength_modes(xi_modes, state.psi_grid, ffs, geometric_matrices)
+
     if verbose
         @info "Response complete: $(length(state.forcing_modes)) forcing modes, max amplitude = $(@sprintf("%.3e", maximum(abs.(response_flux))))"
     end
