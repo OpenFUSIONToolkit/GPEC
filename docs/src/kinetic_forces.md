@@ -41,6 +41,26 @@ Each `method` is one evaluation of the same integral under a different model, sw
 | `ftmm`, `ttmm`, `ptmm` | torque from the Euler–Lagrange kinetic matrix |
 | `fkmm`, `tkmm`, `pkmm` | norm of the kinetic energy matrix |
 | `frmm`, `trmm`, `prmm` | norm of the kinetic torque matrix |
+| `forb` | general-aspect-ratio torque with the action, frequencies and drive taken along guiding-center orbits |
+
+### The orbit path (`forb`)
+
+`forb` replaces the bounce average on a flux surface with a time average along guiding-center orbits labelled by their constants of motion ``(E, \mu, P_\phi)``, launched on the outboard midplane of each ψ node.
+The orbits are integrated with the electrostatic potential built from ``\omega_E`` (`orbit_potential`, on by default), the distribution is a function of the energy and the orbit-averaged flux ``\bar\psi``, and the resonance operator and energy integral are those of `fgar`.
+As the orbit width goes to zero it reproduces `fgar`.
+It returns the scalar torque and its ψ profile by launch surface, and its resolution is set by `orbit_nlambda`, `orbit_nenergy`, `orbit_energy_tol` and `orbit_umax`.
+
+An orbit that reaches the last surface of the ideal response ψ_lim is followed again in cylindrical coordinates in the equilibrium field to the wall, taken as the g-file limiter when it encloses the plasma and otherwise the `[Wall]` contour of the vacuum calculation (see [`orbit_wall`](@ref)).
+Without a wall the orbit is lost at ψ_lim and carries no torque.
+With a wall and a free-boundary response, an orbit that returns is kept and driven outside ψ_lim by the perturbed field of the response and the coils (see [`exterior_drive`](@ref)), with these limits:
+
+- the drive switches from the Lagrangian to the Eulerian form ``\mu\,\mathbf{b}\cdot\delta\mathbf{B} - Ze\,\mathbf{v}_{gc}\cdot\delta\mathbf{A} + Ze\,\delta\Phi`` on a switch surface just inside ψ_lim (`orbit_switch_surface`): ``2\times10^{-3}`` in ψ_N inside it (`ORBIT_SWITCH_MARGIN`), or, when a rational surface lies in that band, half way between the outermost such surface and ψ_lim, because the gauge function below has no single value across a regularized rational layer; the perturbed potential ``\delta\Phi`` is zero beyond the switch;
+- the two forms differ by a total time derivative, which does not change the action at a resonance; outside the plasma its gauge function is blended between its values where the orbit leaves and returns, which changes the action away from a resonance;
+- past ψ_N = 1 the density and temperature decay with a width equal to their edge gradient length, and ``\omega_E`` is held at its edge value;
+- a single toroidal mode number.
+
+Orbits that strike the wall are dropped from the torque and counted in `exterior_fraction`.
+For a fast-ion source, [`first_orbit_loss`](@ref) counts the births on orbits that strike the wall and returns the torque of the return current that balances their loss, which does not depend on the applied field.
 
 ## Running it
 
@@ -95,6 +115,9 @@ The default is 0; set it, typically to 0.05, only for the torque of an ideal sol
 | `KineticForces/<method>/n`, `psi_nsteps` | the toroidal mode number and the ψ quadrature count | |
 | `KineticForces/<method>/dTdpsi`, `T` | the complex torque density and its cumulative integral in ψ, ``T = T_\phi + 2in\,\delta W_k`` | N·m |
 | `KineticForces/<method>/dTdpsi_ell` | the torque density resolved by bounce harmonic on the `ell` scale | N·m |
+| `KineticForces/forb/lost_fraction` | share of the launch phase space on orbits that reach ψ_lim | |
+| `KineticForces/forb/exterior_fraction` | of those, the shares that return, strike the wall or leave the ψ grid (with a wall) | |
+| `KineticForces/forb/exterior_psi_max`, `wall_strikes` | the farthest ψ_N a returning orbit reaches, and sampled strike points with their weights | |
 | `KineticForces/<method>/KineticMatrices/` | the kinetic energy and torque matrices of the matrix methods | |
 | `KineticForces/PerSpecies/<label>/<method>/` | the same layout per species in a multi-ion run | |
 

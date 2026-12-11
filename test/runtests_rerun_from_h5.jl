@@ -1,5 +1,6 @@
 using HDF5
 using TOML
+using Printf
 
 # Tests for the gpec.h5 snapshot + replay feature, kept deliberately light: one full-pipeline
 # source run + replay (the analytic TJ path), plus pipeline-free ingest round-trip checks
@@ -308,7 +309,30 @@ end
     @test src isa Equil.DirectRunInput
     @test src.ingest isa Equil.DirectIngest
 
+    # The boundary contour lies on ψ = 0 (the boundary flux) and the limiter encloses it.
+    @test size(src.ingest.boundary_rz) == (257, 2)
+    @test size(src.ingest.limiter_rz) == (184, 2)
+    @test maximum(abs(src.psi_in((r, z))) for (r, z) in eachrow(src.ingest.boundary_rz)) < 1e-3 * src.psio
+    @test all(extrema(src.ingest.limiter_rz[:, 1]) .* (1, -1) .< extrema(src.ingest.boundary_rz[:, 1]) .* (1, -1))
+    # Some writers continue the limiter on the boundary's last line instead of a new one; it reads the same.
+    lines = readlines(config.eq_filename)
+    k = findfirst(l -> occursin(r"^\s*257\s+184\s*$", l), lines)
+    pairs = vcat(vec(permutedims(src.ingest.boundary_rz)), vec(permutedims(src.ingest.limiter_rz)))
+    joined = [join(@sprintf("%16.9E", v) for v in pairs[i:min(i + 4, end)]) for i in 1:5:length(pairs)]
+    mktempdir() do dir
+        f = joinpath(dir, "joined.geqdsk")
+        write(f, join(vcat(lines[1:k], joined), "\n") * "\n")
+        alt = Equil.read_efit(Equil.EquilibriumConfig(; eq_filename=f, eq_type="efit")).ingest
+        @test alt.boundary_rz ≈ src.ingest.boundary_rz rtol = 1e-8
+        @test alt.limiter_rz ≈ src.ingest.limiter_rz rtol = 1e-8
+    end
+
     restored = _roundtrip_ingest(src.ingest, "direct")
+    @test restored.boundary_rz == src.ingest.boundary_rz
+    @test restored.limiter_rz == src.ingest.limiter_rz
+    # Sources without contours keep empty ones through the file.
+    bare = Equil.DirectIngest((getfield(src.ingest, f) for f in fieldnames(Equil.DirectIngest)[1:12])...)
+    @test size(_roundtrip_ingest(bare, "direct").limiter_rz) == (0, 2)
     rebuilt = Equil.build_direct_from_ingest(config, restored)
 
     @test rebuilt.rmin == src.rmin

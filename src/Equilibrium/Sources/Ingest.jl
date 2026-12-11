@@ -16,6 +16,8 @@ replayed without the original source.
   - `psio::Float64` — total flux difference |ψ_axis - ψ_boundary| [Wb/rad]
   - `bt_sign::Int` — sign of the toroidal field (+1 or -1)
   - `ip_sign::Int` — sign of the plasma current (+1 or -1) as the source file states it
+  - `boundary_rz::Matrix{Float64}` — the source's last closed flux surface, one (R, Z) point per row [m]; empty if absent
+  - `limiter_rz::Matrix{Float64}` — the source's limiter (first wall) contour, one (R, Z) point per row [m]; empty if absent
 """
 struct DirectIngest
     sq_xs::Vector{Float64}
@@ -30,7 +32,13 @@ struct DirectIngest
     psio::Float64
     bt_sign::Int
     ip_sign::Int
+    boundary_rz::Matrix{Float64}
+    limiter_rz::Matrix{Float64}
 end
+
+# Sources without boundary or limiter contours (IMAS, snapshots written before they were read) carry empty ones.
+DirectIngest(sq_xs, sq_fs, psi_xs, psi_ys, psi_rz, rmin, rmax, zmin, zmax, psio, bt_sign, ip_sign) =
+    DirectIngest(sq_xs, sq_fs, psi_xs, psi_ys, psi_rz, rmin, rmax, zmin, zmax, psio, bt_sign, ip_sign, zeros(0, 2), zeros(0, 2))
 
 """
     InverseIngest

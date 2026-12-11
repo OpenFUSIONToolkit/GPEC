@@ -87,6 +87,29 @@ function read_efit(config::EquilibriumConfig)
 
     psi_rz = reshape(psi_flat_vec, nw, nh)
 
+    # The boundary and limiter contours follow as `nbbbs limitr` and interleaved (R, Z) pairs; older files may stop before them.
+    boundary_rz, limiter_rz = zeros(0, 2), zeros(0, 2)
+    counts = current_line_idx <= length(lines) ? tryparse.(Int, split(lines[current_line_idx])) : Int[]
+    if length(counts) == 2 && !any(isnothing, counts)
+        nbbbs, limitr = counts
+        # Read 16-character fields line by line, so a limiter that does not start on a new line is read correctly too.
+        tail = Float64[]
+        for line in lines[(current_line_idx+1):end]
+            isascii(line) || break
+            for i in 1:16:(length(line)-15)
+                v = tryparse(Float64, strip(line[i:(i+15)]))
+                v === nothing || push!(tail, v)
+            end
+            length(tail) >= 2 * (nbbbs + limitr) && break
+        end
+        if length(tail) >= 2 * (nbbbs + limitr)
+            nbbbs > 0 && (boundary_rz = permutedims(reshape(tail[1:(2nbbbs)], 2, nbbbs)))
+            limitr > 0 && (limiter_rz = permutedims(reshape(tail[(2nbbbs+1):(2nbbbs+2limitr)], 2, limitr)))
+        else
+            @warn "g-file ends after $(length(tail)) of $(2 * (nbbbs + limitr)) boundary and limiter values; contours not read."
+        end
+    end
+
     # --- Create 1D Profile Spline (sq_in) ---
     psi_norm_grid = range(0.0, 1.0; length=nw)
     sq_fs_nodes = hcat(
@@ -118,7 +141,7 @@ function read_efit(config::EquilibriumConfig)
     psi_in = cubic_interp((psi_in_xs, psi_in_ys), psi_proc; extrap=ExtendExtrap())
 
     # Raw arrays that rebuild sq_in and psi_in, so a rerun from gpec.h5 skips the g-file parse
-    ingest = DirectIngest(sq_xs, sq_fs_nodes, psi_in_xs, psi_in_ys, psi_proc, rmin, rmax, zmin, zmax, psio, fpol_sign, ip_sign)
+    ingest = DirectIngest(sq_xs, sq_fs_nodes, psi_in_xs, psi_in_ys, psi_proc, rmin, rmax, zmin, zmax, psio, fpol_sign, ip_sign, boundary_rz, limiter_rz)
 
     return DirectRunInput(config, sq_in, psi_in, psi_in_xs, psi_in_ys, rmin, rmax, zmin, zmax, psio, fpol_sign, ip_sign, ingest)
 end

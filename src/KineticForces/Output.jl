@@ -77,6 +77,13 @@ function save_to_hdf5(h5file::Union{HDF5.File,HDF5.Group}, state::KineticForcesS
             if dVdpsi_spline !== nothing
                 mg["dVdpsi"] = [dVdpsi_spline(p) for p in result.psi_grid]
             end
+            isempty(result.lost_fraction) || (mg["lost_fraction"] = result.lost_fraction)
+            isempty(result.core_fraction) || (mg["core_fraction"] = result.core_fraction)
+            if !isempty(result.exterior_psi_max)
+                mg["exterior_fraction"] = result.exterior_fraction
+                mg["exterior_psi_max"] = result.exterior_psi_max
+                mg["wall_strikes"] = result.wall_strikes
+            end
         end
     end
 
@@ -125,6 +132,22 @@ const KF_METHOD_H5_ANNOTATIONS = [
         dims=("psi", "ell"),
         attach=(1 => "psi", 2 => "ell")
     ),
+    "lost_fraction" => (; long_name="share of the launch phase space on lost orbits (forb only)", dims=("psi",), attach=(1 => "psi",)),
+    "core_fraction" => (;
+        long_name="share of the launch phase space on closed orbits entering psi below the response's first surface, where the perturbation is extended as r^|m| (forb only)",
+        dims=("psi",),
+        attach=(1 => "psi",)
+    ),
+    "exterior_fraction" => (;
+        long_name="shares of the launch phase space whose lost orbits, followed in (R, Z) past the control surface, return to close, strike the wall, or leave the psi grid (columns in that order; forb with a wall only; the returning orbits are driven when the run has a free-boundary response)",
+        dims=("psi", "outcome"),
+        attach=(1 => "psi",)
+    ),
+    "exterior_psi_max" => (; long_name="largest ψ_N reached by a returning exterior orbit (forb with a wall only)", dims=("psi",), attach=(1 => "psi",)),
+    "wall_strikes" => (;
+        long_name="sampled wall strikes: ψ_N of launch, R, Z of the strike, and its share of that surface's launch phase space (forb with a wall only)",
+        dims=("strike", "column")
+    ),
     "dVdpsi" => (; long_name="flux-surface volume derivative dV/dψ_N at quadrature points", units="m^3", dims=("psi",), attach=(1 => "psi",)),
     "KineticMatrices/A" => (; long_name="Logan 2015 drift-kinetic coefficient matrix A = W_Z†W_Z (energy normalization)", dims=("mode_row", "mode_col")),
     "KineticMatrices/B" => (; long_name="Logan 2015 drift-kinetic coefficient matrix B = W_Z†W_X (energy normalization)", dims=("mode_row", "mode_col")),
@@ -156,7 +179,10 @@ end
 function ForceFreeStates.write_kinetic_validity!(h5file::Union{HDF5.File,HDF5.Group}, ctrl::KineticForcesControl,
     ffs::ForceFreeStates.ForceFreeStatesResult)
     equil = ffs.equil
-    return write_validity!(h5file, ctrl, ntv_species(ctrl, equil), ntv_profiles(ctrl, equil), equil, Float64[sng.psifac for sng in ffs.surfaces])
+    profiles = ntv_profiles(ctrl, equil)
+    write_validity!(h5file, ctrl, ntv_species(ctrl, equil), profiles, equil, Float64[sng.psifac for sng in ffs.surfaces])
+    ctrl.orbit_diagnostic && write_orbits!(h5file, ctrl, profiles, equil)
+    return nothing
 end
 
 """

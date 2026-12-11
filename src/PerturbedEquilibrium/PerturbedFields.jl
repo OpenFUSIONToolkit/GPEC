@@ -124,20 +124,7 @@ struct _EquilibriumSource <: _FieldSource
     psi::_Lazy{Any}
 end
 
-_EquilibriumSource(equil, psilim) = _EquilibriumSource(equil, psilim, _Lazy{Any}(() -> _psi_rz(equil)))
-
-# ψ(R, Z) interpolant (ψ_axis − ψ positive inside, zero on the boundary, Wb/rad) of a direct equilibrium
-function _psi_rz(equil)
-    ing = equil.ingest
-    input = if ing isa Equilibrium.DirectIngest
-        Equilibrium.build_direct_from_ingest(equil.config, ing)
-    elseif equil.analytic !== nothing
-        Base.CoreLogging.with_logger(() -> Equilibrium.run_input(equil.config, equil.analytic), Base.CoreLogging.NullLogger())
-    end
-    input isa Equilibrium.DirectRunInput ||
-        throw(ArgumentError("the equilibrium field needs ψ(R, Z): a g-file, IMAS or direct analytic equilibrium"))
-    return input.psi_in
-end
+_EquilibriumSource(equil, psilim) = _EquilibriumSource(equil, psilim, _Lazy{Any}(() -> Equilibrium.psi_rz(equil)))
 
 # The map's field is J·B^θ = χ₁ > 0, B_ζ = F > 0; the source's own field is −ip_sign times it, so that the machine-angle
 # toroidal field is bt_sign·|F|/R (ϕ = −helicity·φ).

@@ -36,6 +36,23 @@ function run_input(eq_config::EquilibriumConfig, dd::IMASdd.dd)
     return read_imas(eq_config, dd)
 end
 
+"""
+    psi_rz(equil::PlasmaEquilibrium) -> interpolant
+
+ψ(R, Z) of a direct equilibrium (g-file, IMAS or a direct analytic kind) as a 2D cubic interpolant of ψ_axis − ψ in
+Wb/rad: positive inside, zero on the boundary, so ψ_N = 1 − ψ/psio. It extends past the grid box by extrapolation.
+Throws an `ArgumentError` for an inverse equilibrium, which has no ψ(R, Z).
+"""
+function psi_rz(equil::PlasmaEquilibrium)
+    input = if equil.ingest isa DirectIngest
+        build_direct_from_ingest(equil.config, equil.ingest)
+    elseif equil.analytic !== nothing
+        Base.CoreLogging.with_logger(() -> run_input(equil.config, equil.analytic), Base.CoreLogging.NullLogger())
+    end
+    input isa DirectRunInput || throw(ArgumentError("ψ(R, Z) needs a g-file, IMAS or direct analytic equilibrium"))
+    return input.psi_in
+end
+
 # A run input rebuilt from an ingest is rebound onto the current config, resetting psihigh so a
 # pass-1 clamped value does not shadow a psihigh overridden in the rerun TOML.
 function run_input(eq_config::EquilibriumConfig, input::DirectRunInput)

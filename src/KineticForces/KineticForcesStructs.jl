@@ -7,7 +7,7 @@ Single source of truth for the NTV calculation methods. Each entry is a NamedTup
   - `name`  — short method identifier used as the HDF5 group key and in `intr.method`
   - `flag`  — the `KineticForcesControl` field symbol that enables the method
   - `kind`  — dispatch routing tag consumed by `method_kind` / `Torque.jl`
-    (`:gar` for the GAR/matrix family, `:fcgl` for the fluid CGL method)
+    (`:gar` for the GAR/matrix family, `:fcgl` for the fluid CGL method, `:orbit` for the orbit-averaged GAR)
   - `doc`   — one-line description printed in verbose output
 
 To add a method: append an entry here and add the matching `*_flag` field
@@ -29,12 +29,13 @@ const METHOD_REGISTRY = (
     (name="pkmm", flag=:pkmm_flag, kind=:gar, doc="Passing MXM Euler–Lagrange energy matrix norm calculation"),
     (name="frmm", flag=:frmm_flag, kind=:gar, doc="Full MXM Euler–Lagrange torque matrix norm calculation"),
     (name="trmm", flag=:trmm_flag, kind=:gar, doc="Trapped MXM Euler–Lagrange torque matrix norm calculation"),
-    (name="prmm", flag=:prmm_flag, kind=:gar, doc="Passing MXM Euler–Lagrange torque matrix norm calculation"))
+    (name="prmm", flag=:prmm_flag, kind=:gar, doc="Passing MXM Euler–Lagrange torque matrix norm calculation"),
+    (name="forb", flag=:forb_flag, kind=:orbit, doc="Full calculation along guiding-center orbits"))
 
 """
     method_kind(name) -> Symbol
 
-Return the dispatch routing tag (`:gar` or `:fcgl`) for the NTV
+Return the dispatch routing tag (`:gar`, `:fcgl` or `:orbit`) for the NTV
 method `name`, looked up from [`METHOD_REGISTRY`]. Errors on an unknown method.
 """
 function method_kind(name::AbstractString)
@@ -71,6 +72,23 @@ Immutable: vary a field by building a new control.
     `psi_tolerance_margin × rtol_psi` = 1e-3) ⊃ `rtol_x` (default `nested_tolerance_margin × rtol_pitch` = 1e-5).
     Each inner level is resolved one margin tighter than the outer and no further. Set `rtol_pitch`/`rtol_x`
     explicitly to override (see `torque_pitch_rtol`, `matrix_pitch_rtol`).
+  - `orbit_diagnostic::Bool` - Integrate main-ion guiding-center orbits in the constants of motion on a fixed
+    (ψ, λ, x, σ) sample and write their class, bounce frequency, toroidal rate and orbit-averaged ψ to
+    `KineticForces/Orbits` (see [`write_orbits!`](@ref)). Diagnostic only; nothing else changes. Default `false`.
+  - `orbit_potential::Bool` - Include the electrostatic potential built from the kinetic `omega_E` in the orbit
+    Hamiltonian (dΦ/dψ_N = −psio·ω_E), so the E×B drift is part of the orbit. Default `true`.
+  - `forb_flag::Bool` - Run the `forb` method: the full GAR torque with ω_b, the toroidal precession and |δJ_ℓ|²
+    taken along guiding-center orbits started on each ψ (see [`orbit_surface_table`](@ref)). Scalar torque only.
+    Default `false`.
+  - `orbit_nlambda::Int` - Pitch nodes of the per-surface orbit table of `forb`.
+  - `orbit_nenergy::Int` - Starting √x nodes on each orbit-class segment of a `forb` pitch node and sign of v∥.
+  - `orbit_energy_tol::Float64` - Relative error to which the `forb` segment samples are refined in √x.
+  - `orbit_umax::Float64` - Top of the `forb` energy range in √x = √(E/T).
+  - `alpha::Bool` - Add the fusion alphas to the species sum: an isotropic slowing-down distribution whose source is the
+    D–T fusion rate of the D (z = 1, m = 2) and T (z = 1, m = 3) entries of `ion_species` (see [`alpha_species`](@ref)).
+    Torque methods only (fgar, forb and their variants); not in the calculated kinetic matrices. Default `false`.
+  - `alpha_birth_energy::Float64` - Birth energy of the alphas in eV. Default 3.52 MeV.
+    Defaults 128 (the surface path's pitch grid) and 12.
 """
 @kwdef struct KineticForcesControl
     # Method flags (which methods to calculate)
@@ -90,6 +108,7 @@ Immutable: vary a field by building a new control.
     frmm_flag::Bool = false         # Full MXM E-L torque matrix norm
     trmm_flag::Bool = false         # Trapped MXM E-L torque matrix norm
     prmm_flag::Bool = false         # Passing MXM E-L torque matrix norm
+    forb_flag::Bool = false         # Full GAR along guiding-center orbits
 
     # Species summed in the NTV; the composition itself is the equilibrium's (`equil.kinetic`)
     electron::Bool = false          # Add electron NTV in addition to the ion species
@@ -130,6 +149,18 @@ Immutable: vary a field by building a new control.
 
     # Diagnostic parameters
     psilims::Vector{Float64} = [0.0, 1.0]  # Integration limits in psi
+
+    # Guiding-center orbit diagnostic
+    orbit_diagnostic::Bool = false  # Write main-ion orbit frequencies to KineticForces/Orbits
+    orbit_potential::Bool = true    # Include the potential from omega_E in the orbit Hamiltonian
+    orbit_nlambda::Int = 128        # Pitch nodes of the forb orbit table
+    orbit_nenergy::Int = 12         # Starting √x nodes per orbit-class segment of forb
+    orbit_energy_tol::Float64 = 1e-2 # Relative refinement tolerance of the forb √x samples
+    orbit_umax::Float64 = 6.5       # Top of the forb energy range in √x
+
+    # Fusion alphas
+    alpha::Bool = false             # Add the D-T fusion-alpha NTV (isotropic slowing-down distribution)
+    alpha_birth_energy::Float64 = 3.52e6 # Alpha birth energy [eV]
 end
 
 """
@@ -175,6 +206,17 @@ perturbation and geometric-matrix interpolants. Equilibrium and kinetic profiles
   - `dbob_m`, `divx_m`: Perturbation mode interpolants
   - `sing_psis`: Sorted rational-surface ψ locations, used as panel boundaries of the outer ψ torque
     quadrature so resonant peaks fall on interval endpoints
+  - `orbit_field`: the [`GuidingCenterField`](@ref) of the `forb` method, built once per run; `nothing` otherwise
+  - `orbit_lmax`, `orbit_nlambda`, `orbit_nenergy`, `orbit_energy_tol`, `orbit_umax`: bounce harmonics, pitch nodes and
+    √x sampling of the `forb` orbit tables
+  - `orbit_potential`: whether `orbit_field` carries the potential
+  - `orbit_field_rz`: the [`CylindricalOrbitField`](@ref) with the equilibrium's wall ([`orbit_wall`](@ref)), in which the
+    `forb` orbits lost at ψ_lim are followed further; `nothing` without a wall
+  - `orbit_exterior`: the [`ExteriorDrive`](@ref) that drives the `forb` orbits which cross ψ_lim and return; `nothing`
+    without a wall or a free-boundary response
+  - `perturbed_state`: the perturbed equilibrium the perturbation data came from, for the field outside ψ_lim
+  - `vacuum_wall`: the (R, Z) contour of the free-boundary calculation's [Wall], the fallback of [`orbit_wall`](@ref);
+    `nothing` without a wall or a free-boundary result
 """
 @kwdef mutable struct KineticForcesInternal
     # Equilibrium-derived quantities
@@ -204,6 +246,19 @@ perturbation and geometric-matrix interpolants. Equilibrium and kinetic profiles
 
     # Rational-surface ψ locations for ψ-quadrature paneling (see docstring).
     sing_psis::Vector{Float64} = Float64[]
+
+    # Orbit-averaged (forb) method
+    orbit_field::Any = nothing
+    orbit_lmax::Int = 1
+    orbit_nlambda::Int = 128
+    orbit_nenergy::Int = 12
+    orbit_energy_tol::Float64 = 1e-2
+    orbit_umax::Float64 = 6.5
+    orbit_potential::Bool = false
+    orbit_field_rz::Any = nothing
+    orbit_exterior::Any = nothing
+    perturbed_state::Union{Nothing,PerturbedEquilibrium.PerturbedEquilibriumState} = nothing
+    vacuum_wall::Union{Nothing,Matrix{Float64}} = nothing
 
     # θ knot grid (length mthsurf+1) read by the per-surface setup; never written after construction.
     tpsi_xs::Vector{Float64} = Float64[]
@@ -258,6 +313,7 @@ function set_perturbation_data!(kf_intr::KineticForcesInternal, pe_state::Pertur
     equil::Equilibrium.PlasmaEquilibrium,
     metric::ForceFreeStates.MetricData)
     ffs.npert == 1 || error("KineticForces supports a single toroidal mode; this run has n = $(ffs.nlow):$(ffs.nhigh).")
+    kf_intr.perturbed_state = pe_state
 
     # Copy mode numbers from FFS
     kf_intr.mlow = ffs.mlow
@@ -420,6 +476,16 @@ Results for one NTV computation method across all flux surfaces.
     # ψ-quadrature panel boundaries and the located kinetic-resonance surfaces (first n)
     panel_psis::Vector{Float64} = Float64[]
     resonance_psis::Vector{Float64} = Float64[]
+    # forb only: lost share of the launch phase space at each `psi_grid` point (see `OrbitSurfaceTable`)
+    lost_fraction::Vector{Float64} = Float64[]
+    # forb only: share of the launch phase space on closed orbits entering ψ < psilow (see `OrbitSurfaceTable`)
+    core_fraction::Vector{Float64} = Float64[]
+    # forb with a wall only: shares of the launch phase space whose lost orbits return, strike the wall or leave the ψ grid,
+    # shape (length(psi_grid), 3), and the largest ψ_N a returning orbit reaches (see `OrbitSurfaceTable`)
+    exterior_fraction::Matrix{Float64} = zeros(0, 3)
+    exterior_psi_max::Vector{Float64} = Float64[]
+    # forb with a wall only: one row (ψ_N of launch, R, Z, share of that surface's launch phase space) per sampled strike
+    wall_strikes::Matrix{Float64} = zeros(0, 4)
 end
 
 """
