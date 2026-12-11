@@ -283,8 +283,11 @@ a stage that did not run writes nothing.
   - Further `toroidal_mode` entries after those, `perturbation_type` 13 (`Tearing`), one per tearing root
     (one per surface uncoupled, one coupled): `growthrate` [1/s] and `frequency` [Hz]. `ideal_flag` is then 0.
   - `dd.core_sources` `source`, identifier `neoclassical`, one per kinetic-torque method: the NTV torque density
-    `momentum_tor` [N m⁻²] and the torque inside each surface `torque_tor_inside` [N m] on `grid.psi_norm`, with
-    `grid.rho_tor_norm` interpolated from `dd.equilibrium` when the dd holds the equilibrium.
+    `momentum_tor` [N m⁻²] and the torque inside each surface `torque_tor_inside` [N m] on `grid.rho_tor_norm`
+    (interpolated from `dd.equilibrium` when the dd holds the equilibrium, else from Φ ∝ ∫q dψ of the code's
+    equilibrium, normalized at its outermost surface) and `grid.rho_pol_norm` = √ψ_N.
+
+`code.name` is "GPEC" and `ids_properties.homogeneous_time` is 1 on each IDS written, unless already set.
 
 Δ' and the resonant fields at the rational surfaces have no IMAS slot and are not written.
 """
@@ -300,6 +303,7 @@ function write_imas(dd, result)
     # Top-level metadata
     dd.mhd_linear.code.name = "GPEC"
     dd.mhd_linear.ideal_flag = 1
+    _set_homogeneous_time!(dd.mhd_linear)
 
     # Time slice at the current global_time; wipe=false reuses an existing one or appends.
     ts = resize!(dd.mhd_linear.time_slice; wipe=false)
@@ -375,20 +379,31 @@ function _rho_tor_norm(dd, psi_norm)
     return linear_interp(pn, p.rho_tor_norm).(psi_norm)
 end
 
+# ρ_tor,N at the given ψ_N from the code's equilibrium, Φ ∝ ∫q dψ normalized at its outermost surface.
+function _rho_tor_norm_from_q(equil, psi_norm)
+    xs, q = equil.profiles.xs, equil.profiles.q_spline
+    phi = cumulative_integrate(q) .+ xs[1] * q(xs[1])    # the core inside xs[1] taken at q(xs[1])
+    return linear_interp(xs, sqrt.(phi ./ phi[end])).(psi_norm)
+end
+
+# Mark an IDS time-homogeneous unless the caller already chose.
+_set_homogeneous_time!(ids) = IMASdd.hasdata(ids.ids_properties, :homogeneous_time) || (ids.ids_properties.homogeneous_time = 1)
+
 # NTV torque (real part) of each method as a neoclassical core source: density per volume and torque inside ψ_N.
 function _write_imas_torque!(dd, equil, kinetic)
     for (method, r) in sort!(collect(kinetic.total.method_results); by=first)
         isempty(r.psi_grid) && continue
+        dd.core_sources.code.name = "GPEC"
+        _set_homogeneous_time!(dd.core_sources)
         src = resize!(dd.core_sources.source, :neoclassical, "identifier.description" => "GPEC NTV torque, method $method"; wipe=false)
         src.identifier.name = "neoclassical"
         p1 = resize!(src.profiles_1d; wipe=false)
         rho = _rho_tor_norm(dd, r.psi_grid)
-        rho === nothing || (p1.grid.rho_tor_norm = rho)
-        setproperty!(p1.grid, :psi_norm, copy(r.psi_grid); error_on_missing_coordinates=false)
+        p1.grid.rho_tor_norm = rho === nothing ? _rho_tor_norm_from_q(equil, r.psi_grid) : rho
+        p1.grid.rho_pol_norm = sqrt.(r.psi_grid)
         dVdpsi = [equil.profiles.dVdpsi_spline(ψ) for ψ in r.psi_grid]
-        # Without ρ_tor,N (a run not fed from the dd) the profiles are kept on ψ_N alone.
-        setproperty!(p1, :momentum_tor, real.(r.dtdpsi) ./ dVdpsi; error_on_missing_coordinates=false)
-        setproperty!(p1, :torque_tor_inside, real.(r.t_cumulative); error_on_missing_coordinates=false)
+        p1.momentum_tor = real.(r.dtdpsi) ./ dVdpsi
+        p1.torque_tor_inside = real.(r.t_cumulative)
     end
     return nothing
 end

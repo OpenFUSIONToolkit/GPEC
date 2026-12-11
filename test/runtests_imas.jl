@@ -238,13 +238,17 @@ using GeneralizedPerturbedEquilibrium.Equilibrium
         dVdpsi(ψ) = 2.0 + ψ                                  # m³ per unit ψ_N
         dtdpsi = complex.(3.0 .* dVdpsi.(psi))                # uniform torque density of 3 N m⁻²
         t_cum = complex.([3.0 * (2.0 * (ψ - psi[1]) + (ψ^2 - psi[1]^2) / 2) for ψ in psi])
+        xs = collect(range(0.05, 1.0; length=20))           # equilibrium grid, uniform q so ρ_tor,N = √ψ_N
         mr = (psi_grid=psi, dtdpsi=dtdpsi, t_cumulative=t_cum, total_torque=t_cum[end])
         result = (
             ffs=(integrator=:forward, free_boundary=(et=[0.3 + 0im, 0.5 + 0im, 0.6 + 0im, 0.7 + 0im, 0.8 + 0im, 0.9 + 0im],
                     n_tor_idx=[0, 1, 0, 1, 0, 1]), numpert_total=mpert * npert, npert=npert, nlow=1, mlow=-1, mhigh=1, mpert=mpert),
             pe=(psi_grid=psi, xi_n_modes=xi, b_n_modes=2 .* xi),
             kinetic=(total=(method_results=Dict("fgar" => mr),),),
-            equil=(profiles=(dVdpsi_spline=dVdpsi,), config=(jac_type="hamada",))
+            equil=(
+                profiles=(dVdpsi_spline=dVdpsi, xs=xs, q_spline=GeneralizedPerturbedEquilibrium.FastInterpolations.cubic_interp(xs, fill(2.0, length(xs)))),
+                config=(jac_type="hamada",)
+            )
         )
         dd = IMASdd.dd()
         dd.global_time = 0.0
@@ -262,14 +266,21 @@ using GeneralizedPerturbedEquilibrium.Equilibrium
         @test dd.core_sources.source[1].identifier.name == "neoclassical"
         @test p1.momentum_tor ≈ fill(3.0, npsi)
         @test p1.torque_tor_inside[end] ≈ real(mr.total_torque)
-        @test !IMASdd.hasdata(p1.grid, :rho_tor_norm)        # no equilibrium in the dd
+        @test p1.grid.rho_tor_norm ≈ sqrt.(psi)               # from ∫q dψ: no equilibrium in the dd
+        @test p1.grid.rho_pol_norm ≈ sqrt.(psi)
+        @test !IMASdd.hasdata(p1.grid, :psi_norm)             # not in the data dictionary
+        @test dd.core_sources.code.name == "GPEC"
+        @test dd.core_sources.ids_properties.homogeneous_time == 1
+        @test dd.mhd_linear.ids_properties.homogeneous_time == 1
 
         # With the equilibrium in the dd (COCOS 11), ρ_tor,N is interpolated onto the torque grid
         dde, _ = make_mock_dd()
         eqp = dde.equilibrium.time_slice[1].profiles_1d
-        eqp.rho_tor_norm = sqrt.(range(0, 1; length=length(eqp.psi)))
+        eqp.rho_tor_norm = range(0, 1; length=length(eqp.psi))   # differs from the ∫q dψ fallback, so the dd wins
+        dde.mhd_linear.ids_properties.homogeneous_time = 0      # a caller's choice is kept
         GeneralizedPerturbedEquilibrium.write_imas(dde, result)
-        @test dde.core_sources.source[1].profiles_1d[1].grid.rho_tor_norm ≈ sqrt.(psi) rtol = 1e-2
+        @test dde.core_sources.source[1].profiles_1d[1].grid.rho_tor_norm ≈ psi rtol = 1e-2
+        @test dde.mhd_linear.ids_properties.homogeneous_time == 0
 
         # Tearing is single n: two uncoupled roots follow the one ideal entry
         tr = (enabled=true, gamma=[12.0, -3.0], omega=[2π * 100, 0.0], coupled_extraction=nothing, rational_q=[2.0, 3.0])
