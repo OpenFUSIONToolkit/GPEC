@@ -45,7 +45,8 @@ function riccati_eulerlagrange_integration(
     if intr.verbose
         @info "Evaluating fixed-boundary stability criterion"
     end
-    odet.nzero = evaluate_stability_criterion!(odet, equil.profiles)
+    evaluate_stability_criterion!(odet, equil.profiles)  # fills crit_store; the chunks count their crossings exactly
+    odet.nzero = count_zero_crossings(propagators, chunks, columns.starts)
     restore_solution_columns!(odet, propagators, chunks, columns)
     fill_crossings!(odet, bases, crossing_fill_fractions(ctrl), equil, intr)
 
@@ -154,6 +155,21 @@ function store_propagated!(u_store::Array{ComplexF64,4}, propagators::Vector{Chu
     finally
         BLAS.set_num_threads(nblas)
     end
+end
+
+# Zero crossings of the solution over all chunks (`chunk_zero_crossings`), across threads.
+function count_zero_crossings(propagators::Vector{ChunkPropagator}, chunks::Vector{IntegrationChunk}, starts::Vector{Matrix{ComplexF64}})
+    counts = zeros(Int, length(chunks))
+    nblas = BLAS.get_num_threads()
+    BLAS.set_num_threads(1)
+    try
+        Threads.@threads :greedy for i in eachindex(chunks)
+            counts[i] = chunk_zero_crossings(propagators[i], starts[i], chunks[i].direction)
+        end
+    finally
+        BLAS.set_num_threads(nblas)
+    end
+    return sum(counts)
 end
 
 # Rewrite `odet.u_store` from (S, I) into solution columns that are continuous in ψ and equal (S, I) at the edge:
