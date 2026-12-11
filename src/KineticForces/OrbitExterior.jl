@@ -44,7 +44,7 @@ and imaginary parts on an (R, Z) grid over the wall's box.
 
   - `n`: toroidal mode number
   - `BR`, `Bphi`, `BZ`: (real, imaginary) interpolants of the R, ϕ and Z amplitudes in T
-  - `psi_switch`: ψ_N at which the drive switches from Lagrangian to Eulerian (the control surface ψ_lim)
+  - `psi_switch`: ψ_N at which the drive switches from Lagrangian to Eulerian (`orbit_switch_surface`, just inside ψ_lim)
   - `nan_nodes`: grid nodes outside the wall where the coil field is singular, set to zero
 """
 struct ExteriorDrive{I}
