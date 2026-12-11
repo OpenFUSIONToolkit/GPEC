@@ -909,5 +909,51 @@ include("display_check.jl")
                 @test minimum(raised.kinetic.total.method_results["fgar"].psi_grid) >= raised.pe.psi_grid[1]
             end
         end
+
+        @testset "perturbed fields" begin
+            # The deck's [PerturbedFields] stage is perturbed_field on its perturbed equilibrium, saved on its grid and points.
+            mktempdir() do dir
+                _stage_deck(dir;
+                    extra_sections=Dict{String,Any}(
+                        "ForcingTerms" => Dict{String,Any}("forcing_data_file" => "forcing.dat", "forcing_data_format" => "ascii"),
+                        "PerturbedEquilibrium" => Dict{String,Any}("compute_singular_coupling" => false),
+                        "PerturbedFields" => Dict{String,Any}("nR" => 8, "nZ" => 10, "points_file" => "points.txt", "parts" => ["plasma"])))
+                cp(joinpath(@__DIR__, "..", "examples", "TJ_ideal_example", "forcing.dat"), joinpath(dir, "forcing.dat"))
+                open(io -> println(io, "1.45 0.0\n0.9 0.0"), joinpath(dir, "points.txt"), "w")
+                reference = GPEC.main([dir])
+                δB = perturbed_field(reference.pe)
+                grid = GPEC.PerturbedEquilibrium.field_grid(δB; nR=8, nZ=10)
+                H = harmonics(δB.plasma, grid)
+                Hp = harmonics(δB.plasma, [1.45, 0.9], [0.0, 0.0])
+                h5open(joinpath(dir, "gpec.h5"), "r") do h5
+                    @test read(h5["PerturbedFields/R"]) == grid.axes[1] && read(h5["PerturbedFields/Z"]) == grid.axes[2]
+                    @test vec(read(h5["PerturbedFields/Plasma/B_R"])) ≈ H.B_R[:, 1] rtol = 1e-12
+                    @test vec(read(h5["PerturbedFields/Plasma/B_phi"])) ≈ H.B_ϕ[:, 1] rtol = 1e-12
+                    @test read(h5["PerturbedFields/Points/R"]) == [1.45, 0.9]
+                    @test read(h5["PerturbedFields/Points/Plasma/B_R"]) ≈ Hp.B_R rtol = 1e-12
+                end
+                @test harmonics(reference.perturbed_field.plasma, grid).B_R ≈ H.B_R rtol = 1e-12
+            end
+        end
+
+        @testset "resonant fields" begin
+            # [PerturbedFields] singular_surfaces is resonant_fields on the deck's perturbed equilibrium, saved on its grid.
+            mktempdir() do dir
+                _stage_deck(dir;
+                    extra_sections=Dict{String,Any}(
+                        "ForcingTerms" => Dict{String,Any}("forcing_data_file" => "forcing.dat", "forcing_data_format" => "ascii"),
+                        "PerturbedEquilibrium" => Dict{String,Any}("compute_singular_coupling" => true),
+                        "PerturbedFields" => Dict{String,Any}("nR" => 8, "nZ" => 10, "singular_surfaces" => true)))
+                cp(joinpath(@__DIR__, "..", "examples", "TJ_ideal_example", "forcing.dat"), joinpath(dir, "forcing.dat"))
+                reference = GPEC.main([dir])
+                rf = resonant_fields(reference.pe)
+                grid = GPEC.PerturbedEquilibrium.field_grid(perturbed_field(reference.pe); nR=8, nZ=10)
+                @test !isempty(rf) && [f.label.m for f in rf] == [f.label.m for f in reference.resonant_fields]
+                B = h5read(joinpath(dir, "gpec.h5"), "PerturbedFields/Singular/B_R")
+                for (j, f) in enumerate(rf)
+                    @test vec(B[:, :, j]) ≈ harmonics(f, grid).B_R[:, 1] rtol = 1e-12
+                end
+            end
+        end
     end
 end
