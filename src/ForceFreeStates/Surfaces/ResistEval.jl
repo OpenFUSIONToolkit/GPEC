@@ -102,14 +102,7 @@ function resist_geometry(equil::Equilibrium.PlasmaEquilibrium,
         fy2 = FastInterpolations.deriv_view(equil.rzphi_offset, (0, 1))((psi_f, theta))
         fy3 = FastInterpolations.deriv_view(equil.rzphi_nu, (0, 1))((psi_f, theta))
 
-        rfac = sqrt(f1)
-        eta = twopi * (theta + f2)
-        r = equil.ro + rfac * cos(eta)
-
-        v21 = fy1 / (2 * rfac * jac)
-        v22 = (1 + fy2) * twopi * rfac / jac
-        v23 = fy3 * r / jac
-        v33 = twopi * r / jac
+        (; r, v21, v22, v23, v33) = Equilibrium.metric_rows(equil.ro, theta, f1, f2; r2_y=fy1, deta_y=fy2, nu_y=fy3, jac=jac)
         bsq = chi1^2 * (v21^2 + v22^2 + (v23 + q * v33)^2)
         dpsisq = (twopi * r)^2 * (v21^2 + v22^2)
 

@@ -31,6 +31,29 @@ function metric_from_primitives(ro::Float64, theta::Float64, p)
 end
 
 """
+    metric_rows(ro, theta, r2, deta; r2_y, deta_y, nu_y=0.0, r2_x=0.0, deta_x=0.0, nu_x=0.0, jac=1.0)
+        -> (; rfac, r, v11, v12, v13, v21, v22, v23, v33)
+
+The fourfit.f metric-tensor rows at one point from the `rzphi` primitives `r²` and the `η`-offset,
+their θ-derivatives (`_y`) and ψ-derivatives (`_x`), and the θ- and ψ-derivatives of `ν`. Returns
+the minor radius `rfac = √r²`, the major radius `r` and the rows `v1j` (ψ), `v2j` (θ) and `v33`,
+divided by `jac`. A row built from an omitted derivative is zero; `v11` and `v21` are zero at `rfac = 0`.
+"""
+function metric_rows(ro::Float64, theta::Float64, r2::Float64, deta::Float64; r2_y::Float64, deta_y::Float64, nu_y::Float64=0.0,
+    r2_x::Float64=0.0, deta_x::Float64=0.0, nu_x::Float64=0.0, jac::Float64=1.0)
+    rfac = sqrt(max(0.0, r2))
+    r = ro + rfac * cos(2π * (theta + deta))
+    v11 = rfac > 0 ? r2_x / (2 * rfac * jac) : 0.0
+    v12 = deta_x * 2π * rfac / jac
+    v13 = nu_x * r / jac
+    v21 = rfac > 0 ? r2_y / (2 * rfac * jac) : 0.0
+    v22 = (1 + deta_y) * 2π * rfac / jac
+    v23 = nu_y * r / jac
+    v33 = 2π * r / jac
+    return (; rfac, r, v11, v12, v13, v21, v22, v23, v33)
+end
+
+"""
     flux_surface_metric(equil, psi, theta; hint=(Ref(1), Ref(1))) -> (; r, jac, delpsi)
 
 Evaluate the flux-surface geometry at `(psi, theta)`: major radius `r`, Jacobian `jac`, and the

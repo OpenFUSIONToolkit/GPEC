@@ -851,22 +851,9 @@ function _build_rzphi_geometry(
             dr2_dpsi = draw[0*mtheta+itheta]   # d(r2)/dψ
             doff_dpsi = draw[1*mtheta+itheta]  # d(deta)/dψ
 
-            rfac = sqrt(max(0.0, r2))
-            eta = 2π * (theta + deta)
-            s, c = sincos(eta)
-            R_here = R0 + rfac * c
-
-            if rfac > 1e-30
-                v11 = dr2_dpsi / (2 * rfac)
-                v12 = doff_dpsi * 2π * rfac
-                v21 = dr2_dtheta / (2 * rfac)
-                v22 = (1 + doff_dtheta) * 2π * rfac
-            else
-                v11 = 0.0
-                v12 = 0.0
-                v21 = 0.0
-                v22 = 0.0
-            end
+            (; r, v11, v12, v21, v22) = Equilibrium.metric_rows(R0, theta, r2, deta; r2_x=dr2_dpsi, deta_x=doff_dpsi, r2_y=dr2_dtheta, deta_y=doff_dtheta)
+            R_here = r
+            s, c = sincos(2π * (theta + deta))
 
             t11[itheta, ipsi] = c * v11 - s * v12
             t12[itheta, ipsi] = c * v21 - s * v22

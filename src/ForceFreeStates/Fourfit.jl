@@ -164,9 +164,6 @@ function make_metric(equil::Equilibrium.PlasmaEquilibrium, mpert::Int)
     metric.xs .= equil.rzphi_xs
     metric.ys .= equil.rzphi_ys .* 2π
 
-    # Temporary array for the covariant basis vectors over J
-    v = @MMatrix zeros(Float64, 3, 3)
-
     # --- Main computation loop over the (ψ, θ) grid ---
     # Access grid point values and derivatives directly from interpolant storage
     for ipsi in 1:mpsi
@@ -179,35 +176,22 @@ function make_metric(equil::Equilibrium.PlasmaEquilibrium, mpert::Int)
             jac = equil.rzphi_jac.nodal_derivs.partials[1, ipsi, jtheta]
             jac1 = equil.rzphi_jac.nodal_derivs.partials[2, ipsi, jtheta] # ∂J/∂ψ
 
-            rfac = sqrt(r_coord_sq)
-            eta = 2π * (theta_norm + eta_offset)
-            r_major = equil.ro + rfac * cos(eta) # This is the R coordinate
-
-            # --- Covariant basis vectors e_ψ, e_θ, e_ζ divided by J ---
+            # Covariant basis vectors e_ψ, e_θ, e_ζ divided by J
             fx1 = equil.rzphi_rsquared.nodal_derivs.partials[2, ipsi, jtheta]
             fx2 = equil.rzphi_offset.nodal_derivs.partials[2, ipsi, jtheta]
             fx3 = equil.rzphi_nu.nodal_derivs.partials[2, ipsi, jtheta]
             fy1 = equil.rzphi_rsquared.nodal_derivs.partials[3, ipsi, jtheta]
             fy2 = equil.rzphi_offset.nodal_derivs.partials[3, ipsi, jtheta]
             fy3 = equil.rzphi_nu.nodal_derivs.partials[3, ipsi, jtheta]
+            (; v11, v12, v13, v21, v22, v23, v33) = Equilibrium.metric_rows(equil.ro, theta_norm, r_coord_sq, eta_offset;
+                r2_x=fx1, deta_x=fx2, nu_x=fx3, r2_y=fy1, deta_y=fy2, nu_y=fy3, jac=jac)
 
-            v[1, 1] = fx1 / (2.0 * rfac * jac)
-            v[1, 2] = fx2 * 2π * rfac / jac
-            v[1, 3] = fx3 * r_major / jac
-            v[2, 1] = fy1 / (2.0 * rfac * jac)
-            v[2, 2] = (1.0 + fy2) * 2π * rfac / jac
-            v[2, 3] = fy3 * r_major / jac
-            v[3, 3] = 2π * r_major / jac
-
-            # Store results
-            v1 = @view v[1, :]
-            v2 = @view v[2, :]
-            metric.fs[ipsi, jtheta, 1] = dot(v1, v1) * jac
-            metric.fs[ipsi, jtheta, 2] = dot(v2, v2) * jac
-            metric.fs[ipsi, jtheta, 3] = v[3, 3] * v[3, 3] * jac
-            metric.fs[ipsi, jtheta, 4] = v[2, 3] * v[3, 3] * jac
-            metric.fs[ipsi, jtheta, 5] = v[3, 3] * v[1, 3] * jac
-            metric.fs[ipsi, jtheta, 6] = dot(v1, v2) * jac
+            metric.fs[ipsi, jtheta, 1] = (v11 * v11 + v12 * v12 + v13 * v13) * jac
+            metric.fs[ipsi, jtheta, 2] = (v21 * v21 + v22 * v22 + v23 * v23) * jac
+            metric.fs[ipsi, jtheta, 3] = v33 * v33 * jac
+            metric.fs[ipsi, jtheta, 4] = v23 * v33 * jac
+            metric.fs[ipsi, jtheta, 5] = v33 * v13 * jac
+            metric.fs[ipsi, jtheta, 6] = (v11 * v21 + v12 * v22 + v13 * v23) * jac
             metric.fs[ipsi, jtheta, 7] = jac
             metric.fs[ipsi, jtheta, 8] = jac1
         end
@@ -244,9 +228,6 @@ function build_kinetic_metric_matrices(equil::Equilibrium.PlasmaEquilibrium,
 
     # Allocate fmodb grid: 8 quantities on (ψ,θ)
     fmodb_fs = zeros(Float64, mpsi, mtheta, 8)
-
-    # Temporary for the covariant basis vectors (Fortran style, WITHOUT /jac)
-    v = @MMatrix zeros(Float64, 3, 3)
     hint = Ref(1)
 
     for ipsi in 1:mpsi
@@ -261,11 +242,6 @@ function build_kinetic_metric_matrices(equil::Equilibrium.PlasmaEquilibrium,
             jac = equil.rzphi_jac.nodal_derivs.partials[1, ipsi, jtheta]
             jac1 = equil.rzphi_jac.nodal_derivs.partials[2, ipsi, jtheta]
 
-            rfac = sqrt(r_coord_sq)
-            theta_norm = equil.rzphi_ys[jtheta]
-            eta = 2π * (theta_norm + eta_offset)
-            rs = equil.ro + rfac * cos(eta)  # R coordinate
-
             # ∂/∂ψ and ∂/∂θ of (r², offset, nu)
             fx1 = equil.rzphi_rsquared.nodal_derivs.partials[2, ipsi, jtheta]
             fx2 = equil.rzphi_offset.nodal_derivs.partials[2, ipsi, jtheta]
@@ -275,20 +251,15 @@ function build_kinetic_metric_matrices(equil::Equilibrium.PlasmaEquilibrium,
             fy3 = equil.rzphi_nu.nodal_derivs.partials[3, ipsi, jtheta]
 
             # Covariant basis vectors WITHOUT /jac (unlike make_metric)
-            v[1, 1] = fx1 / (2.0 * rfac)
-            v[1, 2] = fx2 * 2π * rfac
-            v[1, 3] = fx3 * rs
-            v[2, 1] = fy1 / (2.0 * rfac)
-            v[2, 2] = (1.0 + fy2) * 2π * rfac
-            v[2, 3] = fy3 * rs
-            v[3, 3] = 2π * rs
+            (; v11, v12, v13, v21, v22, v23, v33) = Equilibrium.metric_rows(equil.ro, equil.rzphi_ys[jtheta], r_coord_sq, eta_offset;
+                r2_x=fx1, deta_x=fx2, nu_x=fx3, r2_y=fy1, deta_y=fy2, nu_y=fy3)
 
             # Raw covariant metric g_ij
-            g12 = v[1, 1] * v[2, 1] + v[1, 2] * v[2, 2] + v[1, 3] * v[2, 3]
-            g13 = v[3, 3] * v[1, 3]
-            g22 = v[2, 1]^2 + v[2, 2]^2 + v[2, 3]^2
-            g23 = v[2, 3] * v[3, 3]
-            g33 = v[3, 3]^2
+            g12 = v11 * v21 + v12 * v22 + v13 * v23
+            g13 = v33 * v13
+            g22 = v21^2 + v22^2 + v23^2
+            g23 = v23 * v33
+            g33 = v33^2
 
             # B field and derivatives
             B = equil.eqfun_B.nodal_derivs.partials[1, ipsi, jtheta]
