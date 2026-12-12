@@ -30,15 +30,19 @@ default only after reading it, never from memory.
 These are the most common ways a well-formed deck gives a wrong answer. Do both on every run you review, and on every run you set up
 for a new user, whatever else was asked.
 
-- **Edge.** Read where the domain actually ended (`psilim`, `qlim`; set by `psihigh`, `qhigh`, `truncate_at_rational_offset` and
-  `rational_offset_fraction`, or `truncate_at_dW_peak`) and the `ForceFreeStates/EdgeScan` total, plasma and vacuum energies against ψ
-  (record it with `dW_edge_scan_start` well inside the last rational, e.g. 0.95). Report:
-  - **Stability.** The least eigenvalue of `ForceFreeStates/FreeBoundaryStability/eigenmode_energies` (most unstable first) at the edge used.
+- **Edge.** Best practice: set `psihigh` as far out as the equilibrium is numerically resolved (where its q and geometry still
+  agree with the source equilibrium), set `truncate_at_rational_offset = false` so the domain reaches it, and let
+  `truncate_at_dW_peak = true` put the edge at the peak of the total-δW edge scan (`src/ForceFreeStates/EulerLagrange.jl`, `scan_edge_dW!`).
+  Start the scan (`dW_edge_scan_start`) beyond the last band where the edge-scan δW is negative. Otherwise an earlier stable window can tie
+  with the outer one and the "peak" cuts away plasma. Report:
+  - **Where the edge landed and why** (`psilim`, `qlim`), and whether any rational surface it includes exists only in the code's
+    remap of an under-resolved separatrix region.
+  - **Stability.** The least eigenvalue of `ForceFreeStates/FreeBoundaryStability/eigenmode_energies` (most unstable first) at that edge.
     Negative means the case is ideally unstable there and no perturbed-equilibrium result is meaningful. Small and positive means marginal:
     the plasma response, and every quantity built on it (resonant field, NTV torque), is amplified and depends on exactly where the edge falls.
-  - **Sensitivity.** Whether the total energy changes sign or falls toward zero anywhere in the scanned band, and how the quantity of interest
-    moves between a few edges in that band (rerun at two or three `psihigh` values, or with `truncate_at_rational_offset` on and off).
-    Quote the spread, not one edge.
+  - **Sensitivity.** The `ForceFreeStates/EdgeScan` energies over the band, and how the quantity of interest moves between the δW peak and
+    a nearby edge or two. Quote the spread, not one edge. An edge left at an arbitrary `psihigh` well past the peak, where δW has fallen,
+    gives an inflated response that also depends on grid resolution near the separatrix.
 - **Core.** Read where the domain started (the outermost crossing of `q = qlow`) and how much plasma it leaves out.
   `qlow` defaults to 0 in the code (no core cut), while the shipped examples use 1.02: excluding the q < 1 core avoids the 1/1 internal
   kink, which sawteeth remove in practice and which ideal MHD would otherwise report as unstable. That cut can remove a large volume,

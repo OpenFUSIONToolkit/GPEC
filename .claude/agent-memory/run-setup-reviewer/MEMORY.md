@@ -5,9 +5,11 @@ Add one entry per lesson in a small PR, device-free and without anyone's data. R
 
 ## Truncation and harmonic range (check on every run)
 
-- **Edge truncation is the most common source of a wrong answer.** An edge near a stability limit amplifies the response, so the result
-  depends on where the edge falls. A case that is unstable or marginal at the chosen edge gives a meaningless or untrustworthy perturbed
-  equilibrium. Always read `FreeBoundaryStability/eigenmode_energies` and the `EdgeScan` energies, and quote the spread over a few edges.
+- **Edge truncation is the most common source of a wrong answer.** Best practice: `psihigh` as far out as the equilibrium is resolved,
+  `truncate_at_rational_offset = false`, `truncate_at_dW_peak = true`, with `dW_edge_scan_start` past the last δW < 0 band (an inner stable
+  window can otherwise tie with the outer peak). An edge left past the peak, where δW has fallen, inflates the response and makes it
+  grid-sensitive. A case unstable or marginal at its edge gives a meaningless or untrustworthy perturbed equilibrium. Always read
+  `FreeBoundaryStability/eigenmode_energies` and the `EdgeScan` energies, and quote the spread over a few edges.
 - **Core truncation is set by `qlow`**: code default 0, shipped examples 1.02 (exclude the q < 1 core, whose 1/1 kink sawteeth remove).
   It can cut a large volume and is often unnecessary for n > 1 or q₀ well above 1. Report what it excludes and test a lower value when the
   result has weight near the cut.
