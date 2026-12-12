@@ -38,7 +38,8 @@ for a new user, whatever else was asked.
   `psihigh` set too high is easy to spot: the flux surfaces get ragged near the separatrix and δW against ψ in the edge scan jumps
   around or changes with the grid. Pull `psihigh` back until the scan is smooth. Do not judge the edge by the source file's q profile:
   a g-file's tabulated q is coarse near the separatrix and often ends with a finite slope where the true q diverges, so GPEC's field-line
-  q (computed on a grid packed logarithmically toward the separatrix) is the one to trust there. Report:
+  q (computed on a grid packed logarithmically toward the separatrix) is the one to trust there. The two differ near the edge even for a
+  good reconstruction; do not flag that difference as an error. Report:
   - **Where the edge landed and why** (`psilim`, `qlim`), and where it sits relative to the pedestal (steepest p′, bootstrap peak).
   - **Stability.** The least eigenvalue of `ForceFreeStates/FreeBoundaryStability/eigenmode_energies` (most unstable first) at that edge.
     Negative means the case is ideally unstable there and no perturbed-equilibrium result is meaningful. Small and positive means marginal:

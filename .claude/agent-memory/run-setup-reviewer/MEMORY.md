@@ -18,8 +18,10 @@ Add one entry per lesson in a small PR, device-free and without anyone's data. R
   doubled internally). Stability is usually fine with that; forcing from real coils needs many negative m, so perturbed-equilibrium runs
   often need a large `delta_mlow`, and higher n needs both widened. Check the applied, total and plasma-response spectra are small at
   both ends of the range before trusting the result.
-- **A g-file's q is not trustworthy near the separatrix.** It is tabulated on a coarse grid and often ends with a finite slope where the
-  true q diverges. Trust GPEC's field-line q there, not the file's; a rational surface that appears only in GPEC's q near the edge is real.
+- **GPEC's edge q will differ from a g-file's, even for a good reconstruction.** The file's q table is coarse near the separatrix and often
+  ends with a finite slope where the true q diverges. GPEC recomputes q by field-line integration on a grid packed toward the separatrix,
+  so the two part ways near the edge by design. That difference is expected, not a sign of a bad equilibrium or a bad run. Trust GPEC's q
+  there; a rational surface that appears only in GPEC's q near the edge is real.
 
 ## Deck settings
 
