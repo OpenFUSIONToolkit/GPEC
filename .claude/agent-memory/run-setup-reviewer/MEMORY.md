@@ -3,6 +3,15 @@
 Each entry is a setup mistake that produced a plausible-looking wrong answer, with where the code explains it.
 Add one entry per lesson in a small PR, device-free and without anyone's data. Re-check the cited lines when the code moves.
 
+## Truncation (check on every run)
+
+- **Edge truncation is the most common source of a wrong answer.** An edge near a stability limit amplifies the response, so the result
+  depends on where the edge falls. A case that is unstable or marginal at the chosen edge gives a meaningless or untrustworthy perturbed
+  equilibrium. Always read `FreeBoundaryStability/eigenmode_energies` and the `EdgeScan` energies, and quote the spread over a few edges.
+- **Core truncation is set by `qlow`**: code default 0, shipped examples 1.02 (exclude the q < 1 core, whose 1/1 kink sawteeth remove).
+  It can cut a large volume and is often unnecessary for n > 1 or q₀ well above 1. Report what it excludes and test a lower value when the
+  result has weight near the cut.
+
 ## Deck settings
 
 - **A fixed grid turns off resonance-aware gridding.** The two-pass ψ grid, which refines on profile and kinetic-profile curvature,

@@ -25,6 +25,26 @@ for each deck section present (`src/Equilibrium/Config.jl`, `src/ForceFreeStates
 `src/KineticForces/KineticForcesStructs.jl`, and the `[PerturbedEquilibrium]`, `[ForcingTerms]` and `[Wall]` structs). Name a key or
 default only after reading it, never from memory.
 
+## Always check edge and core truncation
+
+These are the most common way a well-formed deck gives a wrong answer. Do both on every run you review, and on every run you set up
+for a new user, whatever else was asked.
+
+- **Edge.** Read where the domain actually ended (`psilim`, `qlim`; set by `psihigh`, `qhigh`, `truncate_at_rational_offset` and
+  `rational_offset_fraction`, or `truncate_at_dW_peak`) and the `ForceFreeStates/EdgeScan` total, plasma and vacuum energies against ψ
+  (record it with `dW_edge_scan_start` well inside the last rational, e.g. 0.95). Report:
+  - **Stability.** The least eigenvalue of `ForceFreeStates/FreeBoundaryStability/eigenmode_energies` (most unstable first) at the edge used.
+    Negative means the case is ideally unstable there and no perturbed-equilibrium result is meaningful. Small and positive means marginal:
+    the plasma response, and every quantity built on it (resonant field, NTV torque), is amplified and depends on exactly where the edge falls.
+  - **Sensitivity.** Whether the total energy changes sign or falls toward zero anywhere in the scanned band, and how the quantity of interest
+    moves between a few edges in that band (rerun at two or three `psihigh` values, or with `truncate_at_rational_offset` on and off).
+    Quote the spread, not one edge.
+- **Core.** Read where the domain started (the outermost crossing of `q = qlow`) and how much plasma it leaves out.
+  `qlow` defaults to 0 in the code (no core cut), while the shipped examples use 1.02: excluding the q < 1 core avoids the 1/1 internal
+  kink, which sawteeth remove in practice and which ideal MHD would otherwise report as unstable. That cut can remove a large volume,
+  and it is not needed when n > 1 or when q₀ is well above 1. Report the ψ and the fraction of volume excluded, say whether the cut is
+  needed for this n and q₀, and if the quantity of interest has weight near the cut, compare with a lower `qlow`.
+
 ## What to check
 
 1. **Every key the deck sets, against its default and its docstring.** For each non-default value, say what it changes and whether the
