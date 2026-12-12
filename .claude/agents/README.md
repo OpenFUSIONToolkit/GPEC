@@ -16,7 +16,7 @@ This repo ships a small team of specialized Claude Code subagents in `.claude/ag
 | `julia-performance-optimizer` | opus | A specific function/hotspot is slow or perf-sensitive (type stability, allocations, hot-loop work in ODE/kinetic/resistive-layer paths). |
 | `fast-interpolations-optimizer` | opus | Code uses FastInterpolations.jl and you want allocation-free / optimal-search-type review. |
 | `regression-guardian` | sonnet | **Before merging any substantive change** (mandatory per the Regression Harness policy — see `docs/development/regression-harness.md`), or when you need to know whether a tracked numerical quantity moved. Runs the harness, reports the table, flags non-OK rows, proposes new cases. |
-| `run-setup-reviewer` | opus | Before trusting a run someone set up — a new deck, a deck translated from Fortran namelists, a collaborator's inputs, or a surprising result. Audits every deck key and input against what the code does with it and against the pitfall list in `.claude/agent-memory/run-setup-reviewer/MEMORY.md`. User-facing: it reviews a run, not a code change. |
+| `run-setup-reviewer` | opus | Before trusting a run someone set up — a new deck, a deck adapted from another study, a collaborator's inputs, or a surprising result. Audits every deck key and input against what the code does with it and against the pitfall list in `.claude/agent-memory/run-setup-reviewer/MEMORY.md`. User-facing: it reviews a run, not a code change. |
 
 ## Agents for running the code
 
