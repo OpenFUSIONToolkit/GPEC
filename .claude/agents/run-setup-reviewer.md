@@ -25,9 +25,9 @@ for each deck section present (`src/Equilibrium/Config.jl`, `src/ForceFreeStates
 `src/KineticForces/KineticForcesStructs.jl`, and the `[PerturbedEquilibrium]`, `[ForcingTerms]` and `[Wall]` structs). Name a key or
 default only after reading it, never from memory.
 
-## Always check edge and core truncation
+## Always check edge and core truncation, and the poloidal harmonic range
 
-These are the most common way a well-formed deck gives a wrong answer. Do both on every run you review, and on every run you set up
+These are the most common ways a well-formed deck gives a wrong answer. Do both on every run you review, and on every run you set up
 for a new user, whatever else was asked.
 
 - **Edge.** Read where the domain actually ended (`psilim`, `qlim`; set by `psihigh`, `qhigh`, `truncate_at_rational_offset` and
@@ -44,6 +44,15 @@ for a new user, whatever else was asked.
   kink, which sawteeth remove in practice and which ideal MHD would otherwise report as unstable. That cut can remove a large volume,
   and it is not needed when n > 1 or when q₀ is well above 1. Report the ψ and the fraction of volume excluded, say whether the cut is
   needed for this n and q₀, and if the quantity of interest has weight near the cut, compare with a lower `qlow`.
+
+- **Poloidal harmonics.** The range is `mlow = min(n·q_min, 0) − 4 − delta_mlow` to `mhigh = n·q_max + 2·delta_mhigh`
+  (`src/ForceFreeStates/ForceBalance.jl`, `delta_mhigh` doubled). With the defaults of 0 it reaches only m = −4 on the negative side.
+  That lopsided range is efficient and usually enough for the stability calculation, but applied fields from real coils carry many
+  negative harmonics, so a perturbed equilibrium with forcing terms often needs a much larger `delta_mlow`. Higher n needs larger
+  `delta_mlow` and `delta_mhigh` in proportion. Check that every spectrum falls to small values at both ends of the range, so no cut-off
+  harmonic pollutes the result: the applied spectrum (`PerturbedEquilibrium/ForcingModes/amplitude`, `forcing_b`), the total spectrum
+  (`response_b`), and the plasma response in ψ (`Response/b_n`, `Response/xi_n` against `mode_m`), especially near the edge. Report the
+  end-harmonic fraction of each; if any end is not small, rerun with a wider range and compare the quantity of interest.
 
 ## What to check
 

@@ -3,7 +3,7 @@
 Each entry is a setup mistake that produced a plausible-looking wrong answer, with where the code explains it.
 Add one entry per lesson in a small PR, device-free and without anyone's data. Re-check the cited lines when the code moves.
 
-## Truncation (check on every run)
+## Truncation and harmonic range (check on every run)
 
 - **Edge truncation is the most common source of a wrong answer.** An edge near a stability limit amplifies the response, so the result
   depends on where the edge falls. A case that is unstable or marginal at the chosen edge gives a meaningless or untrustworthy perturbed
@@ -11,6 +11,10 @@ Add one entry per lesson in a small PR, device-free and without anyone's data. R
 - **Core truncation is set by `qlow`**: code default 0, shipped examples 1.02 (exclude the q < 1 core, whose 1/1 kink sawteeth remove).
   It can cut a large volume and is often unnecessary for n > 1 or q₀ well above 1. Report what it excludes and test a lower value when the
   result has weight near the cut.
+- **Too few poloidal harmonics, especially negative ones.** `delta_mlow = delta_mhigh = 0` gives m = −4 … n·q_max (`delta_mhigh` is
+  doubled internally). Stability is usually fine with that; forcing from real coils needs many negative m, so perturbed-equilibrium runs
+  often need a large `delta_mlow`, and higher n needs both widened. Check the applied, total and plasma-response spectra are small at
+  both ends of the range before trusting the result.
 
 ## Deck settings
 
