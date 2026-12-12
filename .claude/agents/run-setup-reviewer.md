@@ -30,13 +30,15 @@ default only after reading it, never from memory.
 These are the most common ways a well-formed deck gives a wrong answer. Do both on every run you review, and on every run you set up
 for a new user, whatever else was asked.
 
-- **Edge.** Best practice: set `psihigh` as far out as the equilibrium is numerically resolved (where its q and geometry still
-  agree with the source equilibrium), set `truncate_at_rational_offset = false` so the domain reaches it, and let
-  `truncate_at_dW_peak = true` put the edge at the peak of the total-δW edge scan (`src/ForceFreeStates/EulerLagrange.jl`, `scan_edge_dW!`).
-  Start the scan (`dW_edge_scan_start`) beyond the last band where the edge-scan δW is negative. Otherwise an earlier stable window can tie
-  with the outer one and the "peak" cuts away plasma. Report:
-  - **Where the edge landed and why** (`psilim`, `qlim`), and whether any rational surface it includes exists only in the code's
-    remap of an under-resolved separatrix region.
+- **Edge.** Best practice: set `psihigh` as far out as the equilibrium is numerically resolved, set `truncate_at_rational_offset = false`
+  so the domain reaches it, and let `truncate_at_dW_peak = true` put the edge at the peak of the total-δW edge scan
+  (`src/ForceFreeStates/EulerLagrange.jl`, `scan_edge_dW!`). The edge belongs in the pedestal foot: past the bootstrap-current peak and the
+  steep p′ region, never inside the pedestal or further in, where it would cut away significant plasma. Start the scan
+  (`dW_edge_scan_start`) at the foot, past the steep gradient, so the peak it picks cannot fall in an inner stable window.
+  `psihigh` set too high is easy to spot: the flux surfaces get ragged near the separatrix, q departs from the source equilibrium's,
+  and δW against ψ in the edge scan jumps around or changes with the grid. Pull `psihigh` back until the scan is smooth. Report:
+  - **Where the edge landed and why** (`psilim`, `qlim`), where it sits relative to the pedestal (steepest p′, bootstrap peak), and
+    whether any rational surface it includes exists only in the code's remap of an under-resolved separatrix region.
   - **Stability.** The least eigenvalue of `ForceFreeStates/FreeBoundaryStability/eigenmode_energies` (most unstable first) at that edge.
     Negative means the case is ideally unstable there and no perturbed-equilibrium result is meaningful. Small and positive means marginal:
     the plasma response, and every quantity built on it (resonant field, NTV torque), is amplified and depends on exactly where the edge falls.
