@@ -35,10 +35,11 @@ for a new user, whatever else was asked.
   (`src/ForceFreeStates/EulerLagrange.jl`, `scan_edge_dW!`). The edge belongs in the pedestal foot: past the bootstrap-current peak and the
   steep p′ region, never inside the pedestal or further in, where it would cut away significant plasma. Start the scan
   (`dW_edge_scan_start`) at the foot, past the steep gradient, so the peak it picks cannot fall in an inner stable window.
-  `psihigh` set too high is easy to spot: the flux surfaces get ragged near the separatrix, q departs from the source equilibrium's,
-  and δW against ψ in the edge scan jumps around or changes with the grid. Pull `psihigh` back until the scan is smooth. Report:
-  - **Where the edge landed and why** (`psilim`, `qlim`), where it sits relative to the pedestal (steepest p′, bootstrap peak), and
-    whether any rational surface it includes exists only in the code's remap of an under-resolved separatrix region.
+  `psihigh` set too high is easy to spot: the flux surfaces get ragged near the separatrix and δW against ψ in the edge scan jumps
+  around or changes with the grid. Pull `psihigh` back until the scan is smooth. Do not judge the edge by the source file's q profile:
+  a g-file's tabulated q is coarse near the separatrix and often ends with a finite slope where the true q diverges, so GPEC's field-line
+  q (computed on a grid packed logarithmically toward the separatrix) is the one to trust there. Report:
+  - **Where the edge landed and why** (`psilim`, `qlim`), and where it sits relative to the pedestal (steepest p′, bootstrap peak).
   - **Stability.** The least eigenvalue of `ForceFreeStates/FreeBoundaryStability/eigenmode_energies` (most unstable first) at that edge.
     Negative means the case is ideally unstable there and no perturbed-equilibrium result is meaningful. Small and positive means marginal:
     the plasma response, and every quantity built on it (resonant field, NTV torque), is amplified and depends on exactly where the edge falls.

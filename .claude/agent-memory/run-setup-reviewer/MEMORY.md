@@ -8,7 +8,7 @@ Add one entry per lesson in a small PR, device-free and without anyone's data. R
 - **Edge truncation is the most common source of a wrong answer.** Best practice: `psihigh` as far out as the equilibrium is resolved,
   `truncate_at_rational_offset = false`, `truncate_at_dW_peak = true`, with `dW_edge_scan_start` in the pedestal foot. The edge must land in
   the foot, past the bootstrap-current peak and steep p′; an edge inside the pedestal cuts away plasma. Too-high `psihigh` shows as ragged
-  surfaces, q departing from the source equilibrium, and an edge-scan δW(ψ) that jumps or moves with the grid; pull it back. An edge past
+  surfaces and an edge-scan δW(ψ) that jumps or moves with the grid; pull it back. An edge past
   the δW peak inflates the response. A case unstable or marginal at its edge gives a meaningless or untrustworthy perturbed equilibrium.
   Always read `FreeBoundaryStability/eigenmode_energies` and the `EdgeScan` energies, and quote the spread over a few edges in the foot.
 - **Core truncation is set by `qlow`**: code default 0, shipped examples 1.02 (exclude the q < 1 core, whose 1/1 kink sawteeth remove).
@@ -18,6 +18,8 @@ Add one entry per lesson in a small PR, device-free and without anyone's data. R
   doubled internally). Stability is usually fine with that; forcing from real coils needs many negative m, so perturbed-equilibrium runs
   often need a large `delta_mlow`, and higher n needs both widened. Check the applied, total and plasma-response spectra are small at
   both ends of the range before trusting the result.
+- **A g-file's q is not trustworthy near the separatrix.** It is tabulated on a coarse grid and often ends with a finite slope where the
+  true q diverges. Trust GPEC's field-line q there, not the file's; a rational surface that appears only in GPEC's q near the edge is real.
 
 ## Deck settings
 
