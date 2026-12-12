@@ -16,6 +16,14 @@ This repo ships a small team of specialized Claude Code subagents in `.claude/ag
 | `julia-performance-optimizer` | opus | A specific function/hotspot is slow or perf-sensitive (type stability, allocations, hot-loop work in ODE/kinetic/resistive-layer paths). |
 | `fast-interpolations-optimizer` | opus | Code uses FastInterpolations.jl and you want allocation-free / optimal-search-type review. |
 | `regression-guardian` | sonnet | **Before merging any substantive change** (mandatory per the Regression Harness policy — see `docs/development/regression-harness.md`), or when you need to know whether a tracked numerical quantity moved. Runs the harness, reports the table, flags non-OK rows, proposes new cases. |
+| `run-setup-reviewer` | opus | Before trusting a run someone set up — a new deck, a deck translated from Fortran namelists, a collaborator's inputs, or a surprising result. Audits every deck key and input against what the code does with it and against the pitfall list in `.claude/agent-memory/run-setup-reviewer/MEMORY.md`. User-facing: it reviews a run, not a code change. |
+
+## Agents for running the code
+
+Most agents above review code changes. `run-setup-reviewer` is for people running GPEC, often through an AI assistant, who are not changing it.
+Its pitfall list grows one lesson at a time: when a run setup produces a wrong answer that a careful user could repeat, add a device-free entry to
+`.claude/agent-memory/run-setup-reviewer/MEMORY.md` in a small PR, with the source line that explains it. More user-facing agents (for example
+one that sets up a deck from a physics question) belong here as they prove useful.
 
 ## Recommended review pipeline for a substantive change
 
