@@ -10,11 +10,9 @@ function evaluate_stability_criterion!(odet::OdeState, profiles::Equilibrium.Pro
     resize!(odet.crit_store, odet.step)
     nonherm = fill(false, odet.step)
     # The criterion of each stored state is independent of the others.
-    Utilities.with_serial_blas() do
-        Utilities.@gpec_threads for istep in 1:odet.step
-            crit, nonherm[istep] = compute_smallest_eigenvalue(@view odet.u_store[:, :, :, istep])
-            odet.crit_store[istep] = crit * profiles.dVdpsi_spline(odet.psi_store[istep])^2
-        end
+    Utilities.@gpec_threads for istep in 1:odet.step
+        crit, nonherm[istep] = compute_smallest_eigenvalue(@view odet.u_store[:, :, :, istep])
+        odet.crit_store[istep] = crit * profiles.dVdpsi_spline(odet.psi_store[istep])^2
     end
     nzero = count(istep -> is_zero_crossing(odet, profiles, istep), 2:odet.step)
 

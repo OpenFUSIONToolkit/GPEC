@@ -69,11 +69,9 @@ end
 function chunk_propagators(chunks::Vector{IntegrationChunk}, bases::AbstractDict, rtol::Float64,
     equil::Equilibrium.PlasmaEquilibrium, mats::MatrixSplines, modes::ModeIndices)
     propagators = Vector{ChunkPropagator}(undef, length(chunks))
-    Utilities.with_serial_blas() do
-        # Chunks differ in cost, so each task takes the next one when it is free.
-        Utilities.@gpec_threads :greedy for i in eachindex(chunks)
-            propagators[i] = chunk_propagator(chunks[i], propagator_start(chunks, i, bases, modes.numpert_total), rtol, equil, mats, modes)
-        end
+    # Chunks differ in cost, so each task takes the next one when it is free.
+    Utilities.@gpec_threads :greedy for i in eachindex(chunks)
+        propagators[i] = chunk_propagator(chunks[i], propagator_start(chunks, i, bases, modes.numpert_total), rtol, equil, mats, modes)
     end
     return propagators
 end
@@ -137,14 +135,12 @@ end
 function store_propagated!(u_store::Array{ComplexF64,4}, propagators::Vector{ChunkPropagator},
     coefficients::Vector{Matrix{ComplexF64}}, stored::Vector{Vector{Int}}, slots::Vector{Int}; reduce::Bool)
     N = size(u_store, 1)
-    Utilities.with_serial_blas() do
-        Utilities.@gpec_threads :greedy for i in eachindex(propagators)
-            u = zeros(ComplexF64, N, N, 2)
-            for (j, k) in enumerate(stored[i])
-                state_from_basis!(u, propagators[i].steps[k], coefficients[i])
-                reduce && renormalize_riccati_inplace!(u, N)
-                @views u_store[:, :, :, slots[i]+j] .= u
-            end
+    Utilities.@gpec_threads :greedy for i in eachindex(propagators)
+        u = zeros(ComplexF64, N, N, 2)
+        for (j, k) in enumerate(stored[i])
+            state_from_basis!(u, propagators[i].steps[k], coefficients[i])
+            reduce && renormalize_riccati_inplace!(u, N)
+            @views u_store[:, :, :, slots[i]+j] .= u
         end
     end
 end

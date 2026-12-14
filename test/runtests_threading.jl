@@ -42,6 +42,32 @@ const _FT = GeneralizedPerturbedEquilibrium.ForcingTerms
             end
             @test threading_enabled() === true
             @test BLAS.get_num_threads() == orig_blas
+
+            # Global set_threading!(false) pins BLAS=1 idempotently and restores on set_threading!(true).
+            BLAS.set_num_threads(2)
+            try
+                set_threading!(false)
+                @test BLAS.get_num_threads() == 1
+                set_threading!(false)  # idempotent double-disable
+                @test BLAS.get_num_threads() == 1
+                with_threading(false) do
+                    @test BLAS.get_num_threads() == 1
+                end
+                @test BLAS.get_num_threads() == 1  # global pin still held
+                set_threading!(true)
+                @test BLAS.get_num_threads() == 2
+
+                # serial_blas=false leaves BLAS thread count untouched.
+                set_threading!(false; serial_blas=false)
+                @test threading_enabled() === false
+                @test BLAS.get_num_threads() == 2
+                set_threading!(true)
+                @test threading_enabled() === true
+                @test BLAS.get_num_threads() == 2
+            finally
+                set_threading!(true)
+                BLAS.set_num_threads(orig_blas)
+            end
         end
 
         @testset "with_serial_blas reference counting" begin
@@ -52,7 +78,7 @@ const _FT = GeneralizedPerturbedEquilibrium.ForcingTerms
                 ev1_done = Threads.Event()
                 seen_inside = Ref(0)
 
-                # Two staggered tasks pin BLAS=1 concurrently (peak 2x2=4 threads max).
+                # Two staggered tasks pin BLAS=1 concurrently.
                 t1 = Threads.@spawn _U.with_serial_blas() do
                     notify(ev1)
                     wait(ev2)
@@ -131,7 +157,7 @@ const _FT = GeneralizedPerturbedEquilibrium.ForcingTerms
                 @test nested_res[k] == [k * i for i in 1:25]
             end
 
-            # Exclusive per-task workspaces even across yields (catches captured-variable races).
+            # Exclusive per-task workspaces even across yields.
             for greedy_flag in (false, true)
                 failures = Threads.Atomic{Int}(0)
                 with_threading(true) do
@@ -142,6 +168,48 @@ const _FT = GeneralizedPerturbedEquilibrium.ForcingTerms
                     end
                 end
                 @test failures[] == 0
+            end
+
+            # @gpec_threads and parallel_for_workspace auto-pin BLAS=1 only when running in parallel.
+            BLAS.set_num_threads(2)
+            try
+                macro_blas = Vector{Int}(undef, 4)
+                with_threading(true) do
+                    _U.@gpec_threads for i in 1:4
+                        macro_blas[i] = BLAS.get_num_threads()
+                    end
+                end
+                @test all(==(1), macro_blas)
+                @test BLAS.get_num_threads() == 2
+
+                for greedy_flag in (false, true)
+                    ws_blas = Vector{Int}(undef, 4)
+                    with_threading(true) do
+                        _U.parallel_for_workspace(() -> nothing, 1:4; greedy=greedy_flag) do i, _
+                            ws_blas[i] = BLAS.get_num_threads()
+                        end
+                    end
+                    @test all(==(1), ws_blas)
+                    @test BLAS.get_num_threads() == 2
+                end
+
+                # Serial execution with serial_blas=false leaves BLAS thread count untouched.
+                with_threading(false; serial_blas=false) do
+                    serial_macro_blas = Vector{Int}(undef, 4)
+                    _U.@gpec_threads for i in 1:4
+                        serial_macro_blas[i] = BLAS.get_num_threads()
+                    end
+                    @test all(==(2), serial_macro_blas)
+
+                    serial_ws_blas = Vector{Int}(undef, 4)
+                    _U.parallel_for_workspace(() -> nothing, 1:4) do i, _
+                        serial_ws_blas[i] = BLAS.get_num_threads()
+                    end
+                    @test all(==(2), serial_ws_blas)
+                end
+                @test BLAS.get_num_threads() == 2
+            finally
+                BLAS.set_num_threads(orig_blas)
             end
         end
 
@@ -187,7 +255,7 @@ const _FT = GeneralizedPerturbedEquilibrium.ForcingTerms
                 @test par_tp[i].wp == seq_tp[i].wp
             end
 
-            # Previously crashing :static paths: plasma_response, perturbed_equilibrium, 3D Vacuum, kinetic reuse.
+            # Nested threaded paths: plasma_response, perturbed_equilibrium, 3D Vacuum, kinetic reuse.
             # Test both with default threading enabled (nested inside Threads.@threads) and with_threading(false).
             ffs_fwd = solve(eq_fixed, Forward(); nn=1, delta_mlow=4, delta_mhigh=4, vac_flag=true, mtheta_vacuum=32)
             resp_seq = plasma_response(ffs_fwd; compute_singular_coupling=true)

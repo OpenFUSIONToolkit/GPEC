@@ -232,10 +232,8 @@ for fast evaluation in `free_compute_total` during the edge dW scan.
     end
     if ctrl.nzeta_vacuum == 1
         # The matrices are independent, so each is its own task. The 3D kernel threads internally instead.
-        Utilities.with_serial_blas() do
-            Utilities.@gpec_threads :greedy for i in 1:(npsi+1)
-                vacuum_matrix!(i)
-            end
+        Utilities.@gpec_threads :greedy for i in 1:(npsi+1)
+            vacuum_matrix!(i)
         end
     else
         foreach(vacuum_matrix!, 1:(npsi+1))

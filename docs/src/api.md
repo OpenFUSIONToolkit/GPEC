@@ -182,8 +182,8 @@ ls.ballooning_psi, ls.alpha, ls.alpha_critical        # the ballooning boundary,
 
 ## Threading and parallel scans
 
-By default (`threading_enabled() == true`), GPEC uses Julia's threads internally for single-run speedups when started with `-t N`.
-When parallelizing an outer parameter scan or equilibrium sweep across Julia threads (`Threads.@threads` or `Threads.@spawn`) or MPI ranks, disable GPEC's internal threading so cores are not oversubscribed:
+By default (`threading_enabled() == true`), GPEC uses Julia's threads internally for single-run speedups when started with `-t N`. Inside GPEC's internal threaded loops, BLAS is automatically pinned to 1 thread to prevent oversubscription while leaving serial sections (such as large matrix factorizations) free to use your configured BLAS thread count.
+When parallelizing an outer parameter scan or equilibrium sweep across Julia threads (`Threads.@threads` or `Threads.@spawn`) or MPI ranks, disable GPEC's internal threading so cores are not oversubscribed (both `with_threading(false)` and `set_threading!(false)` also pin BLAS to 1 thread by default via `serial_blas=!enabled`):
 
 ```julia
 # Outer-threaded scan: disable GPEC's internal threading per task (also pins BLAS to 1 thread)
@@ -193,11 +193,11 @@ Threads.@threads for p in parameters
     end
 end
 
-# MPI / multi-process scan: disable GPEC internal threading globally for the worker process
+# MPI / multi-process scan: disable GPEC internal threading (and pin BLAS to 1 thread) globally
 set_threading!(false)
 ```
 
-For multi-threaded Julia scans, keep `OPENBLAS_NUM_THREADS=1`, write each case's HDF5 output to its own file path, and avoid process-global `cd` or `redirect_stdio` (use `Logging.with_logger` per task instead). See [`with_threading`](@ref GeneralizedPerturbedEquilibrium.Utilities.with_threading), [`set_threading!`](@ref GeneralizedPerturbedEquilibrium.Utilities.set_threading!), and [`threading_enabled`](@ref GeneralizedPerturbedEquilibrium.Utilities.threading_enabled).
+For multi-threaded Julia scans, keeping `OPENBLAS_NUM_THREADS=1` in the environment is still good practice; write each case's HDF5 output to its own file path, and avoid process-global `cd` or `redirect_stdio` (use `Logging.with_logger` per task instead). See [`with_threading`](@ref GeneralizedPerturbedEquilibrium.Utilities.with_threading), [`set_threading!`](@ref GeneralizedPerturbedEquilibrium.Utilities.set_threading!), and [`threading_enabled`](@ref GeneralizedPerturbedEquilibrium.Utilities.threading_enabled).
 
 ## Entry points
 

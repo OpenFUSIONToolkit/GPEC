@@ -152,7 +152,8 @@ Use it when the cases must share one allocation or results must be gathered in m
 **Threads within one case** pay off for large cases (high `mpsi`, many toroidal modes, kinetic
 runs); measure a few thread counts on one representative case before choosing. For outer-threaded
 scans across Julia tasks, disable GPEC's internal threading per task with `with_threading(false)`
-(or globally via `set_threading!(false)` for MPI workers) and set `OPENBLAS_NUM_THREADS=1`.
+(or globally via `set_threading!(false)`, both of which also pin BLAS to 1 thread by default) and
+set `OPENBLAS_NUM_THREADS=1`.
 Results can differ in the last bits across thread counts due to floating-point reduction order,
 while Riccati chunking is fixed by the singular surfaces and `nchunks` rather than thread count.
 
