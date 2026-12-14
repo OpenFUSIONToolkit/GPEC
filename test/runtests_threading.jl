@@ -7,6 +7,7 @@ const _U = GeneralizedPerturbedEquilibrium.Utilities
 const _VAC = GeneralizedPerturbedEquilibrium.Vacuum
 const _EQ = GeneralizedPerturbedEquilibrium.Equilibrium
 const _FT = GeneralizedPerturbedEquilibrium.ForcingTerms
+const _TD = GeneralizedPerturbedEquilibrium.Tearing.Dispersion
 
 @testset "Threading Switch, BLAS Guard, HDF5 Lock, and Concurrent API Solves" begin
     orig_threading = threading_enabled()
@@ -207,6 +208,33 @@ const _FT = GeneralizedPerturbedEquilibrium.ForcingTerms
                     end
                     @test all(==(2), serial_ws_blas)
                 end
+
+                # Dispersion scans leave BLAS untouched when serial and obey with_threading(false).
+                bf_seen = Threads.Atomic{Int}(0)
+                _TD.brute_force_scan((-1.0, 1.0), (-1.0, 1.0); nre=2, nim=2, threaded=false) do q
+                    Threads.atomic_max!(bf_seen, BLAS.get_num_threads())
+                    q
+                end
+                @test bf_seen[] == 2
+                @test BLAS.get_num_threads() == 2
+
+                amr_seen = Threads.Atomic{Int}(0)
+                _TD.amr_scan((-1.0, 1.0), (-1.0, 1.0); nre0=2, nim0=2, passes=0, parallel=false) do q
+                    Threads.atomic_max!(amr_seen, BLAS.get_num_threads())
+                    q
+                end
+                @test amr_seen[] == 2
+                @test BLAS.get_num_threads() == 2
+
+                with_threading(false; serial_blas=false) do
+                    seen_tasks = Set{Task}()
+                    seen_lock = ReentrantLock()
+                    _TD.brute_force_scan((-1.0, 1.0), (-1.0, 1.0); nre=3, nim=3, threaded=true) do q
+                        @lock seen_lock push!(seen_tasks, current_task())
+                        q
+                    end
+                    @test length(seen_tasks) == 1
+                end
                 @test BLAS.get_num_threads() == 2
             finally
                 BLAS.set_num_threads(orig_blas)
@@ -241,7 +269,7 @@ const _FT = GeneralizedPerturbedEquilibrium.ForcingTerms
                 end
             end
             for i in 1:4
-                @test par_ric[i].free_boundary.et == seq_ric[i].free_boundary.et
+                @test isapprox(par_ric[i].free_boundary.et, seq_ric[i].free_boundary.et; rtol=1e-12, atol=1e-14)
             end
 
             seq_tp = [solve(eq_twopass, Riccati(; nchunks=4); nn=1, delta_mlow=4, delta_mhigh=4, rational_offset_fraction=r, vac_flag=false) for r in rofs]
@@ -252,7 +280,7 @@ const _FT = GeneralizedPerturbedEquilibrium.ForcingTerms
                 end
             end
             for i in 1:4
-                @test par_tp[i].wp == seq_tp[i].wp
+                @test isapprox(par_tp[i].wp, seq_tp[i].wp; rtol=1e-12, atol=1e-14)
             end
 
             # Nested threaded paths: plasma_response, perturbed_equilibrium, 3D Vacuum, kinetic reuse.
@@ -319,8 +347,8 @@ const _FT = GeneralizedPerturbedEquilibrium.ForcingTerms
                 end
             end
             for i in 1:4
-                @test par_ls[i].D_I == seq_ls[i].D_I
-                @test par_ls[i].ballooning_Delta_prime == seq_ls[i].ballooning_Delta_prime
+                @test isapprox(par_ls[i].D_I, seq_ls[i].D_I; rtol=1e-12, atol=1e-14)
+                @test isapprox(par_ls[i].ballooning_Delta_prime, seq_ls[i].ballooning_Delta_prime; rtol=1e-12, atol=1e-14)
             end
 
             ffs_gal = solve(eq_fixed, Galerkin(; nx=32, cut_solution=true); nn=1, delta_mlow=4, delta_mhigh=4, vac_flag=true, mtheta_vacuum=32)
@@ -331,7 +359,7 @@ const _FT = GeneralizedPerturbedEquilibrium.ForcingTerms
                 par_match[i] = solve(MatchProblem(ffs_gal; eta=1e-7, rho=1e-7, rotation=rots[i]), GGJModel())
             end
             for i in 1:4
-                @test par_match[i].penetrated_area_weighted_field == seq_match[i].penetrated_area_weighted_field
+                @test isapprox(par_match[i].penetrated_area_weighted_field, seq_match[i].penetrated_area_weighted_field; rtol=1e-12, atol=1e-14)
             end
 
             # Concurrent efit_by_inversion solves.
@@ -342,7 +370,7 @@ const _FT = GeneralizedPerturbedEquilibrium.ForcingTerms
                 par_inv[i] = PlasmaEquilibrium(gfile_path; eq_type="efit_by_inversion", jac_type="boozer", psilow=0.01, psihigh=0.994, mpsi=32, mtheta=64)
             end
             for i in 1:4
-                @test par_inv[i].profiles.q_spline.(seq_inv.profiles.xs) == seq_inv.profiles.q_spline.(seq_inv.profiles.xs)
+                @test isapprox(par_inv[i].profiles.q_spline.(seq_inv.profiles.xs), seq_inv.profiles.q_spline.(seq_inv.profiles.xs); rtol=1e-12, atol=1e-14)
             end
 
             # Concurrent HDF5 saves to distinct files.

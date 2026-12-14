@@ -58,7 +58,7 @@ export trapped_fraction, trapped_fraction_eps
 export nu_star_e, eta_neoclassical
 
 export threading_enabled, effective_nthreads, set_threading!, with_threading
-export with_serial_blas, with_hdf5_lock, hdf5_open
+export with_serial_blas, hdf5_open
 export @gpec_threads, parallel_for_workspace
 
 end # module Utilities

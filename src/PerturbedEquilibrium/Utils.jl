@@ -24,12 +24,6 @@ inputs under `Input/RawInputs`. Dataset meanings and units are in `PE_H5_ANNOTAT
 `docs/development/hdf5-conventions.md`.
 """
 function save_to_hdf5(file::Union{HDF5.File,HDF5.Group}, state::PerturbedEquilibriumState)
-    return Utilities.with_hdf5_lock() do
-        _save_to_hdf5(file, state)
-    end
-end
-
-function _save_to_hdf5(file::Union{HDF5.File,HDF5.Group}, state::PerturbedEquilibriumState)
     resp = state.response
     pe_group = replace_group!(file, "PerturbedEquilibrium")
 

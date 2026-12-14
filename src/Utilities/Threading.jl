@@ -64,8 +64,9 @@ disable internal threading globally without changing Julia's thread count; see
 [`with_threading`](@ref) for a task-scoped toggle.
 
 When `serial_blas` is `true` (default when `enabled == false`), `set_threading!` also holds a
-reference-counted serial-BLAS pin (`BLAS.set_num_threads(1)`), releasing it and restoring the
-pre-pin BLAS thread count when called with `serial_blas=false` (e.g. `set_threading!(true)`).
+process-wide, reference-counted serial-BLAS pin (`BLAS.set_num_threads(1)`), releasing it and
+restoring the pre-pin BLAS thread count when called with `serial_blas=false` (e.g.
+`set_threading!(true)`).
 """
 function set_threading!(enabled::Bool; serial_blas::Bool=!enabled)
     @lock _BLAS_PIN_LOCK begin
@@ -88,7 +89,8 @@ Run `f()` with GPEC internal multithreading set to `enabled` for the current tas
 tasks it spawns, automatically restoring the previous setting on return or error. When
 `serial_blas` is `true` (default when `enabled == false`), BLAS threads are also pinned to 1
 via [`with_serial_blas`](@ref) so concurrent outer-threaded GPEC solves do not oversubscribe
-or race on BLAS reductions.
+or race on BLAS reductions. Because `BLAS.set_num_threads` is process-global, this pin
+applies to the entire process while active (affecting concurrent solves too).
 """
 function with_threading(f, enabled::Bool; serial_blas::Bool=!enabled)
     run() = Base.ScopedValues.with(f, _SCOPED_THREADING => enabled)
@@ -98,9 +100,10 @@ end
 """
     with_serial_blas(f)
 
-Execute `f()` with BLAS pinned to 1 thread using a reference-counted lock. Concurrent callers
-increment the active pin count without resetting BLAS prematurely or clobbering the original
-thread count; only the last active caller restores the pre-pin `BLAS.get_num_threads()`.
+Execute `f()` with BLAS pinned process-wide to 1 thread using a reference-counted lock.
+Concurrent callers increment the active pin count without resetting BLAS prematurely or
+clobbering the original thread count; only the last active caller restores the pre-pin
+`BLAS.get_num_threads()`.
 """
 function with_serial_blas(f)
     _acquire_serial_blas_pin!()
@@ -112,18 +115,10 @@ function with_serial_blas(f)
 end
 
 """
-    with_hdf5_lock(f)
-
-Execute `f()` while holding GPEC's reentrant HDF5 library lock, serializing calls into the
-non-thread-safe `libhdf5` C library across Julia threads.
-"""
-with_hdf5_lock(f) = @lock _HDF5_LOCK f()
-
-"""
     hdf5_open(f::Function, args...; kwargs...)
 
-Thread-safe wrapper around `HDF5.h5open(f, args...; kwargs...)` serialized by
-[`with_hdf5_lock`](@ref).
+Wrapper around `HDF5.h5open(f, args...; kwargs...)` backed by a package-wide `ReentrantLock`
+so whole-file opens and multi-dataset writes/reads are serialized across Julia threads.
 """
 hdf5_open(f::Function, args...; kwargs...) = @lock _HDF5_LOCK HDF5.h5open(f, args...; kwargs...)
 
@@ -131,10 +126,10 @@ hdf5_open(f::Function, args...; kwargs...) = @lock _HDF5_LOCK HDF5.h5open(f, arg
     @gpec_threads [schedule] for ... end
 
 Run a `for` loop with `Threads.@threads` (`:dynamic` or `:greedy`) when
-`threading_enabled() && Threads.nthreads() > 1`, automatically holding a reference-counted
-serial-BLAS pin (`BLAS.set_num_threads(1)`) while threaded and leaving BLAS threads untouched
-when running serially. Rejects `:static` scheduling so GPEC routines remain nestable inside
-outer `Threads.@threads` or `@spawn` calls.
+`threading_enabled() && Threads.nthreads() > 1`, automatically holding a process-wide,
+reference-counted serial-BLAS pin (`BLAS.set_num_threads(1)`) while threaded and leaving BLAS
+threads untouched when running serially. Rejects `:static` scheduling so GPEC routines remain
+nestable inside outer `Threads.@threads` or `@spawn` calls.
 """
 macro gpec_threads(args...)
     if length(args) == 1
@@ -195,7 +190,7 @@ end
 Execute `f(i, ws)` over `i in range`, creating one private workspace `ws = init()` per worker
 task rather than indexing by `Threads.threadid()`. Runs serially with a single workspace (and
 without modifying BLAS threads) when `effective_nthreads() <= 1` or `length(range) <= 1`.
-When running in parallel, holds a reference-counted serial-BLAS pin; `greedy=false`
+When running in parallel, holds a process-wide, reference-counted serial-BLAS pin; `greedy=false`
 (default) splits `range` into contiguous per-task chunks to preserve spline search-hint
 locality, while `greedy=true` uses atomic work-stealing across `min(effective_nthreads(), length(range))` tasks.
 """

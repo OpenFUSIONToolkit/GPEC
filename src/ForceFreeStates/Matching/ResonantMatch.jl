@@ -76,12 +76,6 @@ end
 
 # Write `m` under SingularSurfaces/Match/, annotated per the metadata contract.
 function save_to_hdf5(out_h5::Union{HDF5.File,HDF5.Group}, m::MatchResult)
-    return Utilities.with_hdf5_lock() do
-        _save_to_hdf5(out_h5, m)
-    end
-end
-
-function _save_to_hdf5(out_h5::Union{HDF5.File,HDF5.Group}, m::MatchResult)
     g = "SingularSurfaces/Match"
     out_h5["$g/cout"] = m.cout
     out_h5["$g/cin"] = m.cin

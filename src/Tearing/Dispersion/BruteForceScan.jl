@@ -21,7 +21,7 @@ end
 
 """
     brute_force_scan(f, Q_re_range, Q_im_range; nre, nim,
-                      threaded::Bool=true) -> ScanResult
+                      threaded::Bool=Utilities.threading_enabled()) -> ScanResult
 
 Evaluate the Q-callable residual `f` on a regular `nre × nim` grid spanning
 the rectangle `Q_re_range × Q_im_range` in the complex Q plane. `f` must
@@ -54,19 +54,15 @@ function brute_force_scan(f, Q_re_range::NTuple{2,<:Real},
         length=nim))
     Q = ComplexF64[(qr + qi * im) for qr in re_axis, qi in im_axis]
     Δ = Matrix{ComplexF64}(undef, nre, nim)
-    # Pin BLAS to one thread: concurrent multithreaded `det()` reductions are not reproducible
-    # and can flip the extracted root run-to-run.
-    Utilities.with_serial_blas() do
-        if threaded && Threads.nthreads() > 1
-            Threads.@threads for j in 1:nim
-                for i in 1:nre
-                    Δ[i, j] = f(Q[i, j])
-                end
-            end
-        else
-            for j in 1:nim, i in 1:nre
+    if threaded
+        Utilities.@gpec_threads for j in 1:nim
+            for i in 1:nre
                 Δ[i, j] = f(Q[i, j])
             end
+        end
+    else
+        for j in 1:nim, i in 1:nre
+            Δ[i, j] = f(Q[i, j])
         end
     end
     return ScanResult(Q, Δ, re_axis, im_axis)

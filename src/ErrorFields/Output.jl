@@ -45,12 +45,6 @@ full-window decomposition). An existing group is replaced. The mode labels are t
 `Info/mn_index` and the field normalization its `Equilibrium/B_T_axis`, neither duplicated here.
 """
 function save_to_hdf5(h5file::Union{HDF5.File,HDF5.Group}, sens::CoilSensitivities; dom::DominantCoupling)
-    return Utilities.with_hdf5_lock() do
-        _save_to_hdf5(h5file, sens; dom)
-    end
-end
-
-function _save_to_hdf5(h5file::Union{HDF5.File,HDF5.Group}, sens::CoilSensitivities; dom::DominantCoupling)
     g = replace_group!(h5file, _H5_GROUP)
     g["coil_name"] = sens.coil_names
     g["field_as_designed"] = sens.field_as_designed
@@ -109,12 +103,6 @@ tolerance set echoed into `Input/RawInputs/`, and the Monte Carlo, locking risk 
 they were computed.
 """
 function save_to_hdf5(h5file::Union{HDF5.File,HDF5.Group}, ef::ErrorFieldsResult)
-    return Utilities.with_hdf5_lock() do
-        _save_to_hdf5(h5file, ef)
-    end
-end
-
-function _save_to_hdf5(h5file::Union{HDF5.File,HDF5.Group}, ef::ErrorFieldsResult)
     save_to_hdf5(h5file, ef.sensitivities; dom=ef.dominant)
     ef.tolerances === nothing || write_tolerance_snapshot!(h5file, ef.tolerances)
     ef.monte_carlo === nothing || save_to_hdf5(h5file, ef.monte_carlo)
@@ -176,12 +164,6 @@ Write the tolerance Monte Carlo histograms to `ErrorFields/MonteCarlo/`. The sam
 An existing group is replaced.
 """
 function save_to_hdf5(h5file::Union{HDF5.File,HDF5.Group}, mc::MonteCarloResult)
-    return Utilities.with_hdf5_lock() do
-        _save_to_hdf5(h5file, mc)
-    end
-end
-
-function _save_to_hdf5(h5file::Union{HDF5.File,HDF5.Group}, mc::MonteCarloResult)
     g = replace_group!(h5file, _MC_GROUP)
     g["abs_delta_bin_edges"] = mc.abs_delta_bin_edges
     g["abs_delta_pdf"] = mc.abs_delta_pdf
@@ -255,12 +237,6 @@ live in the run's `[ErrorFields.Risk]` and `[ErrorFields.scenario]` tables under
 `Input/gpec_toml_raw`. An existing group is replaced.
 """
 function save_to_hdf5(h5file::Union{HDF5.File,HDF5.Group}, risk::RiskResult; scan::Union{Nothing,ToleranceScan}=nothing)
-    return Utilities.with_hdf5_lock() do
-        _save_to_hdf5(h5file, risk; scan)
-    end
-end
-
-function _save_to_hdf5(h5file::Union{HDF5.File,HDF5.Group}, risk::RiskResult; scan::Union{Nothing,ToleranceScan}=nothing)
     g = replace_group!(h5file, _RISK_GROUP)
     g["threshold_pdf"] = risk.threshold_pdf
     g["locking_probability_given_delta"] = risk.locking_probability_given_delta
@@ -350,12 +326,6 @@ them into a correction-current curve are analysis choices left to [`efc_current_
 An existing group is replaced.
 """
 function save_to_hdf5(h5file::Union{HDF5.File,HDF5.Group}, couplings::Vector{EFCCoupling})
-    return Utilities.with_hdf5_lock() do
-        _save_to_hdf5(h5file, couplings)
-    end
-end
-
-function _save_to_hdf5(h5file::Union{HDF5.File,HDF5.Group}, couplings::Vector{EFCCoupling})
     g = replace_group!(h5file, _NTV_GROUP)
     g["coil_name"] = [c.coil_name for c in couplings]
     g["delta_per_kat"] = [c.delta_per_kat for c in couplings]

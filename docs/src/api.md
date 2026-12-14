@@ -183,7 +183,7 @@ ls.ballooning_psi, ls.alpha, ls.alpha_critical        # the ballooning boundary,
 ## Threading and parallel scans
 
 By default (`threading_enabled() == true`), GPEC uses Julia's threads internally for single-run speedups when started with `-t N`. Inside GPEC's internal threaded loops, BLAS is automatically pinned to 1 thread to prevent oversubscription while leaving serial sections (such as large matrix factorizations) free to use your configured BLAS thread count.
-When parallelizing an outer parameter scan or equilibrium sweep across Julia threads (`Threads.@threads` or `Threads.@spawn`) or MPI ranks, disable GPEC's internal threading so cores are not oversubscribed (both `with_threading(false)` and `set_threading!(false)` also pin BLAS to 1 thread by default via `serial_blas=!enabled`):
+When parallelizing an outer parameter scan or equilibrium sweep across Julia threads (`Threads.@threads` or `Threads.@spawn`) or MPI ranks, disable GPEC's internal threading so cores are not oversubscribed (both `with_threading(false)` and `set_threading!(false)` also pin BLAS to 1 thread by default via `serial_blas=!enabled`; note that the serial-BLAS pin is process-wide because OpenBLAS thread counts apply to the whole process, even when triggered from task-scoped `with_threading(false)` or an internal threaded loop):
 
 ```julia
 # Outer-threaded scan: disable GPEC's internal threading per task (also pins BLAS to 1 thread)

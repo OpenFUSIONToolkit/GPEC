@@ -33,7 +33,7 @@ _residual_domain_radius(::GGJDispersion, Q::ComplexF64) = 0.9 * max(imag(Q), 0.0
                      gamma_range, omega_range,
                      nre0=40, nim0=40, passes=4, max_cells=2_000_000,
                      polish=true, winding_rfrac=0.5,
-                     parallel=Threads.nthreads() > 1) -> (GrowthRateResult, AMRResult)
+                     parallel=Utilities.threading_enabled() && Threads.nthreads() > 1) -> (GrowthRateResult, AMRResult)
 
 Tearing growth rates of any `ToroidalLayerModel` inner layer matched through the full 4m × 4m determinant `mc`
 (one surface gives the uncoupled 2 × 2 block of its raw Δ'). With s = γ − iω, the box `gamma_range` ×

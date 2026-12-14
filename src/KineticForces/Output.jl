@@ -29,13 +29,6 @@ Write KineticForces results to the "KineticForces" group in gpec.h5.
 """
 function save_to_hdf5(h5file::Union{HDF5.File,HDF5.Group}, state::KineticForcesState; dVdpsi_spline=nothing,
     species_label::Union{Nothing,AbstractString}=nothing)
-    return Utilities.with_hdf5_lock() do
-        _save_to_hdf5(h5file, state; dVdpsi_spline, species_label)
-    end
-end
-
-function _save_to_hdf5(h5file::Union{HDF5.File,HDF5.Group}, state::KineticForcesState; dVdpsi_spline=nothing,
-    species_label::Union{Nothing,AbstractString}=nothing)
     root = ensure_group(h5file, "KineticForces")
     g = root
     if species_label !== nothing
@@ -148,12 +141,6 @@ Write the kinetic torque under `KineticForces/`: the total by method, each speci
 `PerSpecies/<label>/`, and the `Validity` diagnostics.
 """
 function save_to_hdf5(h5file::Union{HDF5.File,HDF5.Group}, kf::KineticForcesResult)
-    return Utilities.with_hdf5_lock() do
-        _save_to_hdf5(h5file, kf)
-    end
-end
-
-function _save_to_hdf5(h5file::Union{HDF5.File,HDF5.Group}, kf::KineticForcesResult)
     ffs = kf.pe.response.ffs
     dVdpsi_spline = ffs.equil.profiles.dVdpsi_spline
     for (label, state) in kf.species

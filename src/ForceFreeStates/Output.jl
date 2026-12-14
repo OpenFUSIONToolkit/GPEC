@@ -16,17 +16,6 @@ function save_to_hdf5(
     git_version::String="unknown",
     local_stability::Union{LocalStability.LocalStabilityResult,Nothing}=nothing
 )
-    return Utilities.with_hdf5_lock() do
-        _save_to_hdf5(out_h5, result; git_version, local_stability)
-    end
-end
-
-function _save_to_hdf5(
-    out_h5::Union{HDF5.File,HDF5.Group},
-    result::ForceFreeStatesResult;
-    git_version::String="unknown",
-    local_stability::Union{LocalStability.LocalStabilityResult,Nothing}=nothing
-)
 
     ctrl = result.control
     equil = result.equil

@@ -71,17 +71,13 @@ function _bulk_eval_into_cache!(cache::Dict{ComplexF64,ComplexF64}, f,
     end
     isempty(new_qs) && return
     new_vals = Vector{ComplexF64}(undef, length(new_qs))
-    # Pin BLAS to one thread: concurrent multithreaded `det()` reductions are not reproducible
-    # and can flip the extracted root between near-degenerate solutions.
-    Utilities.with_serial_blas() do
-        if parallel && Threads.nthreads() > 1
-            Threads.@threads for k in eachindex(new_qs)
-                new_vals[k] = ComplexF64(f(new_qs[k]))
-            end
-        else
-            @inbounds for k in eachindex(new_qs)
-                new_vals[k] = ComplexF64(f(new_qs[k]))
-            end
+    if parallel
+        Utilities.@gpec_threads for k in eachindex(new_qs)
+            new_vals[k] = ComplexF64(f(new_qs[k]))
+        end
+    else
+        @inbounds for k in eachindex(new_qs)
+            new_vals[k] = ComplexF64(f(new_qs[k]))
         end
     end
     @inbounds for k in eachindex(new_qs)
@@ -103,7 +99,7 @@ end
               max_cells=10_000_000,
               max_cells_action=:error,
               snapshot_callback=nothing,
-              parallel=Threads.nthreads() > 1) -> AMRResult
+              parallel=Utilities.threading_enabled() && Threads.nthreads() > 1) -> AMRResult
 
 Adaptively refine a Q-plane scan of the residual `f(Q)`. Starting from an `nre0 × nim0` grid of cells
 over `Q_re_range × Q_im_range`, each of `passes` passes splits every cell whose corner residuals
@@ -323,7 +319,7 @@ end
                        nre0=25, nim0=25, passes=4,
                        max_cells=10_000_000,
                        max_cells_action=:error,
-                       parallel=Threads.nthreads() > 1) -> MultiBoxAMRResult
+                       parallel=Utilities.threading_enabled() && Threads.nthreads() > 1) -> MultiBoxAMRResult
 
 Run `amr_scan` over several Q-plane boxes, skipping boxes that a coarse pre-screen finds inactive.
 A box is active if any `prescreen_nre × prescreen_nim` pre-screen cell has a sign change of `Re(Δ)`
