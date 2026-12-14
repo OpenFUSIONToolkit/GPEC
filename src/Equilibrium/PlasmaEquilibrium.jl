@@ -312,6 +312,39 @@ function KineticProfileSplines(xs::Vector{Float64},
 end
 
 """
+    FluxMap
+
+The poloidal flux ψ(R, Z) on a rectangular grid around the plasma, inside and outside it, as a g-file or an IMAS
+rectangular `profiles_2d` entry gives it.
+
+## Fields
+
+  - `R::Vector{Float64}`, `Z::Vector{Float64}`: grid coordinates [m]
+  - `psi::Matrix{Float64}`: poloidal flux [Wb/rad], 0 on the boundary flux surface of the source and `psio` at
+    the magnetic axis
+  - `psio::Float64`: the flux `psi` is normalized to, ψ_N = 1 - `psi`/`psio` [Wb/rad]
+  - `F_edge::Float64`: |F| = R|B_φ| on the boundary surface of the source [T m]
+  - `interp`: cubic interpolant of `psi` on (R, Z)
+"""
+struct FluxMap{I<:FastInterpolations.CubicInterpolantND}
+    R::Vector{Float64}
+    Z::Vector{Float64}
+    psi::Matrix{Float64}
+    psio::Float64
+    F_edge::Float64
+    interp::I
+end
+
+FluxMap(ingest::DirectIngest) =
+    FluxMap(ingest.psi_xs, ingest.psi_ys, ingest.psi_rz, ingest.psio, abs(Float64(ingest.sq_fs[end, 1])),
+        cubic_interp((ingest.psi_xs, ingest.psi_ys), ingest.psi_rz; extrap=ExtendExtrap()))
+
+# The flux map a source carries: a g-file's, or an IMAS rectangular map's whichever grid formed the equilibrium
+flux_map(ingest::DirectIngest) = FluxMap(ingest)
+flux_map(ingest::CombinedIngest) = FluxMap(ingest.direct)
+flux_map(::Union{Nothing,InverseIngest}) = nothing
+
+"""
     PlasmaEquilibrium(...)
 
 The final, self-contained result of the equilibrium reconstruction, in flux coordinates.
@@ -354,9 +387,11 @@ The final, self-contained result of the equilibrium reconstruction, in flux coor
   - `ro::Float64`: R-coordinate of the magnetic axis [m]
   - `zo::Float64`: Z-coordinate of the magnetic axis [m]
   - `psio::Float64`: Total flux difference |Ψ_axis - Ψ_boundary| [Weber/radian]
+  - `flux_map::Union{Nothing,FluxMap}`: the flux ψ(R, Z) inside and outside the plasma, for g-file and IMAS
+    equilibria with a rectangular map (also when formed from an IMAS inverse grid); `nothing` otherwise
   - `ingest::EquilibriumIngest`: raw arrays forwarded from the equilibrium input for the
-    `gpec.h5` rerun snapshot — a [`DirectIngest`](@ref)/[`InverseIngest`](@ref) for file-based
-    equilibria, or `nothing` for analytic ones (regenerated from their deck section on replay)
+    `gpec.h5` rerun snapshot — a [`DirectIngest`](@ref)/[`InverseIngest`](@ref)/[`CombinedIngest`](@ref) for
+    file-based equilibria, or `nothing` for analytic ones (regenerated from their deck section on replay)
   - `analytic::Union{Nothing,AnalyticEquilibriumConfig}`: the parameters an analytic kind
     (`sol`, `lar`, `tj_analytic`) was solved from, so [`reform`](@ref) can re-solve it on a new
     grid; `nothing` for file-based and IMAS equilibria.
@@ -388,16 +423,17 @@ mutable struct PlasmaEquilibrium{P<:ProfileSplines,G<:GeometryProfileSplines,I2D
     zo::Float64
     psio::Float64
 
+    flux_map::Union{Nothing,FluxMap}
     ingest::EquilibriumIngest
     analytic::Union{Nothing,AnalyticEquilibriumConfig}
     kinetic::Union{Nothing,KineticProfileData}
 end
 
 # Solvers build the equilibrium before PlasmaEquilibrium records its source and attaches the kinetic
-# profiles, so allow construction without them; ingest, analytic and kinetic default to nothing.
+# profiles, so allow construction without them; flux_map, ingest, analytic and kinetic default to nothing.
 PlasmaEquilibrium(config, params, profiles, geometry, rzphi_xs, rzphi_ys,
     rzphi_rsquared, rzphi_offset, rzphi_nu, rzphi_jac,
     eqfun_B, eqfun_metric1, eqfun_metric2, ro, zo, psio) =
     PlasmaEquilibrium(config, params, profiles, geometry, rzphi_xs, rzphi_ys,
         rzphi_rsquared, rzphi_offset, rzphi_nu, rzphi_jac,
-        eqfun_B, eqfun_metric1, eqfun_metric2, ro, zo, psio, nothing, nothing, nothing)
+        eqfun_B, eqfun_metric1, eqfun_metric2, ro, zo, psio, nothing, nothing, nothing, nothing)

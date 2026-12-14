@@ -100,7 +100,7 @@ Analytic equilibria take their parameters from a config object, with the `eq_typ
 
 ```julia
 eq = PlasmaEquilibrium(Equilibrium.SolovevConfig(; elongation=1.5); mpsi=0)
-eq = PlasmaEquilibrium(dd; imas_cocos=11)
+eq = PlasmaEquilibrium(dd; imas_cocos=11)    # inverse flux-surface grid if the dd has one, else rectangular ψ(R,Z) map
 ```
 
 Every equilibrium remembers its source, so with `mpsi=0` `solve` re-forms it on the refined two-pass grid the deck uses; `Equilibrium.reform(eq, psi_nodes)` re-forms it on any grid.
