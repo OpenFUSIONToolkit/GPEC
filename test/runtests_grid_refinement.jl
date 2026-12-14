@@ -5,17 +5,20 @@ const GridRef = GeneralizedPerturbedEquilibrium.Equilibrium
 @testset "Grid Refinement" begin
 
     @testset "_fourth_derivative_nodes" begin
-        # Exact on a quartic over nonuniform nodes: f'''' = 24 everywhere
+        # Exact on a quartic over nonuniform nodes (and narrow strided domain < 4·dx_max): f'''' = 24
         xs = [0.0, 0.1, 0.25, 0.33, 0.5, 0.62, 0.8, 0.93, 1.0]
-        d4 = GridRef._fourth_derivative_nodes(xs, xs .^ 4)
+        d4, _ = GridRef._fourth_derivative_nodes(xs, xs .^ 4)
         @test all(isapprox.(d4, 24.0; rtol=1e-8))
+        xs_narrow = collect(range(0.92, 0.95; length=10))
+        d4n, hstn = GridRef._fourth_derivative_nodes(xs_narrow, xs_narrow .^ 4; dx_max=0.01)
+        @test all(isapprox.(d4n, 24.0; rtol=1e-6)) && all(>(0), hstn)
 
         # Zero on a cubic (divided differences of order 4 vanish)
-        d4c = GridRef._fourth_derivative_nodes(xs, 2.0 .* xs .^ 3 .- xs)
+        d4c, _ = GridRef._fourth_derivative_nodes(xs, 2.0 .* xs .^ 3 .- xs)
         @test all(abs.(d4c) .< 1e-8)
 
         # Fewer than 5 nodes: returns zeros
-        @test GridRef._fourth_derivative_nodes([0.0, 0.5, 1.0], [1.0, 2.0, 3.0]) == zeros(3)
+        @test first(GridRef._fourth_derivative_nodes([0.0, 0.5, 1.0], [1.0, 2.0, 3.0])) == zeros(3)
     end
 
     @testset "_equidistribute" begin
@@ -141,12 +144,13 @@ const GridRef = GeneralizedPerturbedEquilibrium.Equilibrium
     end
 
     @testset "density concentrates knots at a synthetic layer" begin
-        # tanh pedestal at psi=0.9 on a nonuniform grid; density must peak in the layer
+        # tanh pedestal at rho=0.9 on a nonuniform rho grid; density must peak in the layer
         xs = collect(range(0.01, 0.9995; length=201)) .^ 0.8
         sort!(xs)
+        psi = xs .^ 2
         vals = tanh.((xs .- 0.9) ./ 0.05)
         rho = zeros(length(xs))
-        GridRef._density_from_curvature!(rho, GridRef._fourth_derivative_nodes(xs, vals), 1.0, 3e-3)
+        GridRef._density_from_curvature!(rho, xs, psi, vals, 1.0, 3e-3)
         # Density peaks inside the layer and vanishes (noise floor) far from it
         layer = [0.8 <= x <= 0.99 for x in xs]
         far = [x < 0.5 for x in xs]
@@ -155,9 +159,9 @@ const GridRef = GeneralizedPerturbedEquilibrium.Equilibrium
         @test maximum(rho[far]) == 0.0
 
         # tau^(-1/3) scaling of the density (h^3 derivative error model); taus chosen so
-        # neither endpoint hits the H_TARGET_MIN/MAX clamps
+        # neither endpoint hits the spacing clamps
         rho_tight = zeros(length(xs))
-        GridRef._density_from_curvature!(rho_tight, GridRef._fourth_derivative_nodes(xs, vals), 1.0, 3e-6)
+        GridRef._density_from_curvature!(rho_tight, xs, psi, vals, 1.0, 3e-6)
         ratio = maximum(rho_tight) / maximum(rho)
         @test isapprox(ratio, 10.0; rtol=0.3)  # (3e-3/3e-6)^(1/3) = 10
     end
@@ -234,6 +238,14 @@ const GridRef = GeneralizedPerturbedEquilibrium.Equilibrium
         # The shear-consistency check is live: this fit's slope is ~5% off the measured
         # -(1-psi)q', so a tolerance tighter than that must reject it.
         @test GridRef.edge_q_law(equil; shear_ratio=1.01) === nothing
+
+        # Implied knot count does not depend on pass-1 resolution (#349)
+        uniform_equil(m) = GridRef.PlasmaEquilibrium(
+            GeneralizedPerturbedEquilibrium.equilibrium_config(
+                merge(inputs, Dict("Equilibrium" => merge(inputs["Equilibrium"], Dict("grid_type" => "uniform", "mpsi" => m)))),
+                dir_path), nothing)
+        @test isapprox(GridRef.implied_knot_count(uniform_equil(256); tau=1e-3),
+            GridRef.implied_knot_count(uniform_equil(1024); tau=1e-3); rtol=0.05)
     end
 
     @testset "flat channels are skipped and PEST nu is exact" begin
