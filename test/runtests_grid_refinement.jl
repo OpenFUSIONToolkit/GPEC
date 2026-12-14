@@ -231,4 +231,23 @@ const GridRef = GeneralizedPerturbedEquilibrium.Equilibrium
         # -(1-psi)q', so a tolerance tighter than that must reject it.
         @test GridRef.edge_q_law(equil; shear_ratio=1.01) === nothing
     end
+
+    @testset "flat channels are skipped and PEST nu is exact" begin
+        # Exact-zero and constant channels carry no curvature; roundoff-level angles are skipped
+        # without diluting real O(0.1)-turn shaping; a near-zero pressure is floored at 1e-6 B_ref².
+        @test GridRef._channel_scale(zeros(5)) == 0.0
+        @test GridRef._channel_scale(fill(2.0, 5)) == 0.0
+        @test GridRef._channel_scale([0.0, 1e-16, -1e-16]; kind=:angle) == 0.0
+        @test GridRef._channel_scale([0.0, 0.08, -0.03]; kind=:angle) == 0.08
+        @test GridRef._channel_scale([0.0, 1e-9]; kind=:pressure, b_ref2=4.0) == 4e-6
+
+        sol_config = GeneralizedPerturbedEquilibrium.Equilibrium.SolovevConfig()
+        eq_pest = GridRef.PlasmaEquilibrium(sol_config; jac_type="pest", grid_type="auto", mpsi=0, psi_accuracy=1e-3, psilow=0.01, psihigh=0.995)
+        @test all(iszero, eq_pest.rzphi_nu.nodal_derivs.partials[1, :, :])
+        # The background floor bounds every refined interval by h_max(τ) = 0.01 at τ = 1e-3, so a smooth
+        # equilibrium no longer collapses to a few dozen knots, and PEST no longer saturates the knot cap.
+        grid = GridRef.refined_psi_grid(eq_pest; tau=1e-3)
+        @test maximum(diff(grid)) <= 0.01 + GridRef.MIN_KNOT_SPACING
+        @test length(grid) - 1 < GridRef.REFINED_N_CAP ÷ 2
+    end
 end
