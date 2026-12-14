@@ -76,7 +76,8 @@ Inputs to `direct_run`, built by a direct-equilibrium reader from the raw data.
 
   - `config::EquilibriumConfig` — the equilibrium configuration
   - `sq_in` — 1D spline in normalized ψ of `|F| = R·|B_t|` (m·T), `μ₀P` clipped at zero (T²), `q`, `√ψ_norm`
-  - `psi_in` — 2D interpolant of the poloidal flux on (R, Z), `ψ_boundary - ψ` signed positive at the axis (Wb/rad)
+  - `psi_in` — poloidal flux on (R, Z), `ψ_boundary - ψ` signed positive at the axis (Wb/rad): a 2D interpolant, or an exact map
+    callable as `psi_in((R, Z); deriv)` such as [`SolovevPsiMap`](@ref)
   - `psi_in_xs::Vector{Float64}` — R coordinate grid for psi_in [m]
   - `psi_in_ys::Vector{Float64}` — Z coordinate grid for psi_in [m]
   - `rmin::Float64` — Minimum R-coordinate of the computational grid [m]
@@ -93,7 +94,7 @@ Inputs to `direct_run`, built by a direct-equilibrium reader from the raw data.
   - `psihigh_resolved::Float64` — outer flux limit the solvers build their ψ grid on: `config.psihigh`, clamped
     to the outermost closed flux surface by [`resolve_psihigh!`](@ref) for efit-family equilibria (not IMAS)
 """
-mutable struct DirectRunInput{S<:FastInterpolations.CubicSeriesInterpolant,I2D<:FastInterpolations.CubicInterpolantND}
+mutable struct DirectRunInput{S<:FastInterpolations.CubicSeriesInterpolant,I2D}
     config::EquilibriumConfig
     sq_in::S
     psi_in::I2D

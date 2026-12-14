@@ -96,7 +96,7 @@ Bool indicating whether any clamping occurred.
 """
 function clamp_psihigh_to_separatrix(raw_profile::DirectRunInput)
     psihigh = raw_profile.psihigh_resolved
-    ψ_coarse = raw_profile.psi_in.nodal_derivs.partials[1, :, :]
+    ψ_coarse = _psi_nodal_grid(raw_profile.psi_in, raw_profile.psi_in_xs, raw_profile.psi_in_ys)
 
     has_closed_contour(ψ_high) = any(
         _is_closed_curve,
@@ -440,7 +440,7 @@ function equilibrium_solver_by_inversion(
     @info "efit_by_inversion: topology = $topology"
 
     # Clip the fine grid to the plasma bounding box, from one coarse contour of the nodal ψ near psihigh, plus a margin.
-    ψ_coarse = raw_profile.psi_in.nodal_derivs.partials[1, :, :]
+    ψ_coarse = _psi_nodal_grid(raw_profile.psi_in, raw_profile.psi_in_xs, raw_profile.psi_in_ys)
     ψ_bbox_target = psio * max(1.0 - psihigh, 1e-3)   # outermost needed surface, ≥ 0.001·psio
     cl_bbox = Ctr.contour(raw_profile.psi_in_xs, raw_profile.psi_in_ys, ψ_coarse, ψ_bbox_target)
     bbox_curve = select_plasma_contour(Ctr.lines(cl_bbox), ro, zo)

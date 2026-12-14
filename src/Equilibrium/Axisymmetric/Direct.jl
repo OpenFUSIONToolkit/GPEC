@@ -28,7 +28,7 @@ end
 
 Constant parameters of the field-line ODE, read by `direct_fieldline_der!` and `arclength_fieldline_der!`.
 """
-struct FieldLineDerivParams{I2D<:FastInterpolations.CubicInterpolantND,S<:FastInterpolations.CubicSeriesInterpolant,D}
+struct FieldLineDerivParams{I2D,S<:FastInterpolations.CubicSeriesInterpolant,D}
     ro::Float64
     zo::Float64
     psi_in::I2D
@@ -50,7 +50,7 @@ Port of Fortran `direct_get_bfield`.
 
 ## Arguments
 
-  - `psi_in`: 2D cubic interpolant of the poloidal flux `ψ(R,Z)`
+  - `psi_in`: poloidal flux `ψ(R,Z)`, callable as `psi_in((R, Z); deriv)` (2D cubic interpolant or exact analytic map)
   - `sq_in`, `sq_in_deriv`: profile series `F(ψ_norm)`, `P(ψ_norm)` and its derivative
   - `psio`: ψ at the magnetic axis; ψ_norm = 1 - ψ/psio
   - `derivs`: number of ψ derivatives to evaluate (0, 1, or 2)
@@ -59,7 +59,7 @@ Port of Fortran `direct_get_bfield`.
     bf_out::DirectBField,
     r::Float64,
     z::Float64,
-    psi_in::FastInterpolations.CubicInterpolantND,
+    psi_in,
     sq_in::FastInterpolations.CubicSeriesInterpolant,
     sq_in_deriv,
     psio::Float64;
@@ -296,6 +296,17 @@ function _separatrix_crossing(rp::DirectRunInput, bfield::DirectBField, sq_in_de
     error("Took too many steps to find $label separatrix.")
 end
 
+_psi_nodal_grid(psi_in::FastInterpolations.CubicInterpolantND, _xs, _ys) = psi_in.nodal_derivs.partials[1, :, :]
+_psi_nodal_grid(psi_in, xs, ys) = [Float64(psi_in((r, z))) for r in xs, z in ys]
+
+function _renormalize_psi!(raw_profile::DirectRunInput, psi_axis::Float64)
+    # Analytic flux maps already satisfy ψ(ro, zo) == psio exactly.
+    raw_profile.psi_in isa FastInterpolations.CubicInterpolantND || return raw_profile
+    new_psi_fs = raw_profile.psi_in.nodal_derivs.partials[1, :, :] .* raw_profile.psio / psi_axis
+    raw_profile.psi_in = cubic_interp((raw_profile.psi_in_xs, raw_profile.psi_in_ys), new_psi_fs; extrap=ExtendExtrap())
+    return raw_profile
+end
+
 """
     direct_position!(raw_profile)
 
@@ -318,11 +329,7 @@ function direct_position!(raw_profile::DirectRunInput)
 
     # Renormalize psi based on the value at the magnetic axis
     direct_get_bfield!(bfield, ro, zo, raw_profile.psi_in, raw_profile.sq_in, sq_in_deriv, raw_profile.psio; derivs=0)
-    x_coords = raw_profile.psi_in_xs
-    y_coords = raw_profile.psi_in_ys
-    # partials[1, :, :] holds the nodal ψ values
-    new_psi_fs = raw_profile.psi_in.nodal_derivs.partials[1, :, :] .* raw_profile.psio / bfield.psi
-    raw_profile.psi_in = cubic_interp((x_coords, y_coords), new_psi_fs; extrap=ExtendExtrap())
+    _renormalize_psi!(raw_profile, bfield.psi)
 
     rs1 = _separatrix_crossing(raw_profile, bfield, sq_in_deriv, ro, zo, raw_profile.rmin, "inboard")
     rs2 = _separatrix_crossing(raw_profile, bfield, sq_in_deriv, ro, zo, raw_profile.rmax, "outboard")
