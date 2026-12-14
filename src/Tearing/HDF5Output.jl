@@ -23,6 +23,13 @@ Write `result` into a `Tearing/` subgroup of `parent`, replacing any existing on
 """
 function save_to_hdf5(parent::Union{HDF5.File,HDF5.Group},
     result::TearingResult)
+    return Utilities.with_hdf5_lock() do
+        _save_to_hdf5(parent, result)
+    end
+end
+
+function _save_to_hdf5(parent::Union{HDF5.File,HDF5.Group},
+    result::TearingResult)
     g = replace_group!(parent, "Tearing")
     g["enabled"] = Int(result.enabled)
     # Which inner-layer model produced PerSurface/: each model writes its own field set,

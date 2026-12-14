@@ -207,7 +207,7 @@ function excluded_coil_names(ef_raw::AbstractDict)
     return unique(String[String(n) for n in listed])
 end
 function excluded_coil_names(h5path::AbstractString)
-    return h5open(h5path, "r") do f
+    return Utilities.hdf5_open(h5path, "r") do f
         haskey(f, "Input/gpec_toml_raw") || return String[]
         excluded_coil_names(get(TOML.parse(read(f["Input/gpec_toml_raw"])), "ErrorFields", Dict{String,Any}()))
     end

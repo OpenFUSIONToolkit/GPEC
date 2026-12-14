@@ -180,6 +180,25 @@ ls.psi, ls.D_I, ls.D_R, ls.ballooning_Delta_prime     # profiles on the equilibr
 ls.ballooning_psi, ls.alpha, ls.alpha_critical        # the ballooning boundary, NaN outside its scan window
 ```
 
+## Threading and parallel scans
+
+By default (`threading_enabled() == true`), GPEC uses Julia's threads internally for single-run speedups when started with `-t N`.
+When parallelizing an outer parameter scan or equilibrium sweep across Julia threads (`Threads.@threads` or `Threads.@spawn`) or MPI ranks, disable GPEC's internal threading so cores are not oversubscribed:
+
+```julia
+# Outer-threaded scan: disable GPEC's internal threading per task (also pins BLAS to 1 thread)
+Threads.@threads for p in parameters
+    with_threading(false) do
+        solve(eq, Riccati(); nn=1, rational_offset_fraction=p)
+    end
+end
+
+# MPI / multi-process scan: disable GPEC internal threading globally for the worker process
+set_threading!(false)
+```
+
+For multi-threaded Julia scans, keep `OPENBLAS_NUM_THREADS=1`, write each case's HDF5 output to its own file path, and avoid process-global `cd` or `redirect_stdio` (use `Logging.with_logger` per task instead). See [`with_threading`](@ref GeneralizedPerturbedEquilibrium.Utilities.with_threading), [`set_threading!`](@ref GeneralizedPerturbedEquilibrium.Utilities.set_threading!), and [`threading_enabled`](@ref GeneralizedPerturbedEquilibrium.Utilities.threading_enabled).
+
 ## Entry points
 
 ```@docs

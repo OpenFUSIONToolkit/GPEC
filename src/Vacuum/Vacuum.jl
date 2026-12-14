@@ -8,6 +8,7 @@ using SparseArrays
 using AdaptiveArrayPools
 
 import ..Equilibrium
+import ..Utilities
 using ..Utilities.FourierTransforms: FourierTransform, compute_fourier_coefficients
 
 include("Utilities.jl")
@@ -287,9 +288,7 @@ class operator real and splitting a self-conjugate class into two half-size bloc
         green_blocks = [zeros!(pool, T, nb * sz, sz) for sz in sizes]
 
         # The kernel's small per-row BLAS products run inside its threaded loop; a threaded BLAS would oversubscribe the cores
-        blas_nthreads = BLAS.get_num_threads()
-        BLAS.set_num_threads(1)
-        try
+        Utilities.with_serial_blas() do
             # Plasma–Plasma block
             compute_3D_kernel_matrices!(grad_blocks, green_blocks, plasma_surf, plasma_surf, PATCH_RAD, RAD_DIM, INTERP_ORDER, phases, sym_basis)
 
@@ -301,8 +300,6 @@ class operator real and splitting a self-conjugate class into two half-size bloc
                 # Wall–Plasma block
                 compute_3D_kernel_matrices!(grad_blocks, green_blocks, wall, plasma_surf, PATCH_RAD, RAD_DIM, INTERP_ORDER, phases, sym_basis)
             end
-        finally
-            BLAS.set_num_threads(blas_nthreads)
         end
 
         # Factor once per group (conjugate partner reuses it)

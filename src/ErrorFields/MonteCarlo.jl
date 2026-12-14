@@ -218,7 +218,7 @@ function run_monte_carlo(table::SensitivityTable, ts::ToleranceSet, coil_sets::V
     sums_efc = zeros(ctrl.nbatch)
     clamped = zeros(Int, ctrl.nbatch)
 
-    Threads.@threads for b in 1:ctrl.nbatch
+    Utilities.@gpec_threads for b in 1:ctrl.nbatch
         rng = Xoshiro(hash((ctrl.seed, b)))
         cnt = view(counts, :, b)
         cnt_efc = view(counts_efc, :, b)
@@ -262,7 +262,7 @@ function _monte_carlo_inputs(h5path::AbstractString; psi_low::Real, psi_high::Re
     ts = read_tolerance_snapshot(h5path)
     ts === nothing && throw(ArgumentError("$h5path carries no tolerance snapshot (the run named no tolerance_file)"))
     table = without_coils(sensitivity_table(h5path; psi_low, psi_high, mode), excluded_coil_names(h5path))
-    coil_sets = h5open(h5path, "r") do f
+    coil_sets = Utilities.hdf5_open(h5path, "r") do f
         haskey(f, "Input/RawInputs/Coils") || throw(ArgumentError("$h5path has no Input/RawInputs/Coils snapshot"))
         sets = CoilSet[]
         ForcingTerms.load_coils_from_h5_group!(sets, f["Input/RawInputs/Coils"])

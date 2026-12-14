@@ -9,7 +9,7 @@ module PerturbedEquilibrium
 
 using HDF5
 
-using ..Analysis: register!, _require, _can, capabilities, REASONS, _draw
+using ..Analysis: register!, _require, _can, capabilities, REASONS, _draw, hdf5_open
 import ...PerturbedEquilibrium: PerturbedEquilibriumState, PlasmaResponse, dominant_coupling, vacuum_resonant_field
 import ..CoilForcing: plot_control_surface, _control_surface_data, _equil_helicity
 
@@ -23,7 +23,7 @@ _penetrated(v) = isempty(v) || all(iszero, v) ? nothing : v
 
 # The asymptotic set by default when the source carries no finite-width one (a matched result).
 _default_asymptotic(s::PerturbedEquilibriumState) = isempty(s.resonant_area_weighted_field)
-_default_asymptotic(h5path::AbstractString) = h5open(fid -> !haskey(fid, _COUPLING * "resonant_area_weighted_field"), h5path, "r")
+_default_asymptotic(h5path::AbstractString) = hdf5_open(fid -> !haskey(fid, _COUPLING * "resonant_area_weighted_field"), h5path, "r")
 
 _set_name(asymptotic::Bool) = asymptotic ? "asymptotic" : "finite-width"
 
@@ -39,7 +39,7 @@ function _coupling_data(s::PerturbedEquilibriumState, asymptotic::Bool)
 end
 
 function _coupling_data(h5path::AbstractString, asymptotic::Bool)
-    h5open(h5path, "r") do fid
+    hdf5_open(h5path, "r") do fid
         sfx = asymptotic ? "_asymptotic" : ""
         haskey(fid, _COUPLING * "resonant_area_weighted_field" * sfx) || throw(ArgumentError("$h5path carries no $(_set_name(asymptotic)) resonant coupling"))
         rd(name) = read(fid[_COUPLING*name])
@@ -68,7 +68,7 @@ function _response_data(s::PerturbedEquilibriumState, component)
 end
 
 function _response_data(h5path::AbstractString, component)
-    h5open(h5path, "r") do fid
+    hdf5_open(h5path, "r") do fid
         coupled = haskey(fid, _COUPLING * "rational_psi")
         (; data=read(fid[_RESPONSE*_COMPONENTS[component].dataset]), psi=read(fid[_RESPONSE*"psi"]), mlow=read(fid["Info/mlow"]),
             mhigh=read(fid["Info/mhigh"]), nhigh=read(fid["Info/nhigh"]), q_psi=read(fid["Equilibrium/Profiles/psi"]),

@@ -24,6 +24,7 @@ include("FourierCoefficients.jl")
 include("PhysicalConstants.jl")
 include("KineticProfiles.jl")
 include("NeoclassicalResistivity.jl")
+include("Threading.jl")
 include("HDF5Annotations.jl")
 include("Output.jl")
 include("HDF5Schema.jl")
@@ -55,5 +56,9 @@ export NeoResistivityModel, SpitzerModel, SpitzerHarmModel, SauterNeoModel, Redl
 export coulomb_log_e, eta_spitzer, tau_ee_spitzer_harm, eta_spitzer_harm
 export trapped_fraction, trapped_fraction_eps
 export nu_star_e, eta_neoclassical
+
+export threading_enabled, effective_nthreads, set_threading!, with_threading
+export with_serial_blas, with_hdf5_lock, hdf5_open
+export @gpec_threads, parallel_for_workspace
 
 end # module Utilities

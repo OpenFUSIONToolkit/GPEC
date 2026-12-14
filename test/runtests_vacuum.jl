@@ -1248,11 +1248,11 @@ using GeneralizedPerturbedEquilibrium.Vacuum: ConformalWall, EllipticalWall, Dee
         VAC.get_singular_quadrature(3, 8, 5)
         KF._quadrature_weights(8)
         @test !isempty(VAC._PN_CACHE)
-        @test VAC.SINGULAR_QUAD_CACHE[] !== nothing
+        @test !isempty(VAC.SINGULAR_QUAD_CACHE)
         @test !isempty(KF._QUAD_WEIGHTS)
         @test VAC.reset_caches!() === nothing
         @test isempty(VAC._PN_CACHE)
-        @test VAC.SINGULAR_QUAD_CACHE[] === nothing
+        @test isempty(VAC.SINGULAR_QUAD_CACHE)
         @test KF.reset_caches!() === nothing
         @test isempty(KF._QUAD_WEIGHTS)
     end

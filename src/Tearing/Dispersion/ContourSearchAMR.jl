@@ -71,21 +71,17 @@ function _bulk_eval_into_cache!(cache::Dict{ComplexF64,ComplexF64}, f,
     end
     isempty(new_qs) && return
     new_vals = Vector{ComplexF64}(undef, length(new_qs))
-    if parallel && Threads.nthreads() > 1
-        # Pin BLAS to one thread: concurrent multithreaded `det()` reductions are not reproducible
-        # and can flip the extracted root between near-degenerate solutions.
-        _blas0 = BLAS.get_num_threads()
-        BLAS.set_num_threads(1)
-        try
+    # Pin BLAS to one thread: concurrent multithreaded `det()` reductions are not reproducible
+    # and can flip the extracted root between near-degenerate solutions.
+    Utilities.with_serial_blas() do
+        if parallel && Threads.nthreads() > 1
             Threads.@threads for k in eachindex(new_qs)
                 new_vals[k] = ComplexF64(f(new_qs[k]))
             end
-        finally
-            BLAS.set_num_threads(_blas0)
-        end
-    else
-        @inbounds for k in eachindex(new_qs)
-            new_vals[k] = ComplexF64(f(new_qs[k]))
+        else
+            @inbounds for k in eachindex(new_qs)
+                new_vals[k] = ComplexF64(f(new_qs[k]))
+            end
         end
     end
     @inbounds for k in eachindex(new_qs)
@@ -132,7 +128,7 @@ function amr_scan(f, Q_re_range::NTuple{2,<:Real},
     max_cells::Integer=10_000_000,
     max_cells_action::Symbol=:error,
     snapshot_callback::Union{Nothing,Function}=nothing,
-    parallel::Bool=Threads.nthreads() > 1)
+    parallel::Bool=Utilities.threading_enabled() && Threads.nthreads() > 1)
     nre0 >= 1 || throw(ArgumentError("amr_scan: nre0 must be ≥ 1"))
     nim0 >= 1 || throw(ArgumentError("amr_scan: nim0 must be ≥ 1"))
     passes >= 0 || throw(ArgumentError("amr_scan: passes must be ≥ 0"))
@@ -364,7 +360,7 @@ function multi_box_amr_scan(f,
     nre0::Integer=25, nim0::Integer=25, passes::Integer=4,
     max_cells::Integer=10_000_000,
     max_cells_action::Symbol=:error,
-    parallel::Bool=Threads.nthreads() > 1)
+    parallel::Bool=Utilities.threading_enabled() && Threads.nthreads() > 1)
     prescreen_nre >= 1 || throw(ArgumentError("multi_box_amr_scan: prescreen_nre must be ≥ 1"))
     prescreen_nim >= 1 || throw(ArgumentError("multi_box_amr_scan: prescreen_nim must be ≥ 1"))
     pole_magnitude_threshold >= 0 ||

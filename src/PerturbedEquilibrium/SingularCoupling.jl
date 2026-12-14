@@ -323,14 +323,12 @@ function build_coupling_operators!(resp::PlasmaResponse; verbose::Bool=false)
     resp.C_coeffs = C_coeffs
 
     # Rows are independent (own vacuum solve, disjoint output row), so thread them; a surface can own several rows
-    # at integer q, so never write per-surface state. BLAS is pinned to one thread and restored in `finally`.
+    # at integer q, so never write per-surface state. BLAS is pinned to one thread via reference counting.
     nstep = solution.step
     # ξ′ evaluation preference: the ideal EL relation, or the interpolated stored RHS for kinetic runs.
     use_el = mats.kinetic === nothing
-    _blas_nthreads = BLAS.get_num_threads()
-    BLAS.set_num_threads(1)
-    try
-        Threads.@threads :static for row in 1:length(resonant_pairs)
+    Utilities.with_serial_blas() do
+        Utilities.@gpec_threads for row in 1:length(resonant_pairs)
             (s, nn) = resonant_pairs[row]
             sing_surf = ffs.surfaces[s]
             m_res = round(Int, sing_surf.q * nn)
@@ -427,8 +425,6 @@ function build_coupling_operators!(resp::PlasmaResponse; verbose::Bool=false)
                 @info "Row $row: q=$(@sprintf("%.3f", sing_surf.q)), ψ=$(@sprintf("%.3f", sing_surf.psifac)), m=$m_res, n=$nn, Δ_mn(diag)=$(@sprintf("%.3e", dp_diag))"
             end
         end
-    finally
-        BLAS.set_num_threads(_blas_nthreads)
     end
 
     # Conform the stored matrices to b̃ space, C̃ = C·R with R = S·A (Pharr 2026); `coupling_flux` keeps the flux-space

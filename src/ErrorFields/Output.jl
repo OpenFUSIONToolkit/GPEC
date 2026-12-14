@@ -45,6 +45,12 @@ full-window decomposition). An existing group is replaced. The mode labels are t
 `Info/mn_index` and the field normalization its `Equilibrium/B_T_axis`, neither duplicated here.
 """
 function save_to_hdf5(h5file::Union{HDF5.File,HDF5.Group}, sens::CoilSensitivities; dom::DominantCoupling)
+    return Utilities.with_hdf5_lock() do
+        _save_to_hdf5(h5file, sens; dom)
+    end
+end
+
+function _save_to_hdf5(h5file::Union{HDF5.File,HDF5.Group}, sens::CoilSensitivities; dom::DominantCoupling)
     g = replace_group!(h5file, _H5_GROUP)
     g["coil_name"] = sens.coil_names
     g["field_as_designed"] = sens.field_as_designed
@@ -78,7 +84,7 @@ Read the coil linearization back from a `gpec.h5` written with an `[ErrorFields]
 the mode labels from `Info/mn_index` and the normalization field from `Equilibrium/B_T_axis`.
 """
 function CoilSensitivities(h5path::AbstractString)
-    h5open(h5path, "r") do f
+    Utilities.hdf5_open(h5path, "r") do f
         haskey(f, _H5_GROUP) || throw(ArgumentError("$h5path has no $_H5_GROUP group (run with an [ErrorFields] section)"))
         haskey(f, "Info/mn_index") || throw(ArgumentError("$h5path has no Info/mn_index mode labels"))
         haskey(f, "Equilibrium/B_T_axis") || throw(ArgumentError("$h5path has no Equilibrium/B_T_axis"))
@@ -103,6 +109,12 @@ tolerance set echoed into `Input/RawInputs/`, and the Monte Carlo, locking risk 
 they were computed.
 """
 function save_to_hdf5(h5file::Union{HDF5.File,HDF5.Group}, ef::ErrorFieldsResult)
+    return Utilities.with_hdf5_lock() do
+        _save_to_hdf5(h5file, ef)
+    end
+end
+
+function _save_to_hdf5(h5file::Union{HDF5.File,HDF5.Group}, ef::ErrorFieldsResult)
     save_to_hdf5(h5file, ef.sensitivities; dom=ef.dominant)
     ef.tolerances === nothing || write_tolerance_snapshot!(h5file, ef.tolerances)
     ef.monte_carlo === nothing || save_to_hdf5(h5file, ef.monte_carlo)
@@ -131,7 +143,7 @@ The tolerance set a run used, parsed from the raw echo in its `gpec.h5`; `nothin
 named no tolerance file.
 """
 function read_tolerance_snapshot(h5path::AbstractString)
-    h5open(h5path, "r") do f
+    Utilities.hdf5_open(h5path, "r") do f
         haskey(f, _TOLERANCE_SNAPSHOT) || return nothing
         return parse_tolerance_toml(read(f[_TOLERANCE_SNAPSHOT]))
     end
@@ -164,6 +176,12 @@ Write the tolerance Monte Carlo histograms to `ErrorFields/MonteCarlo/`. The sam
 An existing group is replaced.
 """
 function save_to_hdf5(h5file::Union{HDF5.File,HDF5.Group}, mc::MonteCarloResult)
+    return Utilities.with_hdf5_lock() do
+        _save_to_hdf5(h5file, mc)
+    end
+end
+
+function _save_to_hdf5(h5file::Union{HDF5.File,HDF5.Group}, mc::MonteCarloResult)
     g = replace_group!(h5file, _MC_GROUP)
     g["abs_delta_bin_edges"] = mc.abs_delta_bin_edges
     g["abs_delta_pdf"] = mc.abs_delta_pdf
@@ -186,7 +204,7 @@ Read the tolerance Monte Carlo of a run back from its `gpec.h5`, with the sampli
 from the `[ErrorFields.MonteCarlo]` table of the stored deck.
 """
 function MonteCarloResult(h5path::AbstractString)
-    h5open(h5path, "r") do f
+    Utilities.hdf5_open(h5path, "r") do f
         haskey(f, _MC_GROUP) || throw(ArgumentError("$h5path has no $_MC_GROUP group (run with a tolerance_file)"))
         g = f[_MC_GROUP]
         inputs = TOML.parse(read(f["Input/gpec_toml_raw"]))
@@ -237,6 +255,12 @@ live in the run's `[ErrorFields.Risk]` and `[ErrorFields.scenario]` tables under
 `Input/gpec_toml_raw`. An existing group is replaced.
 """
 function save_to_hdf5(h5file::Union{HDF5.File,HDF5.Group}, risk::RiskResult; scan::Union{Nothing,ToleranceScan}=nothing)
+    return Utilities.with_hdf5_lock() do
+        _save_to_hdf5(h5file, risk; scan)
+    end
+end
+
+function _save_to_hdf5(h5file::Union{HDF5.File,HDF5.Group}, risk::RiskResult; scan::Union{Nothing,ToleranceScan}=nothing)
     g = replace_group!(h5file, _RISK_GROUP)
     g["threshold_pdf"] = risk.threshold_pdf
     g["locking_probability_given_delta"] = risk.locking_probability_given_delta
@@ -265,7 +289,7 @@ end
 Read a run's tolerance scan back from `ErrorFields/Risk/ToleranceScan/`.
 """
 function ToleranceScan(h5path::AbstractString)
-    h5open(h5path, "r") do f
+    Utilities.hdf5_open(h5path, "r") do f
         path = _RISK_GROUP * "/ToleranceScan"
         haskey(f, path) || throw(ArgumentError("$h5path has no $path group (set scan_scales in [ErrorFields.Risk])"))
         g = f[path]
@@ -326,6 +350,12 @@ them into a correction-current curve are analysis choices left to [`efc_current_
 An existing group is replaced.
 """
 function save_to_hdf5(h5file::Union{HDF5.File,HDF5.Group}, couplings::Vector{EFCCoupling})
+    return Utilities.with_hdf5_lock() do
+        _save_to_hdf5(h5file, couplings)
+    end
+end
+
+function _save_to_hdf5(h5file::Union{HDF5.File,HDF5.Group}, couplings::Vector{EFCCoupling})
     g = replace_group!(h5file, _NTV_GROUP)
     g["coil_name"] = [c.coil_name for c in couplings]
     g["delta_per_kat"] = [c.delta_per_kat for c in couplings]
@@ -362,7 +392,7 @@ Read a run's correction-coil couplings back from `ErrorFields/NTV/`, with their
 torque-versus-rotation tables when the run made them.
 """
 function read_efc_couplings(h5path::AbstractString)
-    h5open(h5path, "r") do f
+    Utilities.hdf5_open(h5path, "r") do f
         haskey(f, _NTV_GROUP) || throw(ArgumentError("$h5path has no $_NTV_GROUP group (set efc_coils in [ErrorFields.NTV])"))
         g = f[_NTV_GROUP]
         names = read(g["coil_name"])

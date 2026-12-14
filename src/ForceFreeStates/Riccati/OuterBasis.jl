@@ -50,10 +50,8 @@ function outer_solution_basis(coefficients::Matrix{ComplexF64}, propagators::Vec
         @views xi[:, node, :] .= u[:, :, 1]
         @views xi_deriv[:, node, :] .= du[:, :, 1]
     end
-    nblas = BLAS.get_num_threads()
-    BLAS.set_num_threads(1)
-    try
-        Threads.@threads :greedy for i in eachindex(chunks)
+    Utilities.with_serial_blas() do
+        Utilities.@gpec_threads :greedy for i in eachindex(chunks)
             # `local`: each task owns its work arrays.
             local u = zeros(ComplexF64, N, nsol, 2)
             local du = zeros(ComplexF64, N, nsol, 2)
@@ -62,8 +60,6 @@ function outer_solution_basis(coefficients::Matrix{ComplexF64}, propagators::Vec
                 store!(place[slots[i]+j], propagators[i].psi[k], state_from_basis!(u, propagators[i].steps[k], chunk_coefficients[i]), du, hints)
             end
         end
-    finally
-        BLAS.set_num_threads(nblas)
     end
 
     series_du = zeros(ComplexF64, N, nsol, 2)

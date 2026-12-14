@@ -17,7 +17,7 @@ using TOML
 import ...ErrorFields as EF
 import ...PerturbedEquilibrium as PE
 import ...ForcingTerms as FT
-using ..Analysis: register!, _require, _can, _missing, _entry, _why, capabilities, _draw
+using ..Analysis: register!, _require, _can, _missing, _entry, _why, capabilities, _draw, hdf5_open
 
 """
 A label paired with something to plot: a `gpec.h5` path, or a result already in memory
@@ -122,7 +122,7 @@ end
 
 function _load_h5(h5path::AbstractString)
     tolerances = EF.read_tolerance_snapshot(h5path)
-    h5open(h5path, "r") do f
+    hdf5_open(h5path, "r") do f
         has(k) = haskey(f, k)
         # Take the group paths from the writer's own constants rather than repeating them here:
         # two spellings of the schema drift apart silently, and a renamed group would surface as an
@@ -234,7 +234,7 @@ const _ROUNDOFF = 1e-10
 
 # The NTV correction arrays, which are swept but are not error-field sources.
 _efc_names(r::EF.ErrorFieldsResult) = r.couplings === nothing ? String[] : [c.coil_name for c in r.couplings]
-_efc_names(h5path::AbstractString) = h5open(f -> haskey(f, EF._NTV_GROUP) ? read(f["$(EF._NTV_GROUP)/coil_name"]) : String[], h5path)
+_efc_names(h5path::AbstractString) = hdf5_open(f -> haskey(f, EF._NTV_GROUP) ? read(f["$(EF._NTV_GROUP)/coil_name"]) : String[], h5path)
 _efc_names(_) = String[]
 
 # The penetration-threshold samples the locking risk used, rebuilt from the recorded scaling, seed and scenario and
@@ -249,7 +249,7 @@ function _threshold_samples(r::EF.ErrorFieldsResult)
 end
 
 function _threshold_samples(h5path::AbstractString)
-    deck = h5open(f -> haskey(f, "Input/gpec_toml_raw") ? TOML.parse(read(f["Input/gpec_toml_raw"])) : nothing, h5path)
+    deck = hdf5_open(f -> haskey(f, "Input/gpec_toml_raw") ? TOML.parse(read(f["Input/gpec_toml_raw"])) : nothing, h5path)
     deck === nothing && return nothing
     ef = get(deck, "ErrorFields", Dict{String,Any}())
     haskey(ef, "scenario") || return nothing
@@ -598,7 +598,7 @@ function plot_efc_ntv_limits(h5path::AbstractString; torque_budget::Real, delta_
     δt = delta_threshold
     if δt === nothing
         key = "$(EF._RISK_GROUP)/threshold_fit"
-        δt = h5open(h5path, "r") do f
+        δt = hdf5_open(h5path, "r") do f
             haskey(f, key) || throw(
                 ArgumentError(
                     "$h5path has no $key, so there is no fitted penetration threshold to scale by. " *

@@ -88,6 +88,9 @@ for name in names(Analysis)
     @eval export $name
 end
 
+using .Utilities: threading_enabled, set_threading!, with_threading
+export threading_enabled, set_threading!, with_threading
+
 using .ForceFreeStates: ForceBalanceProblem, kinetic_matrices, _prepare_solve, maybe_reform_equilibrium, ForceFreeStatesControl, kinetic_source
 include("Deck.jl")
 include("Display.jl")
@@ -190,7 +193,7 @@ function main_from_inputs(
             end
             match = ffs.match
         end
-        h5open(output_file, "w") do target
+        Utilities.hdf5_open(output_file, "w") do target
             save_to_hdf5(target, ffs; git_version, local_stability)
         end
         @info "Results written to $output_file"
@@ -265,7 +268,7 @@ the `isfile` guard alone would also stamp a stale gpec.h5.
 """
 function _write_runtimes!(h5_path::String, runtimes)
     isfile(h5_path) || return nothing
-    h5open(h5_path, "r+") do out_h5
+    Utilities.hdf5_open(h5_path, "r+") do out_h5
         haskey(out_h5, "Info/Runtimes") && HDF5.delete_object(out_h5, "Info/Runtimes")
         for (stage, dt) in runtimes
             out_h5["Info/Runtimes/$stage"] = dt

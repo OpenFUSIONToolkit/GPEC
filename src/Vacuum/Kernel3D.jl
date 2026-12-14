@@ -199,29 +199,20 @@ function SingularQuadratureData(PATCH_RAD::Int, RAD_DIM::Int, INTERP_ORDER::Int)
     return SingularQuadratureData(Gpou, Ppou, P2G, PATCH_DIM, UP_DIM, PATCH_RAD, ANG_DIM, RAD_DIM, INTERP_ORDER)
 end
 
-# Cached singular quadrature; rebuilt if PATCH_RAD / RAD_DIM / INTERP_ORDER change
-const SINGULAR_QUAD_CACHE = Ref{Union{Nothing,SingularQuadratureData}}(nothing)
+# Cached singular quadrature keyed by (PATCH_RAD, RAD_DIM, INTERP_ORDER)
+const SINGULAR_QUAD_CACHE = Dict{NTuple{3,Int},SingularQuadratureData}()
 const _SINGULAR_QUAD_LOCK = ReentrantLock()
 
 """
     get_singular_quadrature(PATCH_RAD, RAD_DIM, INTERP_ORDER)
 
-Return the cached [`SingularQuadratureData`](@ref), rebuilding it if the parameters changed. Takes a lock,
-so concurrent solves on different grids each get the data for their own parameters.
+Return the cached [`SingularQuadratureData`](@ref) for `(PATCH_RAD, RAD_DIM, INTERP_ORDER)`,
+building it on first access under a lock so concurrent solves on different grids do not
+evict each other's cache entries.
 """
 function get_singular_quadrature(PATCH_RAD::Int, RAD_DIM::Int, INTERP_ORDER::Int)
-    @lock _SINGULAR_QUAD_LOCK begin
-        cached = SINGULAR_QUAD_CACHE[]
-        if !isnothing(cached) &&
-           cached.PATCH_RAD == PATCH_RAD &&
-           cached.RAD_DIM == RAD_DIM &&
-           cached.INTERP_ORDER == INTERP_ORDER
-            return cached
-        end
-        data = SingularQuadratureData(PATCH_RAD, RAD_DIM, INTERP_ORDER)
-        SINGULAR_QUAD_CACHE[] = data
-        return data
-    end
+    key = (PATCH_RAD, RAD_DIM, INTERP_ORDER)
+    return @lock _SINGULAR_QUAD_LOCK get!(() -> SingularQuadratureData(PATCH_RAD, RAD_DIM, INTERP_ORDER), SINGULAR_QUAD_CACHE, key)
 end
 
 """
@@ -403,11 +394,11 @@ function compute_3D_kernel_matrices!(
     # One operator row is accumulated per observer, so the field-period fold and the basis change both happen before anything is stored.
     # `store_kernel_row!` needs two rows of scratch: the reconstructed partner and their combination.
     nsym = sym_basis === nothing ? 0 : 2 * num_points_per_fp
-    workspaces = [KernelWorkspace{Trow}(UP_DIM, RAD_DIM, ANG_DIM, source.mtheta, nzeta_fp, num_points_per_fp, nsym) for _ in 1:Threads.maxthreadid()]
-
-    # :static pins each task to its thread, so the threadid()-indexed scratch below stays private
-    Threads.@threads :static for i_pair in eachindex(observers)
-        ws = workspaces[Threads.threadid()]
+    Utilities.parallel_for_workspace(
+        () -> KernelWorkspace{Trow}(UP_DIM, RAD_DIM, ANG_DIM, source.mtheta, nzeta_fp, num_points_per_fp, nsym),
+        eachindex(observers);
+        greedy=true
+    ) do i_pair, ws
         (; patch, polar, M_polar_single, M_polar_double, row_single, row_double, sym_work) = ws
         fill!(row_double, 0)
         populate_greenfunction && fill!(row_single, 0)

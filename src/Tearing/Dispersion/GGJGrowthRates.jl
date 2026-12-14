@@ -58,7 +58,7 @@ function ggj_growth_rates(mc::MultiSurfaceCouplingFull;
     nre0::Integer=40, nim0::Integer=40, passes::Integer=4,
     max_cells::Integer=2_000_000,
     polish::Bool=true, winding_rfrac::Real=0.5,
-    parallel::Bool=Threads.nthreads() > 1)
+    parallel::Bool=Utilities.threading_enabled() && Threads.nthreads() > 1)
     gamma_range[1] > 0 && gamma_range[2] > gamma_range[1] ||
         throw(ArgumentError("ggj_growth_rates: gamma_range must satisfy 0 < γ_min < γ_max; got $(gamma_range). " *
                             "The GGJ layer's branch cut runs along γ ≤ 0."))

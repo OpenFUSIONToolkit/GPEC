@@ -680,7 +680,7 @@ for the layout.
 """
 function read_coil_h5(filepath::String; group::String="coils", set::Union{Nothing,String}=nothing)
     isfile(filepath) || error("Coil geometry file not found: $filepath")
-    return h5open(filepath, "r") do file
+    return Utilities.hdf5_open(filepath, "r") do file
         haskey(file, group) || error("HDF5 file $filepath has no '$group' group")
         coil_sets = CoilSet[]
         load_coils_from_h5_group!(coil_sets, file[group])
@@ -702,7 +702,7 @@ Convenience file-level wrapper around [`save_coils_to_h5`](@ref) for export and 
 `.dat`→`.h5` converter.
 """
 function write_coil_h5(filepath::String, coil_sets::Vector{CoilSet}; group::String="coils")
-    h5open(filepath, "w") do file
+    Utilities.hdf5_open(filepath, "w") do file
         save_coils_to_h5(coil_sets, create_group(file, group))
     end
     return filepath
