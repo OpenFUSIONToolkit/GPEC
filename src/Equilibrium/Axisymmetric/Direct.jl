@@ -456,7 +456,8 @@ function direct_fieldline_int(psifac::Float64, raw_profile::DirectRunInput, ro::
     sol_matrix = reduce(hcat, sol.u::Vector{Vector{Float64}})'
     y_out = hcat(sol.t::Vector{Float64}, sol_matrix)
     # State is [∫dl/Bp, rfac, ∫dl/(R²Bp), ∫jac·dl/Bp] and the integration variable is η itself.
-    return sample_trace_at_sfl_angles(sol, y_out, 4, theta_nodes, (u, eta, _) -> (eta, u[1], u[2], u[3], u[4])), bfield
+    # Project each resampled SFL point back onto ψ = psi0 along its ray.
+    return sample_trace_at_sfl_angles(sol, y_out, 4, theta_nodes, (u, eta, _) -> (eta, u[1], direct_refine(u[2], eta, psi0, params), u[3], u[4])), bfield
 end
 
 """
@@ -499,29 +500,25 @@ end
 """
     direct_refine(rfac, eta, psi0, params) -> Float64
 
-Newton-refines the distance `rfac` from the axis at geometric angle `eta` so the point lies on the surface ψ = `psi0`.
+Newton-refines the distance `rfac` from the axis at geometric angle `eta` onto the surface ψ = `psi0`.
 """
-function direct_refine(rfac::Float64, eta::Float64, psi0::Float64, params::FieldLineDerivParams)::Float64
+@inline function direct_refine(rfac::Float64, eta::Float64, psi0::Float64, params::FieldLineDerivParams)::Float64
     cos_eta, sin_eta = cos(eta), sin(eta)
-
-    function f(rfac_inner)
-        r = params.ro + rfac_inner * cos_eta
-        z = params.zo + rfac_inner * sin_eta
-        direct_get_bfield!(params.bfield, r, z, params.psi_in, params.sq_in,
-            params.sq_in_deriv, params.psio; derivs=0)
-        return params.bfield.psi - psi0
+    r_cur = rfac
+    tol_psi = 1e-13 * max(abs(params.psio), 1e-30)
+    for _ in 1:6
+        r = params.ro + r_cur * cos_eta
+        z = params.zo + r_cur * sin_eta
+        direct_get_bfield!(params.bfield, r, z, params.psi_in, params.sq_in, params.sq_in_deriv, params.psio; derivs=1)
+        f = params.bfield.psi - psi0
+        abs(f) <= tol_psi && break
+        fp = params.bfield.psir * cos_eta + params.bfield.psiz * sin_eta
+        abs(fp) <= 1e-30 && break
+        dr = -f / fp
+        r_cur += dr
+        abs(dr) <= 1e-13 * max(abs(r_cur), 1e-12) && break
     end
-
-    function fp(rfac_inner)
-        r = params.ro + rfac_inner * cos_eta
-        z = params.zo + rfac_inner * sin_eta
-        direct_get_bfield!(params.bfield, r, z, params.psi_in, params.sq_in,
-            params.sq_in_deriv, params.psio; derivs=1)
-        return params.bfield.psir * cos_eta + params.bfield.psiz * sin_eta
-    end
-
-    return find_zero((f, fp), rfac, Roots.Newton();
-        atol=1e-12 * abs(psi0), rtol=1e-12, maxevals=50)
+    return r_cur
 end
 
 """
@@ -554,51 +551,52 @@ Direct equilibrium driver: locates the axis, traces each flux surface with `fiel
     mpsi = length(psi_nodes) - 1
     theta_nodes = range(0.0, 1.0; length=mtheta + 1)
 
-    ff_x_nodes = collect(theta_nodes)
     sq_nodes = zeros!(pool, Float64, mpsi + 1, 4)
     rzphi_nodes = zeros!(pool, Float64, mpsi + 1, mtheta + 1, 4)
-    ff_val = zeros!(pool, Float64, 4)
-    ff_deriv_val = zeros!(pool, Float64, 4)
 
-    is_pest = equil_params.power_bp == 0 && equil_params.power_b == 0 && equil_params.power_r == 2 && equil_params.power_rc == 0
+    pbp = equil_params.power_bp
+    pb = equil_params.power_b
+    pr = equil_params.power_r
+    prc = equil_params.power_rc
+    is_pest = pbp == 0 && pb == 0 && pr == 2 && prc == 0
+    need_bf = pbp != 0 || pb != 0
+    sq_in_deriv_j = need_bf ? deriv1(raw_profile.sq_in) : nothing
+    bf_j = DirectBField()
 
     for ipsi in (mpsi+1):-1:1  # outermost to innermost
         # Every tracer returns the surface sampled at theta_nodes, so all surfaces share SFL abscissae.
         y_out, bfield = fieldline_int(psi_nodes[ipsi], raw_profile, ro, zo, rs2, theta_nodes)
-        checkpoint!(pool, Float64)
+        sfl_tot = y_out[end, 5]
 
-        ff_fs_nodes = acquire!(pool, Float64, mtheta + 1, 4)
-        @. ff_fs_nodes[:, 1] = @view(y_out[:, 3])^2
-        @. ff_fs_nodes[:, 2] = @view(y_out[:, 1]) / (2π) - ff_x_nodes
-        if is_pest
-            @views ff_fs_nodes[:, 3] .= 0.0
-        else
-            @. ff_fs_nodes[:, 3] = bfield.f * (@view(y_out[:, 4]) - ff_x_nodes * y_out[end, 4])
-        end
-        @. ff_fs_nodes[:, 4] = @view(y_out[:, 2]) / y_out[end, 2] - ff_x_nodes
-
-        ff_fs_nodes[end, :] .= ff_fs_nodes[1, :]  # enforce periodic endpoint
-
-        ff_interp = cubic_interp(ff_x_nodes, Series(ff_fs_nodes); bc=PeriodicBC())
-        ff_deriv = deriv1(ff_interp)
-
-        # Evaluate the θ-fit and its derivative at the nodes (the Jacobian needs the derivative)
-        for itheta in 1:(mtheta+1)
+        # Compute geometry and exact pointwise SFL Jacobian J = (∫ w dl/Bp) / w · 2πψ₀
+        @inbounds for itheta in 1:mtheta
             theta = theta_nodes[itheta]
-            ff_interp(ff_val, theta)
-            ff_deriv(ff_deriv_val, theta)
+            eta = y_out[itheta, 1]
+            rfac = y_out[itheta, 3]
+            rzphi_nodes[ipsi, itheta, 1] = rfac^2
+            rzphi_nodes[ipsi, itheta, 2] = eta / (2π) - theta
+            rzphi_nodes[ipsi, itheta, 3] = is_pest ? 0.0 : bfield.f * (y_out[itheta, 4] - theta * y_out[end, 4])
 
-            rzphi_nodes[ipsi, itheta, 1] = ff_val[1]
-            rzphi_nodes[ipsi, itheta, 2] = ff_val[2]
-            rzphi_nodes[ipsi, itheta, 3] = ff_val[3]
-            rzphi_nodes[ipsi, itheta, 4] = (1.0 + ff_deriv_val[4]) * y_out[end, 2] * 2π * psio
+            r = ro + rfac * cos(eta)
+            rfac_eff = max(rfac, eps(Float64))
+            if !need_bf
+                w = 1.0 / (r^pr * rfac_eff^prc)
+            else
+                z = zo + rfac * sin(eta)
+                direct_get_bfield!(bf_j, r, z, raw_profile.psi_in, raw_profile.sq_in, sq_in_deriv_j, psio; derivs=1)
+                bp = max(sqrt(bf_j.br^2 + bf_j.bz^2), eps(Float64))
+                bt = bfield.f / r
+                b = sqrt(bp^2 + bt^2)
+                w = (bp^pbp) * (b^pb) / (r^pr * rfac_eff^prc)
+            end
+            rzphi_nodes[ipsi, itheta, 4] = (sfl_tot / w) * 2π * psio
         end
+        @views rzphi_nodes[ipsi, end, :] .= rzphi_nodes[ipsi, 1, :]
 
         sq_nodes[ipsi, 1] = bfield.f * 2π
         sq_nodes[ipsi, 2] = bfield.p
         sq_nodes[ipsi, 3] = y_out[end, 2] * 2π * psio
         sq_nodes[ipsi, 4] = y_out[end, 4] * bfield.f / (2π)
-        rewind!(pool, Float64)
     end
 
     # Temporary splines for q0 extrapolation and optional newq0 revision
