@@ -633,9 +633,9 @@ using Printf
             sq = dri.sq_in
             psi = dri.psi_in
 
-            # Spline types (using native FastInterpolations)
+            # Spline / analytic flux map types
             @test sq isa GeneralizedPerturbedEquilibrium.FastInterpolations.CubicSeriesInterpolant
-            @test psi isa GeneralizedPerturbedEquilibrium.FastInterpolations.CubicInterpolantND
+            @test psi isa GeneralizedPerturbedEquilibrium.Equilibrium.SolovevPsiMap
 
             # Domain monotonicity (coordinates are accessed via different paths)
             @test issorted(sq.cache.x)
@@ -645,8 +645,16 @@ using Printf
             @test psi.grids[1] == dri.psi_in_xs
             @test psi.grids[2] == dri.psi_in_ys
 
-            # Check that psi values are finite (stored in nodal_derivs.partials)
-            @test all(isfinite, psi.nodal_derivs.partials)
+            # Check that analytic psi values are finite on the reference grid
+            @test all(isfinite, GeneralizedPerturbedEquilibrium.Equilibrium._psi_nodal_grid(psi, dri.psi_in_xs, dri.psi_in_ys))
+            # The analytic map's derivatives match finite differences of its value, and Δ*ψ = ψ_RR - ψ_R/R + ψ_ZZ
+            # is proportional to R² (Solov'ev: constant p′, F′ = 0), i.e. ψ solves Grad–Shafranov exactly.
+            DerivOp = GeneralizedPerturbedEquilibrium.Equilibrium.DerivOp
+            p1, p2, h = (1.82, 0.11), (1.55, -0.19), 1e-5
+            @test isapprox(psi(p1; deriv=DerivOp(1, 0)), (psi((p1[1] + h, p1[2])) - psi((p1[1] - h, p1[2]))) / 2h; rtol=1e-7)
+            @test isapprox(psi(p1; deriv=DerivOp(0, 1)), (psi((p1[1], p1[2] + h)) - psi((p1[1], p1[2] - h))) / 2h; rtol=1e-7)
+            gs(p) = (psi(p; deriv=DerivOp(2, 0)) - psi(p; deriv=DerivOp(1, 0)) / p[1] + psi(p; deriv=DerivOp(0, 2))) / p[1]^2
+            @test isapprox(gs(p1), gs(p2); rtol=1e-12)
         end
 
         @testset "sol_run 2D psi field properties" begin
@@ -655,11 +663,9 @@ using Printf
             psi = dri.psi_in
 
             # Check psi symmetry in z (Solovev equilibrium should be up-down symmetric)
-            # nodal_derivs.partials[1, :, :] contains function values on the (R,Z) grid
-            # partials[deriv_idx, r_idx, z_idx] where deriv_idx=1 is the function value
-            partials = psi.nodal_derivs.partials
-            vals_top = partials[1, :, end]      # z = zmax
-            vals_bottom = partials[1, :, 1]     # z = zmin
+            psi_grid = GeneralizedPerturbedEquilibrium.Equilibrium._psi_nodal_grid(psi, dri.psi_in_xs, dri.psi_in_ys)
+            vals_top = psi_grid[:, end]      # z = zmax
+            vals_bottom = psi_grid[:, 1]     # z = zmin
             @test all(abs.(vals_top .- vals_bottom) .< 1e-12)  # nearly symmetric about z=0
         end
 
@@ -712,6 +718,16 @@ using Printf
             sol_config = Eq.SolovevConfig(64, 64, 64, e, a, r0, q0, 1.0, 1.0, 1.0)
             dri = Eq.sol_run(eq_config, sol_config)
             return Eq.equilibrium_solver(dri)
+        end
+
+        @testset "Solovev flux map is exact, live and replayed" begin
+            eq_config = Eq.EquilibriumConfig(; eq_type="sol", eq_filename="unused", jac_type="pest",
+                grid_type="core_edge_packed", psilow=1e-4, psihigh=0.99, mpsi=32, mtheta=64)
+            pe = Eq.PlasmaEquilibrium(eq_config, Eq.SolovevConfig(64, 64, 64, 1.6, 0.33, 1.0, 1.9, 1.0, 1.0, 1.0))
+            @test pe.flux_map.interp isa Eq.SolovevPsiMap
+            @test pe.flux_map((pe.ro, pe.zo)) ≈ pe.psio rtol = 1e-12
+            replayed = Eq.stored_flux_map(pe.config, nothing, pe.analytic, pe.ro, pe.zo)
+            @test replayed.psi == pe.flux_map.psi
         end
 
         @testset "Elongated Solovev (e=1.6)" begin
