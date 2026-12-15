@@ -39,7 +39,7 @@ end
 
 ## Coils
 
-`forcing_data_format = "coil"` computes the field from coil geometry: the plasma boundary is sampled on an `mtheta_coil × nzeta_coil` grid, the Biot–Savart field of every coil set is evaluated there, projected onto the normal flux and Fourier decomposed.
+`forcing_data_format = "coil"` computes the field from coil geometry: the plasma boundary is sampled on an `mtheta_coil × nzeta_coil` grid, the Biot–Savart field of every coil set is evaluated there, projected onto the normal flux and Fourier decomposed (warning when more than 5% of the toroidal-`n` `B·n̂` lies outside `[mlow, mhigh]`, naming `delta_mlow` or `delta_mhigh` to raise).
 The toroidal angle of each observation point includes the straight-field-line offset ``\nu(\psi, \theta)`` and the helicity ``\mathrm{sign}(B_T)\,\mathrm{sign}(I_p)`` of the equilibrium, without which the decomposition would be wrong.
 Each `[[ForcingTerms.coil_set]]` block supplies one coil set, selected by `source`; shifts and tilts (`shiftx/y/z`, `tiltx/y/z`, `n_tilt`, …) apply to every source, which is what the [Error Fields](error_fields.md) stage sweeps.
 From `examples/DIIID-like_ideal_example/gpec.toml` (the first block) and the other sources:
@@ -109,6 +109,8 @@ The field is linear in the coils, so a `CoilForcingGrid` built once per equilibr
 forcing_grid = CoilForcingGrid(equil, cfg, n; psi=ffs.psilim)
 spectra = [coil_forcing_modes(cs, forcing_grid, n, m_low, m_high) for cs in coil_sets]
 ```
+
+Off the control surface, `coil_field_harmonic` evaluates the free-space toroidal harmonic `n` of a coil assembly at arbitrary `(R, Z)` points with adaptive toroidal sampling near conductors.
 
 ## Outputs
 

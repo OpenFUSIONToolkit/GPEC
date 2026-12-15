@@ -87,7 +87,8 @@ Two entry points are supported:
 
 The operator solves without a wall, matching the free-space perturbed-equilibrium model. The returned `region` flag is
 `0` inside the plasma and `1` outside, with targets outside the evaluated region set to zero; evaluating the interior
-field (`interior=true`) requires `compute_Iv=true`.
+field (`interior=true`) requires `compute_Iv=true`. A run produces these fields on grids and point sets through
+`perturbed_field` or a deck's `[PerturbedFields]` section ([Perturbed fields off the flux surfaces](@ref)).
 
 ```julia
 using GeneralizedPerturbedEquilibrium.Vacuum

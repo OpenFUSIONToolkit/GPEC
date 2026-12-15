@@ -164,7 +164,7 @@ function resolve_rerun_output_path(source_h5::String, output_dir::String, output
 end
 
 # Suffixes of the input files a rerun writes next to its output from the source snapshot.
-const _RERUN_SIDE_FILES = (forcing="_forcing.h5", tolerances="_tolerances.toml", kinetic="_kinetic.h5", wall="_wall.dat")
+const _RERUN_SIDE_FILES = (forcing="_forcing.h5", tolerances="_tolerances.toml", kinetic="_kinetic.h5", wall="_wall.dat", points="_points.dat")
 
 # The side file a rerun writes next to `output_name` for one of the `_RERUN_SIDE_FILES` suffixes.
 _rerun_side_file(output_name::AbstractString, suffix::AbstractString) = splitext(output_name)[1] * suffix
@@ -259,7 +259,8 @@ stored ingest, or an analytic `*Config`).
 The recorded forcing (`Input/RawInputs/ForcingTerms/`) is written next to the rerun output as
 `<stem>_forcing.h5` and `[ForcingTerms]` is pointed at it before overrides apply, so the replay reads
 and normalizes it against its own equilibrium exactly as a deck run reads its file; a recorded
-tolerance file is written as `<stem>_tolerances.toml` and `[ErrorFields] tolerance_file` points at it.
+tolerance file is written as `<stem>_tolerances.toml` and `[ErrorFields] tolerance_file` points at it,
+and a recorded field point set as `<stem>_points.dat` for `[PerturbedFields] points_file`.
 The recorded kinetic profiles and file wall are written as `<stem>_kinetic.h5` and `<stem>_wall.dat` the same
 way, so a replay never reads the files the source run named.
 """
@@ -319,6 +320,13 @@ function build_inputs_from_h5(args::Vector{String})
         ft = get!(inputs, "ForcingTerms", Dict{String,Any}())
         ft["forcing_data_file"] = forcing_file
         ft["forcing_data_format"] = "hdf5"
+    end
+    pf = get(inputs, "PerturbedFields", nothing)
+    if pf !== nothing && get(pf, "points_file", nothing) == _RECORDED_POINTS
+        points_file = _rerun_side_file(output_name, _RERUN_SIDE_FILES.points)
+        R, Z = h5open(f -> (read(f, "$_RECORDED_POINTS/R"), read(f, "$_RECORDED_POINTS/Z")), source_h5)
+        open(io -> writedlm(io, [R Z]), joinpath(output_dir, points_file), "w")
+        pf["points_file"] = points_file
     end
     if tolerance_raw !== nothing && haskey(inputs, "ErrorFields")
         tolerance_file = _rerun_side_file(output_name, _RERUN_SIDE_FILES.tolerances)

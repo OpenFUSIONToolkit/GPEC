@@ -10,6 +10,16 @@ using GeneralizedPerturbedEquilibrium.Equilibrium
 const COIL_DIR = joinpath(@__DIR__, "..", "src", "ForcingTerms", "coil_geometries")
 const D3D_IL = joinpath(COIL_DIR, "d3d_il.dat")
 
+const SOL_EXAMPLE_DIR = joinpath(@__DIR__, "..", "examples", "Solovev_ideal_example")
+const D3D_EXAMPLE_DIR = joinpath(@__DIR__, "..", "examples", "DIIID-like_ideal_example")
+const SOL_EQUIL = let inputs = TOML.parsefile(joinpath(SOL_EXAMPLE_DIR, "gpec.toml"))
+    Equilibrium.PlasmaEquilibrium(GeneralizedPerturbedEquilibrium.equilibrium_config(inputs, SOL_EXAMPLE_DIR),
+        GeneralizedPerturbedEquilibrium.analytic_config(inputs))
+end
+const D3D_EQUIL = let inputs = TOML.parsefile(joinpath(D3D_EXAMPLE_DIR, "gpec.toml"))
+    Equilibrium.PlasmaEquilibrium(GeneralizedPerturbedEquilibrium.equilibrium_config(inputs, D3D_EXAMPLE_DIR))
+end
+
 # ---------------------------------------------------------------------------
 @testset "CoilGeometry: read_coil_dat" begin
     @test isfile(D3D_IL)
@@ -214,13 +224,8 @@ end
 
 # ---------------------------------------------------------------------------
 @testset "CoilFourier: sample_boundary_grid" begin
-    # Load Solovev example equilibrium
-    equil_dir = joinpath(@__DIR__, "..", "examples", "Solovev_ideal_example")
-    @test isdir(equil_dir)
-
-    inputs = TOML.parsefile(joinpath(equil_dir, "gpec.toml"))
-    eq_config = GeneralizedPerturbedEquilibrium.equilibrium_config(inputs, equil_dir)
-    equil = Equilibrium.PlasmaEquilibrium(eq_config, GeneralizedPerturbedEquilibrium.analytic_config(inputs))
+    @test isdir(SOL_EXAMPLE_DIR)
+    equil = SOL_EQUIL
 
     mtheta = 48
     nzeta = 16
@@ -397,13 +402,8 @@ end
     d3d_iu = joinpath(COIL_DIR, "d3d_iu.dat")
     @test isfile(d3d_iu)
 
-    # Load DIII-D-like equilibrium
-    equil_dir = joinpath(@__DIR__, "..", "examples", "DIIID-like_ideal_example")
-    @test isdir(equil_dir)
-
-    inputs2 = TOML.parsefile(joinpath(equil_dir, "gpec.toml"))
-    eq_config2 = GeneralizedPerturbedEquilibrium.equilibrium_config(inputs2, equil_dir)
-    equil = Equilibrium.PlasmaEquilibrium(eq_config2)
+    @test isdir(D3D_EXAMPLE_DIR)
+    equil = D3D_EQUIL
 
     # Build coil sets manually (standard I-coil currents for RMP studies)
     il_cfg = ForcingTerms.CoilSetConfig(;
@@ -437,6 +437,11 @@ end
         forcing_modes, [il_set, iu_set], equil, cfg, n_test, m_low, m_high;
         verbose=false
     )
+    il_n3 = [ForcingTerms.CoilSet(il_set.name, il_set.ncoil, il_set.s, il_set.nw, il_set.nsec, il_set.x, il_set.y, il_set.z, [10e3, -10e3, 10e3, -10e3, 10e3, -10e3])]
+    @test_logs (:warn, r"delta_mlow") ForcingTerms.compute_coil_forcing_modes!(ForcingMode[], il_n3, equil, cfg, 3, 1, 35)
+    @test_logs (:warn, r"delta_mhigh") ForcingTerms.compute_coil_forcing_modes!(ForcingMode[], il_n3, equil, cfg, 3, -25, 0)
+    @test_logs ForcingTerms.compute_coil_forcing_modes!(ForcingMode[], il_n3, equil, cfg, 3, -25, 35)
+    @test_logs ForcingTerms.compute_coil_forcing_modes!(ForcingMode[], il_n3, equil, cfg, 2, 1, 5)
 
     @test length(forcing_modes) == m_high - m_low + 1
     @test all(m.n == n_test for m in forcing_modes)
@@ -470,6 +475,58 @@ end
         part_sum .+= [m.amplitude for m in ForcingTerms.coil_forcing_modes(p, forcing_grid, n_test, m_low, m_high)]
     end
     @test part_sum ≈ [m.amplitude for m in il_modes] rtol = 1e-12
+end
+
+# ---------------------------------------------------------------------------
+@testset "CoilFourier: coil_field_harmonic" begin
+    # Free-space Biot-Savart toroidal harmonic matches boundary Φ_x, satisfies ∇×B = 0 and ∇·B = 0 outside R/256 wire masks, and adapts nzeta near conductors.
+    sol, d3d = SOL_EQUIL, D3D_EQUIL
+    helicity(equil) = equil.params.bt_sign * equil.params.ip_sign
+    with_I(c, I) = [ForcingTerms.CoilSet(c.name, c.ncoil, c.s, c.nw, c.nsec, c.x, c.y, c.z, I)]
+    @test helicity(sol) == 1 && helicity(d3d) == -1
+    panes = ForcingTerms.make_window_pane(; ncoil=6, rz_corners=[[1.4, -0.3], [1.4, 0.3]], gap_fraction=0.1, phi0=0.3)
+    cases = ((sol, panes, 1, -8:8, ([0.9, 1.6], [0.1, 0.5]), (1.35, -0.2)),
+        (d3d, ForcingTerms.read_coil_dat(D3D_IL), 3, 1:15, ([1.9, 1.7], [0.3, -0.4]), nothing))
+    for (equil, c, n, ms, (Rp, Zp), near) in cases
+        cs = with_I(c, 1e3 .* cos.(n .* 2π .* (0:(c.ncoil-1)) ./ c.ncoil))
+        harmonic(R, Z; nzeta_coil=0) = ForcingTerms.coil_field_harmonic(cs, equil, ForcingTerms.CoilConfig(; nzeta_coil), n, R, Z)
+
+        fg = ForcingTerms.CoilForcingGrid(equil, ForcingTerms.CoilConfig(; mtheta_coil=96, nzeta_coil=256), n)
+        Φ = [m.amplitude for m in ForcingTerms.coil_forcing_modes(cs, fg, n, first(ms), last(ms))]
+        g, X = fg.grid, harmonic(fg.grid.R, fg.grid.Z)
+        F = 2π .* g.R .* (X.B_R .* g.dZ_dtheta .- X.B_Z .* g.dR_dtheta)
+        θ, ν = 2π .* (0:(g.mtheta-1)) ./ g.mtheta, -helicity(equil) .* g.phi_offset
+        @test [sum(F .* cis.(-(m .* θ .+ n .* ν))) / g.mtheta for m in ms] ≈ Φ rtol = 1e-6
+
+        h = 1e-5
+        X0, Rplus, Rminus, Zplus, Zminus = (harmonic(Rp .+ dR, Zp .+ dZ; nzeta_coil=1024) for (dR, dZ) in ((0, 0), (h, 0), (-h, 0), (0, h), (0, -h)))
+        @test ((Rp .+ h) .* Rplus.B_φ .- (Rp .- h) .* Rminus.B_φ) ./ 2h ≈ -im * n .* X0.B_R rtol = 1e-6
+        @test (Zplus.B_φ .- Zminus.B_φ) ./ 2h ≈ -im * n .* X0.B_Z ./ Rp rtol = 1e-6
+        @test (Zplus.B_R .- Zminus.B_R) ./ 2h ≈ (Rplus.B_Z .- Rminus.B_Z) ./ 2h rtol = 1e-6
+        dRBR, dZBZ = ((Rp .+ h) .* Rplus.B_R .- (Rp .- h) .* Rminus.B_R) ./ (2h .* Rp), (Zplus.B_Z .- Zminus.B_Z) ./ 2h
+        @test maximum(abs.(dRBR .+ dZBZ .- (im * n ./ Rp) .* X0.B_φ) ./ (abs.(dRBR) .+ abs.(dZBZ) .+ abs.(X0.B_φ ./ Rp))) < 1e-6
+        near !== nothing && (@test vcat(harmonic([near[1]], [near[2]])...) ≈ vcat(harmonic([near[1]], [near[2]]; nzeta_coil=4096)...) rtol = 1e-6)
+    end
+
+    # Null control: zero coil currents or zero turns (even within R/256 of a wire) produce identically zero harmonic field
+    X_zero = ForcingTerms.coil_field_harmonic(with_I(panes, zeros(panes.ncoil)), sol, ForcingTerms.CoilConfig(), 1, 0.8:0.2:1.2, [-0.1, 0.0, 0.1])
+    cs_nw0 = [ForcingTerms.CoilSet(panes.name, panes.ncoil, panes.s, 0.0, panes.nsec, panes.x, panes.y, panes.z, fill(1e3, panes.ncoil))]
+    X_nw0 = ForcingTerms.coil_field_harmonic(cs_nw0, sol, ForcingTerms.CoilConfig(), 1, [1.401], [0.0])
+    @test all(X -> all(iszero, X.B_R) && all(iszero, X.B_Z) && all(iszero, X.B_φ), (X_zero, X_nw0))
+
+    # A 0.6 m leg with no inner nodes (np_pol = 2) stays resolved 2 cm from its midpoint, and is NaN 3 mm from it
+    leg = ForcingTerms.make_window_pane(; ncoil=6, rz_corners=[[1.4, -0.3], [1.4, 0.3]], gap_fraction=0.1, np_pol=2)
+    cs = with_I(leg, 1e3 .* cos.(2π .* (0:5) ./ 6))
+    leg_harmonic(R; nzeta_coil=0) = ForcingTerms.coil_field_harmonic(cs, sol, ForcingTerms.CoilConfig(; nzeta_coil), 1, [R], [0.0])
+    @test vcat(leg_harmonic(1.38)...) ≈ vcat(leg_harmonic(1.38; nzeta_coil=16384)...) rtol = 1e-6
+    @test all(isnan, vcat(leg_harmonic(1.397)...))
+    # Centerpost segment touching R = 0 does not throw InexactError in _wire_samples
+    cp_set = [ForcingTerms.CoilSet("cp", 1, 1, 1.0, 2, reshape([0.0, 0.5], 1, 1, 2), zeros(1, 1, 2), reshape([-0.5, 0.5], 1, 1, 2), [1e3])]
+    @test all(isfinite, ForcingTerms.coil_field_harmonic(cp_set, sol, ForcingTerms.CoilConfig(), 1, [1.0], [0.0]).B_R)
+    @test_throws DimensionMismatch ForcingTerms.coil_field_harmonic([panes], sol, ForcingTerms.CoilConfig(), 1, [1.0], Float64[])
+    for (n_bad, r_bad) in ((0, 1.0), (-1, 1.0), (1, 0.0), (1, -1.0))
+        @test_throws ArgumentError ForcingTerms.coil_field_harmonic(cs, sol, ForcingTerms.CoilConfig(), n_bad, [r_bad], [0.0])
+    end
 end
 
 # ---------------------------------------------------------------------------
@@ -554,10 +611,7 @@ end
 end
 
 @testset "Analytic coils: window_pane standoff" begin
-    equil_dir = joinpath(@__DIR__, "..", "examples", "Solovev_ideal_example")
-    inputs = TOML.parsefile(joinpath(equil_dir, "gpec.toml"))
-    equil = Equilibrium.PlasmaEquilibrium(GeneralizedPerturbedEquilibrium.equilibrium_config(inputs, equil_dir),
-        GeneralizedPerturbedEquilibrium.analytic_config(inputs))
+    equil = SOL_EQUIL
 
     # surface_point_and_normal: outboard midplane (poloidal_angle = 0)
     R0, Z0, nR0, nZ0 = ForcingTerms.surface_point_and_normal(equil, 0.0)
