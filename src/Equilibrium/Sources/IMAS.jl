@@ -178,3 +178,101 @@ function _imas_signs(eqt)
     ip_imas = getproperty(eqt.global_quantities, :ip, 0.0)
     return (bt_sign == 0 ? 1 : bt_sign), (ip_imas == 0 ? 1 : Int(sign(ip_imas)))
 end
+
+"""
+    read_imas_kinetic(config::EquilibriumConfig, dd, helicity::Int) -> Union{KineticProfileData,Nothing}
+
+The kinetic profiles of the active `dd.core_profiles.profiles_1d[]`, on the ψ_N of the equilibrium [`read_imas`](@ref)
+forms from the same `dd`, or `nothing` when the dd has none. The deck's composition keys (`ion_species`,
+`impurity_charge`, ...) override what the dd gives.
+
+  - Densities are thermal: `density_thermal`, else `density - density_fast`, else `density`.
+  - The main ions are the hydrogenic `ion`s (`element[1].z_n == 1`): `n_i` is their density, `T_i` their
+    density-weighted temperature (else `t_i_average`), `omega_tor` the first one's `rotation_frequency_tor`. Several
+    main ions are given as named densities `n_<label>`.
+  - The impurity is the densest other `ion`, with charge `z_ion` (else `element[1].z_n`) and mass `element[1].a`.
+  - `omega_E` is the E × B rotation `rotation_frequency_tor_sonic`, taken as rad/s along the machine φ (no 2π,
+    as JETTO writes it) and turned to the direction of ζ (× -`helicity`), as `omega_tor`. JETTO stores the
+    mechanical rotation there, which omits the diamagnetic and poloidal-flow parts of ω_E.
+"""
+function read_imas_kinetic(config::EquilibriumConfig, dd, helicity::Int)
+    isempty(dd.core_profiles.profiles_1d) && return nothing
+    p1 = dd.core_profiles.profiles_1d[]
+    psi_n = _imas_kinetic_psi_n(config, dd, p1)
+    psi_n === nothing && return nothing
+    field(x, name) = (v = getproperty(x, name, Float64[]); isempty(v) ? nothing : collect(Float64, v))
+
+    ions = collect(p1.ion)
+    is_main(ion) = isempty(ion.element) ? false : round(Int, getproperty(ion.element[1], :z_n, 0.0)) == 1
+    main = filter(ion -> is_main(ion) && _imas_thermal_density(ion) !== nothing, ions)
+    n_main = [_imas_thermal_density(ion) for ion in main]
+    n_i = isempty(main) ? nothing : sum(n_main)
+    T_main = [field(ion, :temperature) for ion in main]
+    T_i = !isempty(main) && all(!isnothing, T_main) ? sum(n .* T for (n, T) in zip(n_main, T_main)) ./ n_i : field(p1, :t_i_average)
+    omega_tor = isempty(main) ? nothing : field(main[1], :rotation_frequency_tor)
+
+    # Rotation: per radian of ψ, along ζ (positive ζ is the machine φ times -helicity)
+    omega_E = field(p1, :rotation_frequency_tor_sonic)
+    omega_E === nothing &&
+        @warn "IMAS core_profiles has no rotation_frequency_tor_sonic, so omega_E is not set (e_field.radial is not used); " *
+              "supply omega_E through a kinetic_file where it is needed"
+    omega_E = omega_E === nothing ? nothing : -helicity .* omega_E
+    omega_tor = omega_tor === nothing ? nothing : -helicity .* omega_tor
+
+    composition = _imas_composition(ions, main, n_main)
+    data = KineticProfileData(; psi=psi_n, n_e=_imas_thermal_density(p1.electrons), T_e=field(p1.electrons, :temperature),
+        n_i, T_i, omega_E, omega_tor, zeff=field(p1, :zeff), composition...,
+        provenance="IMAS core_profiles at t = $(dd.global_time) s")
+    return KineticProfileData(data; kinetic_composition(config)...)
+end
+
+# Thermal density of an electron or ion population (nothing when the dd has none)
+function _imas_thermal_density(species)
+    thermal = getproperty(species, :density_thermal, Float64[])
+    isempty(thermal) || return collect(Float64, thermal)
+    total = getproperty(species, :density, Float64[])
+    isempty(total) && return nothing
+    fast = getproperty(species, :density_fast, Float64[])
+    return isempty(fast) ? collect(Float64, total) : collect(Float64, total .- fast)
+end
+
+# ψ_N of the core_profiles grid, normalized as read_imas normalizes the equilibrium of the same dd
+function _imas_kinetic_psi_n(config::EquilibriumConfig, dd, p1)
+    eqt = dd.equilibrium.time_slice[]
+    psi_axis, psi_edge = if _imas_profiles_2d(eqt, 23) !== nothing && config.imas_use_inverse
+        _imas_lcfs_flux(config, eqt)
+    else
+        cocos_factor = _imas_cocos_factor(config)
+        eqt.global_quantities.psi_axis * cocos_factor, eqt.global_quantities.psi_boundary * cocos_factor
+    end
+    psi = getproperty(p1.grid, :psi, Float64[])
+    if isempty(psi)
+        # Map rho_tor_norm to ψ through the equilibrium's profiles
+        rho = getproperty(p1.grid, :rho_tor_norm, Float64[])
+        rho_eq = getproperty(eqt.profiles_1d, :rho_tor_norm, Float64[])
+        (isempty(rho) || isempty(rho_eq)) && return nothing
+        psi = cubic_interp(collect(Float64, rho_eq), collect(Float64, eqt.profiles_1d.psi); extrap=ExtendExtrap()).(rho)
+    end
+    return (psi .* _imas_cocos_factor(config) .- psi_axis) ./ (psi_edge - psi_axis)
+end
+
+# Main-ion species and impurity of the dd, as KineticProfileData keywords (the defaults where the dd gives none)
+function _imas_composition(ions, main, n_main)
+    mass(ion) = round(Int, getproperty(ion.element[1], :a, 2.0))
+    label(ion, k) = (l = getproperty(ion, :label, ""); isempty(l) ? "ion$k" : l)
+    composition = if length(main) == 1
+        (; ion_species=[IonSpecies(; z=1, m=mass(main[1]), fraction=1.0)])
+    elseif length(main) > 1
+        names = ["n_" * label(ion, k) for (k, ion) in enumerate(main)]
+        (; ion_species=[IonSpecies(; z=1, m=mass(ion), density=name) for (ion, name) in zip(main, names)],
+            species_densities=Dict(zip(names, n_main)))
+    else
+        (;)
+    end
+    others = filter(ion -> !isempty(ion.element) && ion ∉ main && _imas_thermal_density(ion) !== nothing, ions)
+    isempty(others) && return composition
+    impurity = others[argmax([sum(_imas_thermal_density(ion)) for ion in others])]
+    z = getproperty(impurity, :z_ion, 0.0)
+    z = z > 1 ? z : getproperty(impurity.element[1], :z_n, 0.0)
+    return merge(composition, (; impurity_charge=round(Int, z), impurity_mass=mass(impurity)))
+end

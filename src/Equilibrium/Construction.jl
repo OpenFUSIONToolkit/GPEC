@@ -80,7 +80,14 @@ function PlasmaEquilibrium(eq_config::EquilibriumConfig, source=nothing; overrid
     plasma_equilibrium.flux_map = flux_map(eq_input.ingest)
     # Analytic configs are still mutable; copy so later edits by the caller cannot change a re-form.
     source isa AnalyticEquilibriumConfig && (plasma_equilibrium.analytic = source)
-    plasma_equilibrium.kinetic = kinetic === nothing ? configured_kinetic_profiles(eq_config) : kinetic
+    # Kinetic profiles: as passed, else the config's kinetic_file, else an IMAS dd's core_profiles
+    plasma_equilibrium.kinetic = if kinetic !== nothing
+        kinetic
+    elseif !isempty(eq_config.kinetic_file) || !(source isa IMASdd.dd)
+        configured_kinetic_profiles(eq_config)
+    else
+        read_imas_kinetic(eq_config, source, plasma_equilibrium.params.bt_sign * plasma_equilibrium.params.ip_sign)
+    end
 
     equilibrium_global_parameters!(plasma_equilibrium)
     equilibrium_qfind!(plasma_equilibrium)

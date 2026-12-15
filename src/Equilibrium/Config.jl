@@ -67,7 +67,7 @@ specified in the input.
   - `ion_species`, `impurity_charge`, `impurity_mass`, `zeff_default`, `chi_e_default`, `chi_i_default`,
     `chi_phi_default`, `tau_E`, `resistivity_model`, `lnLambda_form` - The plasma composition, profile defaults
     and resistivity closure applied to the profiles of `kinetic_file` (see [`KineticProfileData`](@ref)); `nothing`
-    keeps the `KineticProfileData` default. Setting any of them needs `kinetic_file`.
+    keeps the `KineticProfileData` default. Setting any of them needs `kinetic_file` or an IMAS equilibrium.
 """
 @kwdef struct EquilibriumConfig
     eq_type::String = "efit"
@@ -186,8 +186,8 @@ specified in the input.
         end
         psihigh = min(psihigh, 1.0)
         kinetic_format in KINETIC_FORMATS || error("kinetic_format = \"$kinetic_format\" must be one of $KINETIC_FORMATS")
-        isempty(kinetic_file) && any(!isnothing, composition) &&
-            error("the kinetic composition keys of [Equilibrium] describe the profiles of kinetic_file; set kinetic_file")
+        isempty(kinetic_file) && eq_type != "imas" && any(!isnothing, composition) &&
+            error("the kinetic composition keys of [Equilibrium] describe the profiles of kinetic_file (or of an IMAS dd); set kinetic_file")
         return new(eq_type, eq_filename, r0_norm, b0_norm, jac_type, power_bp, power_b, power_r, power_rc,
             jac_custom_power_bp, jac_custom_power_b, jac_custom_power_r, jac_custom_power_rc,
             grid_type, psilow, psihigh, mpsi, psi_accuracy, mtheta, newq0, flux_surface_rtol,

@@ -251,6 +251,49 @@ using GeneralizedPerturbedEquilibrium.Equilibrium
             @test map(eq_deck.profiles.q_spline, eq_d.rzphi_xs) == map(eq_d.profiles.q_spline, eq_d.rzphi_xs)
         end
 
+        # Kinetic profiles from core_profiles: thermal densities, the hydrogenic main ion, the densest other ion as the
+        # impurity, and the E × B rotation per radian of ψ along ζ
+        function with_core_profiles!(dd; ip=1.0)
+            dd.equilibrium.time_slice[1].global_quantities.ip = ip
+            resize!(dd.core_profiles.profiles_1d, 1.0; wipe=true)
+            cp = dd.core_profiles.profiles_1d[1]
+            cp.time = 1.0
+            x = collect(range(0, 0.99; length=21))
+            cp.grid.rho_tor_norm = sqrt.(x ./ 0.99)   # IMASdd needs the coordinate first
+            cp.grid.psi = 2π * ing.psio .* x
+            cp.electrons.density_thermal = 1e20 .* (1 .- 0.5 .* x)
+            cp.electrons.temperature = 2e3 .* (1 .- x)
+            cp.zeff = fill(1.8, 21)
+            cp.rotation_frequency_tor_sonic = 1e3 .* (1 .- x)
+            resize!(cp.ion, 2)
+            d, c = cp.ion[1], cp.ion[2]
+            resize!(d.element, 1)
+            d.element[1].z_n, d.element[1].a, d.label = 1.0, 2.0, "D"
+            d.density = 0.9e20 .* (1 .- 0.5 .* x)
+            d.density_fast = fill(0.1e20, 21)   # no density_thermal: thermal is density - density_fast
+            d.temperature = 1.5e3 .* (1 .- x)
+            d.rotation_frequency_tor = 2e3 .* (1 .- x)
+            resize!(c.element, 1)
+            c.element[1].z_n, c.element[1].a, c.z_ion, c.label = 6.0, 12.0, 6.0, "C"
+            c.density_thermal = fill(1e18, 21)
+            return dd, x
+        end
+        dd, x = with_core_profiles!(imas_dd())
+        kin = PlasmaEquilibrium(dd; kw...).kinetic
+        @test kin.psi ≈ x atol = 1e-12                       # the equilibrium's ψ_N (normalized to the LCFS)
+        @test kin.n_i ≈ 0.9e20 .* (1 .- 0.5 .* x) .- 0.1e20
+        @test kin.T_i ≈ 1.5e3 .* (1 .- x) && kin.T_e ≈ 2e3 .* (1 .- x) && kin.zeff == fill(1.8, 21)
+        @test kin.ion_species == [Equilibrium.IonSpecies(; z=1, m=2, fraction=1.0)]
+        @test (kin.impurity_charge, kin.impurity_mass) == (6, 12)
+        @test kin.omega_E ≈ -1e3 .* (1 .- x)              # helicity +1: ζ against the machine φ
+        @test kin.omega_tor ≈ -2e3 .* (1 .- x)
+        # The opposite plasma current reverses the helicity, so the rotation along ζ
+        @test PlasmaEquilibrium(first(with_core_profiles!(imas_dd(); ip=-1.0)); kw...).kinetic.omega_E ≈ 1e3 .* (1 .- x)
+        # The deck's composition overrides the dd's
+        deck_species = [Equilibrium.IonSpecies(; z=1, m=1, fraction=1.0)]
+        @test PlasmaEquilibrium(dd; kw..., ion_species=deck_species).kinetic.ion_species == deck_species
+        @test PlasmaEquilibrium(imas_dd(); kw...).kinetic === nothing   # no core_profiles
+
         # psi_norm is required with an inverse grid, and must match it
         dd = imas_dd()
         dd.equilibrium.time_slice[1].profiles_1d.psi_norm = 0.5 .* ing.sq_xs
