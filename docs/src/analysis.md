@@ -9,6 +9,7 @@
 - `CoilForcing`: coil geometry and the normal-field spectra it drives
 - `PerturbedEquilibrium`: the plasma response, the resonant fields, island widths and Chirikov parameter against ψ_N or q
 - `PerturbedEquilibriumModes`: helpers that convert the modal output to (ψ, θ) and (ψ, θ, φ) grids for real-space plots
+- `PerturbedFields`: poloidal R–Z maps of the off-surface perturbed and equilibrium fields
 - `ErrorFields`: coil sensitivities, tolerance distributions, locking risk and correction limits (see [Error Fields](error_fields.md))
 - `EnergyDecomposition`: the plasma energy of free-boundary eigenmodes split into effective-field and standard-form terms on the (ψ, θ) grid
 
@@ -75,6 +76,12 @@ Modules = [GeneralizedPerturbedEquilibrium.Analysis.PerturbedEquilibrium]
 
 ```@autodocs
 Modules = [GeneralizedPerturbedEquilibrium.Analysis.PerturbedEquilibriumModes]
+```
+
+## PerturbedFields
+
+```@autodocs
+Modules = [GeneralizedPerturbedEquilibrium.Analysis.PerturbedFields]
 ```
 
 ## ErrorFields
