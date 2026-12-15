@@ -14,6 +14,7 @@ include("fields.jl")
 include("equilibrium.jl")
 include("forcefreestates.jl")
 include("perturbedequilibrium.jl")
+include("perturbedfields.jl")
 include("coilforcing.jl")
 include("errorfields.jl")
 
