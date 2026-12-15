@@ -2,8 +2,8 @@
     CoilForcing
 
 Coil geometry and fields on the plasma control surface: the coils in 3D and in (R, Z), the forcing spectrum, normal
-field maps in (φ, θ), and the 3D boundary coloured by any control-surface field. Coils are coloured on the same
-diverging map as the normal field they drive, so a positive current reads as positive b_n beneath the coil.
+field maps in (φ, θ), and the 3D boundary coloured by any control-surface field. Normal field maps show the outward
+δB·n̂ in tesla; coils are coloured by current on the same diverging map.
 """
 module CoilForcing
 
@@ -40,7 +40,7 @@ supplies whichever modes they want to view.
 
 The transform inverts the SFL Fourier decomposition used by `ForcingTerms.fourier_decompose_bn`:
 `f(θ) = Σ_m amp_m e^{i m θ}`, the per-θ correction `e^{i n ν(ψ,θ)}` from `equil.rzphi_nu`, then the
-toroidal extension in the **machine angle** `c(θ,φ) = -Re[f(θ) e^{i n·hel·φ}]`. The `e^{i n·hel·φ}`
+toroidal extension in the **machine angle** `c(θ,φ) = Re[f(θ) e^{i n·hel·φ}]`. The `e^{i n·hel·φ}`
 follows from the SFL→machine map `φ = -hel(2π ζ + ν)` (`ζ` the SFL toroidal angle the modes were
 decomposed against); substituting `2π ζ = -hel·φ - ν` is what turns the decomposition's `ζ`
 exponential into the `ν` correction times `e^{i n·hel·φ}`.
@@ -49,11 +49,9 @@ exponential into the `ν` correction times `e^{i n·hel·φ}`.
 
     The reconstruction tracks the source coil **toroidally** (the field lobe sits at the coil's φ),
     carried by `helicity = sign(Bt)·sign(Ip)` in `e^{i n·hel·φ}` (`equil.rzphi_nu`/`equil.params`).
-    The leading `-` is a display orientation so that **a positive coil current reads as a
-    positive `b_n_x` lobe beneath it** — GPEC's outward-normal flux is intrinsically negative
-    there, so the overall sign is the coil↔surface colour convention while the spatial structure
-    and magnitude are physical. Pass `helicity` to override `sign(Bt)·sign(Ip)` if the toroidal
-    tracking is wrong for your machine.
+    A normal-field spectrum such as `forcing_b` reconstructs to the outward normal field δB·n̂, with
+    n̂ = ∇ψ/|∇ψ|, in tesla. Pass `helicity` to override `sign(Bt)·sign(Ip)` if the toroidal tracking is
+    wrong for your machine.
 
 !!! note "Band-limited reconstruction"
 
@@ -95,12 +93,12 @@ function control_surface_scalar(equil, modes, n::Int; mtheta::Int=180, nphi::Int
         f[i] *= exp(im * n * ν)
     end
 
-    # θ→φ extension in the machine angle; the leading − makes a positive coil current read as positive b_n beneath it.
+    # θ→φ extension in the machine angle.
     c = zeros(Float64, mtheta, nphi)
     for k in 1:nphi
         ph = exp(im * n * hel * (k - 1) * 2π / nphi)
         for i in 1:mtheta
-            c[i, k] = -real(f[i] * ph)
+            c[i, k] = real(f[i] * ph)
         end
     end
     return c
@@ -175,12 +173,11 @@ end
 
 const _WEIGHTINGS = (:root_area, :area, :bare)
 
-# A control-surface spectrum in any weighting, converted to the bare normal field b (T): b = (S·√A)⁻¹·b̃, b̃ = S⁻¹·b̄.
+# A control-surface spectrum in any weighting, converted to the bare normal field b (T): b = S⁻¹·b̃, b̃ = S⁻¹·b̄.
 function _to_bare(resp, v, weighting)
     weighting in _WEIGHTINGS || throw(ArgumentError("weighting must be :root_area, :area or :bare"))
-    S, A = resp.rootarea_to_area_weight, resp.surface_area
-    btilde = weighting === :root_area ? v : weighting === :area ? S \ v : (S .* sqrt(A)) * v
-    return (S .* sqrt(A)) \ btilde
+    S = resp.rootarea_to_area_weight
+    return weighting === :root_area ? S \ v : weighting === :area ? S \ (S \ v) : v
 end
 
 # The bare normal field of spectrum `v` on the control surface for toroidal mode `n`, mapped to (φ, θ), with the

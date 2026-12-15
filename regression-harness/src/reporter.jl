@@ -16,7 +16,7 @@ function _short_err(msg)::String
     pick = something(findfirst(l -> startswith(l, "ERROR:") || occursin("Error", l), lines),
         length(lines))
     line = lines[pick]
-    return length(line) > 200 ? line[1:200] * "..." : line
+    return length(line) > 200 ? first(line, 200) * "..." : line
 end
 
 """

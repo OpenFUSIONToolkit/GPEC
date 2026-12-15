@@ -14,14 +14,14 @@ Serial forward integration with Gaussian reduction and dense solution profiles.
 ## Fields
 
   - `eulerlagrange_tolerance::Float64` - Relative tolerance for ODE integration.
-  - `renorm_threshold::Float64` - Column-norm growth threshold for Gaussian reduction.
+  - `renorm_threshold::Float64` - Gaussian reduction fires when the condition number of u₁, columns normalized, exceeds this.
   - `numsteps_init::Int` - Initial capacity for stored ODE solution steps.
-  - `numunorms_init::Int` - Initial capacity for solution-normalization records.
+  - `numunorms_init::Int` - Initial capacity for solution-normalization records; grown on demand.
   - `save_interval::Int` - Save every Nth ODE step; always retain steps near rational surfaces.
 """
 @kwdef struct Forward <: AbstractIntegrator
     eulerlagrange_tolerance::Float64 = 1e-8
-    renorm_threshold::Float64 = 1e3
+    renorm_threshold::Float64 = 1e6
     numsteps_init::Int = 4000
     numunorms_init::Int = 100
     save_interval::Int = 1
@@ -67,7 +67,8 @@ corresponding discretization setting. Factorization is selected automatically.
   - `gnstep::Int` - Maximum resonant-quadrature evaluations.
   - `dx1dx2_flag::Bool` - Enable the special dx1/dx2 treatment of resonant and extension elements.
   - `frobenius_order_ceiling::Bool` - Auto-raise the order per surface for a high Mercier index.
-  - `rpec_flag::Bool` - Append the mpert coil-response columns to the Δ′ solve. Required for a later `MatchProblem` solve on the result.
+  - `free_boundary_delta_prime::Bool` - With `vac_flag`, compute the free-boundary (tearing) Δ′ by a second solve
+    (about a quarter of the solve time). Off: no tearing Δ′.
   - `edge_onesided::Bool` - Pack the two end intervals one-sided toward their single rational end instead of the Fortran symmetric pack.
   - `basis_output::Bool` - Save the raw Galerkin basis for development diagnostics.
   - `cut_solution::Bool` - Also keep the cut solution, for a later `MatchProblem`'s composite inner profiles.
@@ -84,7 +85,7 @@ corresponding discretization setting. Factorization is selected automatically.
     gnstep::Int = 20000
     dx1dx2_flag::Bool = true
     frobenius_order_ceiling::Bool = true
-    rpec_flag::Bool = false
+    free_boundary_delta_prime::Bool = true
     edge_onesided::Bool = false
     cut_solution::Bool = false
     basis_output::Bool = false

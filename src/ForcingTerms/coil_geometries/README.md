@@ -47,4 +47,7 @@ Files are named `{device}_{coil_name}.dat`:
 - `east_*` — EAST RMP coils
 - `compass_*` — COMPASS saddle coils
 - `rfxmod_*` — RFX-mod coils
-- `jtext_*` — J-TEXT coils
+- `jtext_*` — J-TEXT in-vessel RMP coils: upper/middle/lower rows (`u`, `m`, `l`), 8 coils each;
+  geometry as used in F. Mao *et al.*, "Study of the spectrum effect on the threshold of resonant magnetic
+  perturbation penetration on J-TEXT," *Plasma Sci. Technol.* **24**, 124002 (2022),
+  [doi:10.1088/2058-6272/ac9f2e](https://doi.org/10.1088/2058-6272/ac9f2e)

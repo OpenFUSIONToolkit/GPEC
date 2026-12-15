@@ -58,18 +58,6 @@ function power_norm_matrix!(Nmat::AbstractMatrix{ComplexF64}, jmat::AbstractVect
 end
 
 """
-    plasma_response_matrix(u::AbstractArray{ComplexF64,3}) -> Matrix{ComplexF64}
-
-Return the plasma response matrix `W = U₂ U₁⁻¹` of the Euler-Lagrange frame `u`. Each column is scaled to unit `U₁` norm before the
-solve, which leaves `W` unchanged and keeps the solve accurate when the column magnitudes differ by many decades.
-"""
-function plasma_response_matrix(u::AbstractArray{ComplexF64,3})
-    @views u1, u2 = u[:, :, 1], u[:, :, 2]
-    column_scale = Diagonal([inv(norm(column)) for column in eachcol(u1)])
-    return (u2 * column_scale) / (u1 * column_scale)
-end
-
-"""
     normalize_eigenfunctions!(odet::OdeState, wt::AbstractMatrix{ComplexF64}, psio::Float64) -> OdeState
 
 Rescale the stored EL solution vectors in `odet.u_store` (and `du_store`/`xi_s_store` when a
@@ -99,7 +87,15 @@ downstream code consumes the stored ξ profiles.
 end
 
 """
-    compute_scaled_wv(ctrl::ForceFreeStatesControl, equil::Equilibrium.PlasmaEquilibrium, intr::ForceFreeStatesInternal) -> (wv, vac)
+    plasma_energy_matrix(u, psio)
+
+Plasma energy matrix W_p = u₂u₁⁻¹/ψ₀² by pivoted LU of u₁. `u₂ / u₁` factors u₁ᴴ, whose rows carry the column-norm spread,
+so partial pivoting fails.
+"""
+plasma_energy_matrix(u::Array{ComplexF64,3}, psio::Real) = @views (u[:, :, 2] / lu(u[:, :, 1])) ./ psio^2
+
+"""
+    compute_scaled_wv(ctrl, equil, modes) -> (wv, vac)
 
 Vacuum response matrix at the control surface `intr.psilim`, scaled by the singular factors
 `(m - n·q)(m' - n'·q)` [Chance Phys. Plasmas 1997 2161 eq. 126]. Handles 2D single-n, 2D
@@ -110,7 +106,7 @@ share it. Returns the scaled `wv` alongside the full vacuum response `vac`, whos
 point clouds the free-boundary result carries to HDF5. `wv` aliases `vac.wv`, which is
 scaled in place.
 """
-function compute_scaled_wv(ctrl::ForceFreeStatesControl, equil::Equilibrium.PlasmaEquilibrium, intr::ForceFreeStatesInternal)
+function compute_scaled_wv(ctrl::ForceFreeStatesControl, equil::Equilibrium.PlasmaEquilibrium, intr::ModeSpace)
     (; mlow, mhigh, nlow, nhigh, psilim, qlim, wall_settings) = intr
     vac_inputs = Vacuum.VacuumInput(equil, psilim, ctrl.mtheta_vacuum, ctrl.nzeta_vacuum, mlow:mhigh, nlow:nhigh)
     vac = Vacuum.compute_vacuum_response(vac_inputs, wall_settings)
@@ -121,28 +117,24 @@ function compute_scaled_wv(ctrl::ForceFreeStatesControl, equil::Equilibrium.Plas
 end
 
 """
-    free_run(odet::OdeState, ctrl::ForceFreeStatesControl, equil::Equilibrium.PlasmaEquilibrium, mats::MatrixSplines, intr::ForceFreeStatesInternal) -> FreeBoundaryResult
+    free_run(wp, ctrl, equil, mats, modes) -> FreeBoundaryResult
 
-Free-boundary energies at `intr.psilim`: the plasma response from the ODE edge state plus the
-singfac-scaled vacuum matrix, diagonalized as the pencil (W, N). Returns the eigenmodes and their
-plasma/vacuum/total energies as a [`FreeBoundaryResult`](@ref).
+Free-boundary energies and eigenmodes of `W = wp + wv` at `modes.psilim`, for a plasma energy matrix `wp`
+(Hermitian or not) and the singfac-scaled vacuum matrix `wv` of `ctrl`'s wall.
 """
-@with_pool pool function free_run(odet::OdeState, ctrl::ForceFreeStatesControl, equil::Equilibrium.PlasmaEquilibrium, mats::MatrixSplines, intr::ForceFreeStatesInternal)
+@with_pool pool function free_run(wp::Matrix{ComplexF64}, ctrl::ForceFreeStatesControl, equil::Equilibrium.PlasmaEquilibrium,
+    mats::MatrixSplines, modes::ModeSpace; verbose::Bool=false)
+
+    wv, vac = compute_scaled_wv(ctrl, equil, modes)
 
     # Initializations and allocations
-    (; mpert, numpert_total, psilim, npert) = intr
+    (; mpert, numpert_total, psilim, npert) = modes
     wpt = zeros!(pool, ComplexF64, numpert_total, numpert_total)
     wvt = zeros!(pool, ComplexF64, numpert_total, numpert_total)
     tmp_mat = zeros!(pool, ComplexF64, numpert_total, numpert_total)
 
     # Evaluate dV/dpsi at the plasma edge
     dV_dpsi = equil.profiles.dVdpsi_spline(psilim)
-
-    # Compute plasma response matrix W = U₂ * U₁⁻¹
-    wp = zeros(ComplexF64, numpert_total, numpert_total)
-    wp .= plasma_response_matrix(odet.u) ./ equil.psio^2
-
-    wv, vac = compute_scaled_wv(ctrl, equil, intr)
 
     # Power-normalization matrix N at the plasma edge: ξ†·N·ξ = ⟨|ξ|²⟩ (see power_norm_matrix!).
     # The Jacobian band is evaluated at psilim (same surface as W), not at the last grid surface.
@@ -199,7 +191,7 @@ plasma/vacuum/total energies as a [`FreeBoundaryResult`](@ref).
     ev = diag(wvt)
 
     # Write energies to screen
-    if intr.verbose
+    if verbose
         @info "Least Stable Eigenmode Energies:\n" *
               "  Plasma = $((@sprintf "%+.3e %+.3ei" real(ep[1]) imag(ep[1])))\n" *
               "  Vacuum = $((@sprintf "%+.3e %+.3ei" real(ev[1]) imag(ev[1])))\n" *
@@ -289,7 +281,7 @@ NamedTuple `(total_eigenvalue, plasma_energy, vacuum_energy, vacuum_eigenvalue)`
     dV_dpsi = equil.profiles.dVdpsi_spline(odet.psifac)
 
     # Compute plasma response matrix
-    wp .= plasma_response_matrix(odet.u) ./ equil.psio^2
+    wp .= plasma_energy_matrix(odet.u, equil.psio)
 
     # Retrieve raw vacuum matrix from spline and apply singfac analytically at the local q.
     # Singfac is not pre-applied in the spline (see free_compute_wv_spline) to avoid interpolating
