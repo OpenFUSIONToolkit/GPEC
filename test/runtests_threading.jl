@@ -241,18 +241,17 @@ const _TD = GeneralizedPerturbedEquilibrium.Tearing.Dispersion
             end
         end
 
-        @testset "Vacuum singular quadrature multi-key cache" begin
+        @testset "Vacuum Pn quadrature cache concurrency" begin
             _VAC.reset_caches!()
-            @test isempty(_VAC.SINGULAR_QUAD_CACHE)
-            keys_in = [(3, 12, 5), (5, 14, 7), (3, 12, 5), (5, 14, 7)]
+            @test isempty(_VAC._PN_CACHE)
+            ns = [1, 2, 1, 2]
             results = Vector{Any}(undef, 4)
             Threads.@threads for i in 1:4
-                pr, rd, io = keys_in[i]
-                results[i] = _VAC.get_singular_quadrature(pr, rd, io)
+                results[i] = _VAC.get_pn_quad_cache(ns[i])
             end
             @test results[1] === results[3]
             @test results[2] === results[4]
-            @test length(_VAC.SINGULAR_QUAD_CACHE) == 2
+            @test length(_VAC._PN_CACHE) == 2
         end
 
         @testset "Concurrent outer-threaded API solves match sequential baselines" begin
