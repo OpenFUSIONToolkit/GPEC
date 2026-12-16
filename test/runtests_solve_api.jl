@@ -287,53 +287,25 @@ include("display_check.jl")
             @test reg.regularization_width == 0.05
             @test reg.forcing_b == pe.forcing_b
             @test !(reg.xi_modes.clebsch_alpha ≈ pe.xi_modes.clebsch_alpha)
-        end
-    end
 
-    @testset "the displacement and toroidal projections are physical across all (bt_sign, ip_sign) quadrants" begin
-        # The eigenmode basis is built on B₀ = χ₁/J·(∂θr + q∂ζr) = −ip_sign·B₀ (physical) with φ_lab = −h·(2πζ + ν),
-        # h = bt_sign·ip_sign (∂ζr = −2π·h·R·φ̂_lab). For a fixed internal spectrum: non-φ ξ modes scale by −ip_sign,
-        # non-φ b modes are invariant, b_φ scales by h, ξ_φ scales by (−ip_sign)·(−h) = +bt_sign, and on every surface
-        # (−2π·h·R)·V_φ(θ) = V_ζ(θ) for both V = ξ and V = b.
-        forcing = joinpath(@__DIR__, "..", "examples", "TJ_ideal_example", "forcing.dat")
-        ffs = solve(equil, forward; nn=1, wall=wall, ffs_kwargs...)
-        resp = plasma_response(ffs; verbose=false)
-        sB0, sI0 = ffs.equil.params.bt_sign, ffs.equil.params.ip_sign
-        quads = ((1, 1), (-1, 1), (1, -1), (-1, -1))
-        pes = try
-            Dict((sB, sI) => begin
-                ffs.equil.params.bt_sign, ffs.equil.params.ip_sign = sB, sI
-                perturbed_equilibrium(resp, RMPField(forcing); regularization_width=0.05, verbose=false)
-            end for (sB, sI) in quads)
-        finally
-            ffs.equil.params.bt_sign, ffs.equil.params.ip_sign = sB0, sI0
-        end
-        ref = pes[(1, 1)]
-        chi1 = 2π * equil.psio
-        q = equil.profiles.q_spline.(ref.psi_grid)
-        singfac = resp.m_modes' .- resp.n_modes' .* q
-        ipsi = length(ref.psi_grid) ÷ 2
-        psi_mid = ref.psi_grid[ipsi]
-        R_out = equil.ro + sqrt(equil.rzphi_rsquared((psi_mid, 0.0))) * cos(2π * equil.rzphi_offset((psi_mid, 0.0)))
-        for (sB, sI) in quads
-            h = sB * sI
-            pe = pes[(sB, sI)]
-            @test pe.forcing_b == ref.forcing_b
-            @test pe.b_n_modes == ref.b_n_modes
-            @test pe.xi_n_modes == sI .* ref.xi_n_modes
-            for f in keys(pe.xi_modes)
-                scale_xi = f === :phi ? sB : sI
-                @test getfield(pe.xi_modes, f) == scale_xi .* getfield(ref.xi_modes, f)
+            # Laboratory-frame orientation of ξ (−ip_sign) and toroidal projections (t33 = −helicity / 2πR) across all (bt_sign, ip_sign) quadrants.
+            sB0, sI0, ipsi = equil.params.bt_sign, equil.params.ip_sign, length(reg.psi_grid) ÷ 2
+            R_out = equil.ro + sqrt(equil.rzphi_rsquared((reg.psi_grid[ipsi], 0.0))) * cos(2π * equil.rzphi_offset((reg.psi_grid[ipsi], 0.0)))
+            singfac = resp.m_modes' .- resp.n_modes' .* equil.profiles.q_spline.(reg.psi_grid)
+            try
+                for sB in (1, -1), sI in (1, -1)
+                    h, equil.params.bt_sign, equil.params.ip_sign = sB * sI, sB, sI
+                    qpe = perturbed_equilibrium(resp, RMPField(forcing); regularization_width=0.05, pe_kw...)
+                    @test qpe.xi_n_modes == (sI * sI0) .* reg.xi_n_modes && qpe.b_n_modes == reg.b_n_modes
+                    @test all(getfield(qpe.xi_modes, f) == (f === :phi ? sB * sB0 : sI * sI0) .* getfield(reg.xi_modes, f) for f in keys(qpe.xi_modes))
+                    @test all(getfield(qpe.b_modes, f) == (f === :phi ? h * sB0 * sI0 : 1) .* getfield(reg.b_modes, f) for f in keys(qpe.b_modes))
+                    @test qpe.b_modes.psi ≈ (-sI * 4π^2 * equil.psio * im) .* singfac .* qpe.xi_modes.psi rtol = 1e-12
+                    @test (-2π * h * R_out) * sum(qpe.xi_modes.phi[ipsi, :]) ≈ sum(qpe.xi_modes.cova_zeta[ipsi, :]) rtol = 5e-3
+                    @test (-2π * h * R_out) * sum(qpe.b_modes.phi[ipsi, :]) ≈ sum(qpe.b_modes.cova_zeta[ipsi, :]) rtol = 5e-3
+                end
+            finally
+                equil.params.bt_sign, equil.params.ip_sign = sB0, sI0
             end
-            for f in keys(pe.b_modes)
-                scale_b = f === :phi ? h : 1
-                @test getfield(pe.b_modes, f) == scale_b .* getfield(ref.b_modes, f)
-            end
-            # Ideal Ohm's law with the physical field: J·b^ψ = −ip_sign·χ₁·2πi·(m − n·q)·ξ^ψ.
-            @test pe.b_modes.psi ≈ -sI .* chi1 .* 2π .* im .* singfac .* pe.xi_modes.psi rtol = 1e-12
-            # Direct lab-frame φ̂_lab projection at θ = 0: ∂ζr = −2π·h·R·φ̂_lab ⇒ (−2π·h·R)·V_φ(θ=0) = V_ζ(θ=0).
-            @test (-2π * h * R_out) * sum(pe.xi_modes.phi[ipsi, :]) ≈ sum(pe.xi_modes.cova_zeta[ipsi, :]) rtol = 5e-3
-            @test (-2π * h * R_out) * sum(pe.b_modes.phi[ipsi, :]) ≈ sum(pe.b_modes.cova_zeta[ipsi, :]) rtol = 5e-3
         end
     end
 

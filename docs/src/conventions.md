@@ -66,11 +66,8 @@ It sets the direction of the laboratory toroidal grid, ``\phi_{\mathrm{lab},j} =
 
 ## Displacement orientation
 
-The stability solve builds its eigenmodes on ``\mathbf{B}_0 = (\chi_1/\mathcal{J})(\partial_\theta\mathbf{r} + q\,\partial_\zeta\mathbf{r})`` with ``\chi_1 = 2\pi\psi_0 > 0``, whose poloidal direction does not depend on the current direction: it equals ``-s_I`` times the physical field, ``s_I`` = `ip_sign`.
-The coil forcing is physical, so the reconstruction multiplies every displacement output (`xi_modes`, `xi_n_modes`, the Clebsch components and the HDF5 and IMAS copies) by ``-s_I``, making ``\boldsymbol{\xi}`` the physical displacement for either current direction; a rigid shift of the coils by ``\delta`` moves the plasma by ``+\delta``.
-The perturbed field ``\mathbf{b} = \nabla\times(\boldsymbol{\xi}\times\mathbf{B}_0)`` carries the factor twice and needs no correction, so ``\mathbf{b}``, ``b_n``, ``\Delta'``, energies and torques are unaffected.
-In the cylindrical projection (`_build_rzphi_geometry`), ``\phi_\mathrm{lab} = -\mathrm{helicity}\,(2\pi\zeta + \nu)`` gives ``\partial_\zeta\mathbf{r} = -2\pi\,\mathrm{helicity}\,R\,\hat{\boldsymbol{\phi}}_\mathrm{lab}``, so covariant ``\xi_\zeta`` and ``b_\zeta`` map to ``\hat{\boldsymbol{\phi}}_\mathrm{lab}`` through ``t_{33} = -\mathrm{helicity}/(2\pi R)`` (`helicity = bt_sign * ip_sign`), orienting both `xi_phi` and `b_phi` along ``+\hat{\boldsymbol{\phi}}_\mathrm{lab}`` in all four `(bt_sign, ip_sign)` combinations.
-Fortran GPEC omits both ``-s_I`` on ``\boldsymbol{\xi}`` and ``\mathrm{helicity}`` in ``t_{33}``, so its displacement outputs reverse for ``I_p > 0`` and its ``\xi_\phi`` and ``b_\phi`` projections reverse for ``\mathrm{helicity} = -1``; internal quantities `flux_matrix` and `C_coeffs` keep the internal orientation.
+The stability eigenmodes use ``\mathbf{B}_0 = (\chi_1/\mathcal{J})(\partial_\theta\mathbf{r} + q\,\partial_\zeta\mathbf{r}) = -\mathrm{ip\_sign}\,\mathbf{B}_{0,\mathrm{phys}}`` (``\chi_1 = 2\pi\psi_0 > 0``) with ``\partial_\zeta\mathbf{r} = -2\pi\,\mathrm{helicity}\,R\,\hat{\boldsymbol{\phi}}_\mathrm{lab}``.
+`reconstruct_physical_fields` multiplies reconstructed displacements by ``-\mathrm{ip\_sign}`` (leaving ``\mathbf{b}``, `flux_matrix`, and `C_coeffs` unchanged) and projects toroidal components via ``t_{33} = -\mathrm{helicity}/(2\pi R)`` so ``\boldsymbol{\xi}``, ``\xi_\phi``, and ``b_\phi`` lie in the laboratory frame.
 
 ## ``F = R B_\phi``
 
