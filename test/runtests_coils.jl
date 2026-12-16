@@ -759,3 +759,30 @@ end
     @test g_neg.phi_offset ≈ -g_pos.phi_offset
     rm(flipped)
 end
+
+# ---------------------------------------------------------------------------
+@testset "PerturbedEquilibrium: the eigenmode B₀ is −ip_sign times the physical field" begin
+    # The stability solve's B₀ = χ₁/J·(∂θr + q∂ζr) has a fixed poloidal direction; the physical field has I_p along +φ_lab
+    # for ip_sign = +1 and B_t along +φ_lab for bt_sign = +1, with φ_lab = −helicity·(2πζ + ν). This fixes the sign
+    # PerturbedEquilibrium applies to ξ (see the "displacement is physical" solve-API test).
+    gfile = joinpath(@__DIR__, "..", "examples", "DIIID-like_ideal_example", "TkMkr_D3Dlike_Hmode.geqdsk")
+    eq = Equilibrium.PlasmaEquilibrium(
+        Equilibrium.EquilibriumConfig(; eq_filename=gfile, eq_type="efit", jac_type="hamada",
+            grid_type="core_edge_packed", psilow=0.01, psihigh=0.99, mpsi=32, mtheta=64)
+    )
+    raw = Equilibrium.read_efit(Equilibrium.EquilibriumConfig(; eq_filename=gfile, eq_type="efit"))
+    chi1 = 2π * eq.psio
+    rz(psi, t) = (r = sqrt(eq.rzphi_rsquared((psi, t))); a = 2π * (t + eq.rzphi_offset((psi, t))); (eq.ro + r * cos(a), eq.zo + r * sin(a)))
+    ψ(R, Z) = raw.psi_in((R, Z))
+    d, e = 1e-5, 1e-6
+    for sB in (-1, 1), sI in (-1, 1), psi in (0.3, 0.8), θ in (0.0, 0.2, 0.55, 0.8)
+        eq.params.bt_sign, eq.params.ip_sign = sB, sI
+        h = sB * sI
+        (Rp, Zp), (Rm, Zm), (R, Z) = rz(psi, θ + d), rz(psi, θ - d), rz(psi, θ)
+        dnu = (eq.rzphi_nu((psi, θ + d)) - eq.rzphi_nu((psi, θ - d))) / 2d
+        B_int = chi1 / eq.rzphi_jac((psi, θ)) .* [(Rp - Rm) / 2d, -h * R * (dnu + 2π * eq.profiles.q_spline(psi)), (Zp - Zm) / 2d]
+        B_phys = [-sI * (ψ(R, Z + e) - ψ(R, Z - e)) / (2e * R), sB * eq.profiles.F_spline(psi) / (2π * R),
+            sI * (ψ(R + e, Z) - ψ(R - e, Z)) / (2e * R)]
+        @test B_int ≈ -sI .* B_phys rtol = 1e-3
+    end
+end

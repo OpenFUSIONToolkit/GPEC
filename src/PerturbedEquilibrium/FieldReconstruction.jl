@@ -41,6 +41,7 @@ _mode_mn(ffs::ForceFreeStatesResult, j::Int) = (ffs.mlow + (j - 1) % ffs.mpert, 
 
 Reconstruct the displacement and perturbed magnetic field of the control-surface response
 `response_vector` (Φ_tot) in mode space `[npsi, numpert_total]`, following Fortran gpeq_sol → gpeq_contra → gpeq_cova.
+ξ and the cylindrical toroidal projections (`xi_modes.phi`, `b_modes.phi`) are oriented in the physical laboratory frame (see [Displacement orientation](@ref)).
 
 # Returns
 
@@ -169,6 +170,9 @@ function reconstruct_physical_fields(
             R=b_R, Z=b_Z, phi=b_phi
         )
 
+        # The eigenmode basis is built on B₀ = χ₁/J·(∂θr + q∂ζr), which is −ip_sign times the physical field, so ξ
+        # above is −ip_sign times the physical displacement; b = ∇×(ξ×B₀) carries the sign twice and is already physical.
+        xi_modes = map(x -> -equil.params.ip_sign .* x, xi_modes)
         return xi_modes, b_modes
     finally
         BLAS.set_num_threads(_blas_nthreads)
@@ -790,6 +794,7 @@ function _build_rzphi_geometry(
 )
     npsi = length(psi_grid)
     R0 = equil.ro
+    helicity = equil.params.bt_sign * equil.params.ip_sign
 
     knot_psi = collect(equil.rzphi_xs)   # coarse equilibrium ψ-knots
     nknot = length(knot_psi)
@@ -872,7 +877,8 @@ function _build_rzphi_geometry(
             t12[itheta, ipsi] = c * v21 - s * v22
             t21[itheta, ipsi] = s * v11 + c * v12
             t22[itheta, ipsi] = s * v21 + c * v22
-            t33[itheta, ipsi] = -1.0 / (2π * R_here)
+            # ∂ζr = −2π·helicity·R·φ̂_lab under φ_lab = −helicity·(2πζ + ν), so V_φ = −helicity / (2πR) · V_ζ
+            t33[itheta, ipsi] = -helicity / (2π * R_here)
             J_theta[itheta, ipsi] = jac
         end
     end
