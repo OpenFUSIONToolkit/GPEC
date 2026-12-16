@@ -287,6 +287,25 @@ include("display_check.jl")
             @test reg.regularization_width == 0.05
             @test reg.forcing_b == pe.forcing_b
             @test !(reg.xi_modes.clebsch_alpha ≈ pe.xi_modes.clebsch_alpha)
+
+            # Laboratory-frame orientation of ξ (−ip_sign) and toroidal projections (t33 = −helicity / 2πR) across all (bt_sign, ip_sign) quadrants.
+            sB0, sI0, ipsi = equil.params.bt_sign, equil.params.ip_sign, length(reg.psi_grid) ÷ 2
+            R_out = equil.ro + sqrt(equil.rzphi_rsquared((reg.psi_grid[ipsi], 0.0))) * cos(2π * equil.rzphi_offset((reg.psi_grid[ipsi], 0.0)))
+            singfac = resp.m_modes' .- resp.n_modes' .* equil.profiles.q_spline.(reg.psi_grid)
+            try
+                for sB in (1, -1), sI in (1, -1)
+                    h, equil.params.bt_sign, equil.params.ip_sign = sB * sI, sB, sI
+                    qpe = perturbed_equilibrium(resp, RMPField(forcing); regularization_width=0.05, pe_kw...)
+                    @test qpe.xi_n_modes == (sI * sI0) .* reg.xi_n_modes && qpe.b_n_modes == reg.b_n_modes
+                    @test all(getfield(qpe.xi_modes, f) == (f === :phi ? sB * sB0 : sI * sI0) .* getfield(reg.xi_modes, f) for f in keys(qpe.xi_modes))
+                    @test all(getfield(qpe.b_modes, f) == (f === :phi ? h * sB0 * sI0 : 1) .* getfield(reg.b_modes, f) for f in keys(qpe.b_modes))
+                    @test qpe.b_modes.psi ≈ (-sI * 4π^2 * equil.psio * im) .* singfac .* qpe.xi_modes.psi rtol = 1e-12
+                    @test (-2π * h * R_out) * sum(qpe.xi_modes.phi[ipsi, :]) ≈ sum(qpe.xi_modes.cova_zeta[ipsi, :]) rtol = 5e-3
+                    @test (-2π * h * R_out) * sum(qpe.b_modes.phi[ipsi, :]) ≈ sum(qpe.b_modes.cova_zeta[ipsi, :]) rtol = 5e-3
+                end
+            finally
+                equil.params.bt_sign, equil.params.ip_sign = sB0, sI0
+            end
         end
     end
 

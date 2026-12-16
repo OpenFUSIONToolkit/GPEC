@@ -64,6 +64,11 @@ The analysis transform that produces the mode coefficients ``f_m`` of a profile 
 Helicity is the product of the toroidal-field and plasma-current directions, `helicity = bt_sign * sign(crnt)` (`ForcingTerms`): +1 is right-handed (``B_t`` and ``I_p`` parallel), ``-1`` left-handed (opposed).
 It sets the direction of the laboratory toroidal grid, ``\phi_{\mathrm{lab},j} = -\mathrm{helicity}\times 2\pi j/n_\zeta``, and the output sign flips of [Spectrum output sign conventions](@ref); for DIII-D (``B_t < 0``, ``I_p > 0``, helicity ``-1``) ``\phi_\mathrm{lab}`` increases with ``j``.
 
+## Displacement orientation
+
+The stability eigenmodes use ``\mathbf{B}_0 = (\chi_1/\mathcal{J})(\partial_\theta\mathbf{r} + q\,\partial_\zeta\mathbf{r}) = -\mathrm{ip\_sign}\,\mathbf{B}_{0,\mathrm{phys}}`` (``\chi_1 = 2\pi\psi_0 > 0``) with ``\partial_\zeta\mathbf{r} = -2\pi\,\mathrm{helicity}\,R\,\hat{\boldsymbol{\phi}}_\mathrm{lab}``.
+`reconstruct_physical_fields` multiplies reconstructed displacements by ``-\mathrm{ip\_sign}`` (leaving ``\mathbf{b}``, `flux_matrix`, and `C_coeffs` unchanged) and projects toroidal components via ``t_{33} = -\mathrm{helicity}/(2\pi R)`` so ``\boldsymbol{\xi}``, ``\xi_\phi``, and ``b_\phi`` lie in the laboratory frame.
+
 ## ``F = R B_\phi``
 
 The poloidal-current function is forced positive on read, ``F = |F|`` (`Equilibrium.Sources.GFile`); the sign of ``B_t`` is carried separately by `fpol_sign` and the helicity inputs.
