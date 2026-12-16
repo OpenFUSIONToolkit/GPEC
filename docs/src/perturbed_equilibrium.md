@@ -103,7 +103,7 @@ toroidally) from an equilibrium or `ForceFreeStatesResult` alone.
 [`resonant_fields`](@ref GeneralizedPerturbedEquilibrium.PerturbedEquilibrium.resonant_fields) (or `singular_surfaces = true`
 on [`perturbed_field`](@ref GeneralizedPerturbedEquilibrium.PerturbedEquilibrium.perturbed_field), stored on `δB.resonant`)
 builds the free-space field of each singular-coupling row's ideal shielding sheet on `ψ_s` (Fortran `vsbrzphi`), labelled by
-`row`, `m`, `n`, `psi`, and `current`, with lazy vacuum operators per row:
+`row`, `m`, `n`, `psi`, and `current`:
 
 ```julia
 pe = perturbed_equilibrium(resp, rmp)        # with compute_singular_coupling = true

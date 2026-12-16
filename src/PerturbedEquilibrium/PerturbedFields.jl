@@ -66,109 +66,110 @@ function field_grid(plasma::Vacuum.PlasmaGeometry; nR::Int=128, nZ::Int=128, R_r
     return field_grid(range(R_range[1], R_range[2]; length=nR), range(Z_range[1], Z_range[2]; length=nZ); φ)
 end
 
-# Sources
-# `_harmonics(source, R, Z, region)` returns `n => (B_R, B_ϕ, B_Z)` pairs on `ϕ = 0` (`ϕ = −helicity·φ`).
+# Field sources: each evaluates complex harmonic amplitudes `n => (B_R, B_ϕ, B_Z)` on `ϕ = 0` (`ϕ = −helicity·φ`).
 abstract type _FieldSource end
-_term(s::_FieldSource, where::Symbol=:all) = Tuple{_FieldSource,Symbol}[(s, where)]
-
-function _foreach_chunk(body::F, npts::Int) where {F}
-    Threads.@threads for chunk in collect(Iterators.partition(1:npts, max(1, cld(npts, Threads.nthreads()))))
-        body(chunk)
-    end
-end
-
-mutable struct _Lazy{T}
-    const lock::ReentrantLock
-    const build::Any
-    value::Union{Nothing,T}
-end
-_Lazy{T}(build) where {T} = _Lazy{T}(ReentrantLock(), build, nothing)
-_Lazy(v::T) where {T} = _Lazy{T}(ReentrantLock(), nothing, v)
-Base.getindex(l::_Lazy{T}) where {T} =
-    lock(l.lock) do
-        v = l.value
-        v === nothing ? (x = l.build()::T; l.value = x; x) : v
-    end
-
-struct _SurfaceSource <: _FieldSource
-    ops::_Lazy{Vector{Vacuum.VacuumFieldOperator}}
-    flux::_Lazy{Matrix{ComplexF64}}
-    both_sides::Bool
-end
-
-function _harmonics(s::_SurfaceSource, R, Z, region, targets=nothing)
-    ops, Φ = s.ops[], s.flux[]
-    return map(enumerate(ops)) do (i, op)
-        f = Vacuum.vacuum_field(op, @view(Φ[:, i]), R, Z; both=s.both_sides, targets=s.both_sides ? nothing : targets)
-        only(op.n_modes) => (vec(f.B_R), vec(f.B_φ), vec(f.B_Z))
-    end
-end
-_harmonics(s::_FieldSource, R, Z, region, targets) = _harmonics(s, R, Z, region)
 
 _n_modes(pe::PerturbedEquilibriumState) = collect(pe.response.ffs.nlow:pe.response.ffs.nhigh)
 
-struct _CoilSource <: _FieldSource
-    pe::PerturbedEquilibriumState
-    leaves::_Lazy{Any}
+struct _SurfaceSource <: _FieldSource
+    operators::Vector{Vacuum.VacuumFieldOperator}
+    flux::Matrix{ComplexF64}
+    both_sides::Bool
 end
-_CoilSource(pe::PerturbedEquilibriumState) = _CoilSource(pe, _Lazy{Any}(() -> _coil_leaves(pe)))
 
-function _coil_leaves(pe::PerturbedEquilibriumState)
-    ffs, terms = pe.response.ffs, ForcingTerms._rmp_terms(pe.forcing)
-    return map(terms) do t
+function _evaluate_source(s::_SurfaceSource, R, Z, region, targets)
+    return map(enumerate(s.operators)) do (i, op)
+        f = Vacuum.vacuum_field(op, @view(s.flux[:, i]), R, Z; both=s.both_sides, targets=s.both_sides ? nothing : targets)
+        only(op.n_modes) => (vec(f.B_R), vec(f.B_φ), vec(f.B_Z))
+    end
+end
+
+struct _CoilTerm{S<:Number}
+    scale::S
+    config::ForcingTerms.CoilConfig
+    sets::Vector{ForcingTerms.CoilSet}
+    wires::Vector{Tuple{Float64,Float64}}
+end
+
+struct _CoilSource <: _FieldSource
+    equil::Equilibrium.PlasmaEquilibrium
+    n_modes::Vector{Int}
+    coils::Vector{_CoilTerm}
+    exterior_only::Bool
+    replayable::Bool
+end
+
+function _coil_terms(pe::PerturbedEquilibriumState)
+    ffs = pe.response.ffs
+    terms = ForcingTerms._rmp_terms(pe.forcing)
+    coils = Vector{_CoilTerm}(undef, length(terms))
+    for (i, t) in enumerate(terms)
         cfg = ForcingTerms.CoilConfig(t.ctrl)
         sets = length(terms) == 1 && !isempty(pe.coil_sets) ? pe.coil_sets : ForcingTerms.load_coil_sets(cfg, ffs.nlow; equil=ffs.equil)
-        (t.scale, cfg, sets, ForcingTerms._wire_samples(sets))
+        coils[i] = _CoilTerm(t.scale, cfg, sets, ForcingTerms._wire_samples(sets))
+    end
+    return coils
+end
+
+function _coil_harmonics(coils::Vector{_CoilTerm}, equil::Equilibrium.PlasmaEquilibrium, n_modes::Vector{Int}, R, Z)
+    return map(n_modes) do n
+        B_R = zeros(ComplexF64, length(R))
+        B_ϕ = zeros(ComplexF64, length(R))
+        B_Z = zeros(ComplexF64, length(R))
+        for c in coils
+            iszero(c.scale) && continue
+            h = ForcingTerms.coil_field_harmonic(c.sets, equil, c.config, n, R, Z; wires=c.wires)
+            B_R .+= c.scale .* h.B_R
+            B_ϕ .+= c.scale .* h.B_φ
+            B_Z .+= c.scale .* h.B_Z
+        end
+        n => (B_R, B_ϕ, B_Z)
     end
 end
 
-function _harmonics(s::_CoilSource, R, Z, region)
-    equil, leaves = s.pe.response.ffs.equil, s.leaves[]
-    return map(_n_modes(s.pe)) do n
-        X = mapreduce(((sc, cfg, sets, wires),) -> map(B -> sc .* B, ForcingTerms.coil_field_harmonic(sets, equil, cfg, n, R, Z; wires)),
-            (a, b) -> map(+, a, b), leaves)
-        n => (X.B_R, X.B_φ, X.B_Z)
-    end
-end
-
-struct _InteriorSource <: _FieldSource
+struct _InteriorSource{S,B} <: _FieldSource
     pe::PerturbedEquilibriumState
-    seeds::_Lazy{Any}
-    b_spline::_Lazy{Any}
+    seeds::S
+    b_spline::B
 end
-_InteriorSource(pe::PerturbedEquilibriumState) = _InteriorSource(pe, _Lazy{Any}(() -> _flux_seeds(pe)), _Lazy{Any}(() -> _b_modes_spline(pe)))
+_InteriorSource(pe::PerturbedEquilibriumState) = _InteriorSource(pe, _flux_seeds(pe), _b_modes_spline(pe))
 
-function _harmonics(s::_InteriorSource, R, Z, region)
-    ns, inside = _n_modes(s.pe), findall(==(0), region)
-    isempty(inside) && return [n => (zeros(ComplexF64, length(R)), zeros(ComplexF64, length(R)), zeros(ComplexF64, length(R))) for n in ns]
-    fields = _interior_fields(s.pe, _flux_coordinates(s.pe, @view(R[inside]), @view(Z[inside]); seeds=s.seeds[]), ns; b_spline=s.b_spline[])
-    full(x) = (v = zeros(ComplexF64, length(R)); v[inside] .= x; v)
-    return [n => (full(X.B_R), full(X.B_φ), full(X.B_Z)) for (n, X) in zip(ns, fields)]
+function _evaluate_source(s::_InteriorSource, R, Z, region, targets)
+    ns = _n_modes(s.pe)
+    inside = findall(==(0), region)
+    if isempty(inside)
+        return [n => (zeros(ComplexF64, length(R)), zeros(ComplexF64, length(R)), zeros(ComplexF64, length(R))) for n in ns]
+    end
+    coords = _flux_coordinates(s.pe, @view(R[inside]), @view(Z[inside]); seeds=s.seeds)
+    fields = _interior_fields(s.pe, coords, ns; b_spline=s.b_spline)
+    expand(x) = (v = zeros(ComplexF64, length(R)); v[inside] .= x; v)
+    return [n => (expand(X.B_R), expand(X.B_φ), expand(X.B_Z)) for (n, X) in zip(ns, fields)]
 end
 
-struct _EquilibriumSource <: _FieldSource
+struct _EquilibriumSource{P} <: _FieldSource
     equil::Equilibrium.PlasmaEquilibrium
     psilim::Float64
-    psi::_Lazy{Any}
+    psi::P
 end
-_EquilibriumSource(equil, psilim) = _EquilibriumSource(equil, psilim, _Lazy{Any}(() -> _psi_rz(equil)))
+_EquilibriumSource(equil::Equilibrium.PlasmaEquilibrium, psilim::Float64) = _EquilibriumSource(equil, psilim, _try_psi_rz(equil))
 
 # Direct-equilibrium ψ(R, Z) interpolant (ψ_axis − ψ positive inside, Wb/rad), renormalized to equil.psio at (ro, zo)
-function _psi_rz(equil::Equilibrium.PlasmaEquilibrium)
+function _try_psi_rz(equil::Equilibrium.PlasmaEquilibrium)
     ing = equil.ingest
     input =
         ing isa Equilibrium.DirectIngest ? Equilibrium.build_direct_from_ingest(equil.config, ing) :
         equil.analytic !== nothing ? Base.CoreLogging.with_logger(() -> Equilibrium.run_input(equil.config, equil.analytic), Base.CoreLogging.NullLogger()) : nothing
-    input isa Equilibrium.DirectRunInput || throw(ArgumentError("the equilibrium field needs ψ(R, Z): a g-file, IMAS or direct analytic equilibrium"))
+    input isa Equilibrium.DirectRunInput || return nothing
     scaled = input.psi_in.nodal_derivs.partials[1, :, :] .* (equil.psio / input.psi_in((equil.ro, equil.zo)))
     return cubic_interp((input.psi_in_xs, input.psi_in_ys), scaled; extrap=ExtendExtrap())
 end
 
 # Equilibrium field B₀ = −ip_sign·B_map so machine toroidal field is bt_sign·|F|/R (ϕ = −helicity·φ)
-function _harmonics(s::_EquilibriumSource, R, Z, region)
-    equil, psi = s.equil, s.psi[]
+function _evaluate_source(s::_EquilibriumSource, R, Z, region, targets)
+    s.psi === nothing && throw(ArgumentError("the equilibrium field needs ψ(R, Z): a g-file, IMAS or direct analytic equilibrium"))
+    equil, psi = s.equil, s.psi
     sgn, F_lim = -equil.params.ip_sign, equil.profiles.F_spline(s.psilim)
-    B_R, B_ϕ, B_Z = (zeros(ComplexF64, length(R)) for _ in 1:3)
+    B_R, B_ϕ, B_Z = zeros(ComplexF64, length(R)), zeros(ComplexF64, length(R)), zeros(ComplexF64, length(R))
     Threads.@threads for i in eachindex(R)
         ri = Float64(R[i])
         val, (ψ_R, ψ_Z) = value_gradient(psi, (ri, Float64(Z[i])))
@@ -176,6 +177,16 @@ function _harmonics(s::_EquilibriumSource, R, Z, region)
         B_R[i], B_Z[i], B_ϕ[i] = sgn * ψ_Z / ri, -sgn * ψ_R / ri, (sgn * Fv) / (2π * ri)
     end
     return [0 => (B_R, B_ϕ, B_Z)]
+end
+
+_cached_harmonics(s::_FieldSource, R, Z, region, targets, cache::IdDict) =
+    get!(() -> _evaluate_source(s, R, Z, region, targets), cache, s)
+
+function _cached_harmonics(s::_CoilSource, R, Z, region, targets, cache::IdDict)
+    raw = get!(() -> _coil_harmonics(s.coils, s.equil, s.n_modes, R, Z), cache, s.coils)
+    s.exterior_only || return raw
+    mask(v) = [region[i] == 1 ? v[i] : zero(ComplexF64) for i in eachindex(v)]
+    return [n => (mask(B[1]), mask(B[2]), mask(B[3])) for (n, B) in raw]
 end
 
 # Fields
@@ -189,7 +200,7 @@ Fields on the same control surface add (`B₀ + δB.total`); calling `f(R, φ, Z
 
 ## Fields
 
-  - `terms` - Internal `(source, domain)` terms.
+  - `sources` - Internal field sources summed by this field.
   - `surface` - Control surface classifying `region` (`0` inside, `1` outside).
   - `helicity` - `bt_sign * ip_sign` (`ϕ = −helicity·φ`).
   - `n_modes` - Toroidal mode numbers (`[0]` for `B₀`).
@@ -197,7 +208,7 @@ Fields on the same control surface add (`B₀ + δB.total`); calling `f(R, φ, Z
   - `label` - Metadata tag (`part`, or a resonant sheet's `row`, `m`, `n`, `psi`, `current`).
 """
 struct MagneticField
-    terms::Vector{Tuple{_FieldSource,Symbol}}
+    sources::Vector{_FieldSource}
     surface::Vacuum.PlasmaGeometry
     helicity::Int
     n_modes::Vector{Int}
@@ -205,11 +216,14 @@ struct MagneticField
     label::NamedTuple
 end
 
+MagneticField(source::_FieldSource, surface::Vacuum.PlasmaGeometry, helicity::Int, n_modes::Vector{Int}, mtheta::Int, label::NamedTuple=(;)) =
+    MagneticField(_FieldSource[source], surface, helicity, n_modes, mtheta, label)
+
 function Base.:+(a::MagneticField, b::MagneticField)
     a.helicity == b.helicity || throw(ArgumentError("fields of different helicity"))
     a.mtheta == b.mtheta || throw(ArgumentError("fields of different control-surface mtheta"))
     (a.surface.x == b.surface.x && a.surface.z == b.surface.z) || throw(ArgumentError("fields of different control surfaces"))
-    return MagneticField(vcat(a.terms, b.terms), a.surface, a.helicity, sort!(union(a.n_modes, b.n_modes)), a.mtheta, (;))
+    return MagneticField(vcat(a.sources, b.sources), a.surface, a.helicity, sort!(union(a.n_modes, b.n_modes)), a.mtheta, (;))
 end
 
 field_grid(f::MagneticField; kwargs...) = field_grid(f.surface; kwargs...)
@@ -233,11 +247,12 @@ function harmonics(f::MagneticField, R::AbstractVector{<:Real}, Z::AbstractVecto
     end
     region = get!(() -> Int8[cp.d < 0 ? 0 : 1 for cp in targets], cache, f.surface)
     acc = Dict{Int,NTuple{3,Vector{ComplexF64}}}()
-    for (src, where) in f.terms, (n, B) in get!(() -> _harmonics(src, R, Z, region, targets), cache, src)
-        a = get!(() -> Tuple(zeros(ComplexF64, length(R)) for _ in 1:3), acc, n)
-        mask = where === :all ? (:) : (region .== (where === :plasma ? 0 : 1))
-        for (dst, b) in zip(a, B)
-            @views dst[mask] .+= b[mask]
+    for src in f.sources
+        for (n, B) in _cached_harmonics(src, R, Z, region, targets, cache)
+            B_acc = get!(() -> (zeros(ComplexF64, length(R)), zeros(ComplexF64, length(R)), zeros(ComplexF64, length(R))), acc, n)
+            B_acc[1] .+= B[1]
+            B_acc[2] .+= B[2]
+            B_acc[3] .+= B[3]
         end
     end
     ns = sort!(collect(keys(acc)))
@@ -334,17 +349,22 @@ function perturbed_field(pe::PerturbedEquilibriumState; mtheta::Int=pe.response.
     ffs = pe.response.ffs
     isempty(pe.response_b_rootarea) && throw(ArgumentError("perturbed fields need the plasma response (a free-boundary solve)"))
     ops = perturbed_field_operators(pe.response; mtheta)
-    field(ts, label; ns=_n_modes(pe)) = MagneticField(ts, ops[1].plasma, _helicity(ffs), ns, mtheta, label)
-    plasma = _SurfaceSource(_Lazy(ops), _Lazy(control_surface_flux(pe)), false)
-    total = Tuple{_FieldSource,Symbol}[(plasma, :vacuum), (_InteriorSource(pe), :plasma)]
+    surface, h, ns = ops[1].plasma, _helicity(ffs), _n_modes(pe)
+
+    plasma_src = _SurfaceSource(ops, control_surface_flux(pe), false)
+    plasma = MagneticField(plasma_src, surface, h, ns, mtheta, (; part=:plasma))
+
+    total_sources = _FieldSource[plasma_src, _InteriorSource(pe)]
     coil = if _has_coils(pe.forcing)
-        cs = _CoilSource(pe)
-        push!(total, (cs, :vacuum))
-        field(_term(cs), (; part=:coil))
+        coils = _coil_terms(pe)
+        replayable = _is_replayable_coil(pe.forcing)
+        push!(total_sources, _CoilSource(ffs.equil, ns, coils, true, replayable))
+        MagneticField(_CoilSource(ffs.equil, ns, coils, false, replayable), surface, h, ns, mtheta, (; part=:coil))
     end
-    eq = field(_term(_EquilibriumSource(ffs.equil, ffs.psilim)), (; part=:equilibrium); ns=[0])
+    total = MagneticField(total_sources, surface, h, ns, mtheta, (; part=:total))
+    eq = MagneticField(_EquilibriumSource(ffs.equil, ffs.psilim), surface, h, [0], mtheta, (; part=:equilibrium))
     res = singular_surfaces ? resonant_fields(pe; mtheta) : MagneticField[]
-    return PerturbedField(field(_term(plasma), (; part=:plasma)), coil, field(total, (; part=:total)), eq, res)
+    return PerturbedField(plasma, coil, total, eq, res)
 end
 
 """
@@ -356,7 +376,8 @@ Axisymmetric equilibrium field `B₀` from direct `ψ(R, Z)` and `F(ψ)` (`F(psi
 function equilibrium_field(equil::Equilibrium.PlasmaEquilibrium; psilim::Float64=equil.rzphi_xs[end], mtheta::Int=512)
     mtheta > 0 || throw(ArgumentError("mtheta must be > 0"))
     surface = Vacuum.PlasmaGeometry(Vacuum.VacuumInput(equil, psilim, mtheta, 1, 0:0, [1]))
-    return MagneticField(_term(_EquilibriumSource(equil, psilim)), surface, equil.params.bt_sign * equil.params.ip_sign, [0], mtheta, (; part=:equilibrium))
+    h = equil.params.bt_sign * equil.params.ip_sign
+    return MagneticField(_EquilibriumSource(equil, psilim), surface, h, [0], mtheta, (; part=:equilibrium))
 end
 equilibrium_field(ffs::ForceFreeStatesResult; mtheta::Int=ffs.control.mtheta_vacuum) =
     equilibrium_field(ffs.equil; psilim=ffs.psilim, mtheta)
@@ -384,28 +405,25 @@ function resonant_fields(pe::PerturbedEquilibriumState; rows=nothing, mtheta::In
     return map(row_ids) do row
         ψ, m, n, I = resp.rational_psi[row], resp.rational_m_res[row], resp.rational_n[row], pe.resonant_current[row]
         vin = Vacuum.VacuumInput(ffs.equil, ψ, mtheta, 1, ffs.mlow:ffs.mhigh, [n])
-        ops = _Lazy{Vector{Vacuum.VacuumFieldOperator}}(() -> Vacuum.VacuumFieldOperator[Vacuum.VacuumFieldOperator(vin; n, compute_Iv=true)])
-        flux = _Lazy{Matrix{ComplexF64}}() do
-            op = ops[][1]
-            # Surface inductance L = μ₀(2π)²(I^v)⁻¹ from μ₀I^v = χ^(vi) − χ^(vo) (Park et al. 2007a Eq. 21b)
-            I_v = hermitianpart!(((2π)^4 / length(op.plasma.x)) * (op.flux_basis' * (op.chi_int - op.chi_ext)))
-            rhs = zeros(ComplexF64, size(I_v, 1))
-            rhs[m-ffs.mlow+1] = -Utilities.MU_0 * 2π * I / n
-            reshape(I_v \ rhs, :, 1)
-        end
-        MagneticField(_term(_SurfaceSource(ops, flux, true)), Vacuum.PlasmaGeometry(vin), _helicity(ffs), [n], mtheta, (; row, m, n, psi=ψ, current=I))
+        op = Vacuum.VacuumFieldOperator(vin; n, compute_Iv=true)
+        # Surface inductance L = μ₀(2π)²(I^v)⁻¹ from μ₀I^v = χ^(vi) − χ^(vo) (Park et al. 2007a Eq. 21b)
+        I_v = hermitianpart!(((2π)^4 / length(op.plasma.x)) * (op.flux_basis' * (op.chi_int - op.chi_ext)))
+        rhs = zeros(ComplexF64, size(I_v, 1))
+        rhs[m-ffs.mlow+1] = -Utilities.MU_0 * 2π * I / n
+        flux = reshape(I_v \ rhs, :, 1)
+        MagneticField(_SurfaceSource([op], flux, true), op.plasma, _helicity(ffs), [n], mtheta, (; row, m, n, psi=ψ, current=I))
     end
 end
 
 # Kernels
 
-_surface_source(f::MagneticField) = only(src for (src, _) in f.terms if src isa _SurfaceSource)
+_surface_source(f::MagneticField) = only(src for src in f.sources if src isa _SurfaceSource)
 
 _has_coils(rmp::ForcingTerms.RMPField) = all(t -> t isa ForcingTerms.RMPSource && t.ctrl.forcing_data_format == "coil", ForcingTerms._rmp_terms(rmp))
 _has_coils(::Nothing) = false
 
 _is_replayable_coil(f) = f isa ForcingTerms.RMPSource && f.scale == 1 && f.ctrl.forcing_data_format == "coil"
-_is_replayable_coil(δB::PerturbedField) = δB.coil !== nothing && any(((s, _),) -> s isa _CoilSource && _is_replayable_coil(s.pe.forcing), δB.coil.terms)
+_is_replayable_coil(δB::PerturbedField) = δB.coil !== nothing && any(s -> s isa _CoilSource && s.replayable, δB.coil.sources)
 
 @inline function _rz(equil, psi, theta, hint=(Ref(1), Ref(1)))
     pt = (psi, theta)
@@ -441,7 +459,8 @@ function _flux_coordinates(pe::PerturbedEquilibriumState, R, Z; seeds=_flux_seed
     (; grid, rho_min, rho_max) = seeds
     npts = length(R)
     psi, theta, residual = zeros(npts), zeros(npts), zeros(npts)
-    _foreach_chunk(npts) do chunk
+    chunks = collect(Iterators.partition(1:npts, max(1, cld(npts, Threads.nthreads()))))
+    Threads.@threads for chunk in chunks
         hint = (Ref(1), Ref(1))
         @inbounds for k in chunk
             rk, zk = Float64(R[k]), Float64(Z[k])
@@ -501,7 +520,8 @@ function _interior_fields(pe::PerturbedEquilibriumState, coords, ns; b_spline=_b
     (; equil, mpert, mlow) = ffs
     npts, nn, ncols = length(coords.psi), length(ns), size(bm.psi, 2)
     out = [(; B_R=zeros(ComplexF64, npts), B_Z=zeros(ComplexF64, npts), B_φ=zeros(ComplexF64, npts)) for _ in 1:nn]
-    _foreach_chunk(npts) do chunk
+    chunks = collect(Iterators.partition(1:npts, max(1, cld(npts, Threads.nthreads()))))
+    Threads.@threads for chunk in chunks
         h1, h2, buf = Ref(1), (Ref(1), Ref(1)), Vector{ComplexF64}(undef, 3 * ncols)
         @inbounds for k in chunk
             # Clamp ψ to psi_grid so the equilibrium metric stays in its spline domain and matched to b_modes
@@ -569,7 +589,7 @@ function save_to_hdf5(parent::Union{HDF5.File,HDF5.Group}, δB::PerturbedField; 
 
     g = replace_group!(parent, "PerturbedFields")
     g["n"], g["helicity"] = δB.plasma.n_modes, δB.plasma.helicity
-    g["R"], g["Z"], g["flux"] = grid.axes[1], grid.axes[2], surface_source.flux[]
+    g["R"], g["Z"], g["flux"] = grid.axes[1], grid.axes[2], surface_source.flux
     pts = np > 0 ? create_group(g, "Points") : nothing
     np > 0 && (pts["R"] = points.R; pts["Z"] = points.Z)
     cache = IdDict()
@@ -588,7 +608,7 @@ function save_to_hdf5(parent::Union{HDF5.File,HDF5.Group}, δB::PerturbedField; 
         end
     end
 
-    o, ops = create_group(g, "Operator"), surface_source.ops[]
+    o, ops = create_group(g, "Operator"), surface_source.operators
     o["n"] = [only(op.n_modes) for op in ops]
     o["plasma_R"], o["plasma_Z"] = ops[1].plasma.x, ops[1].plasma.z
     o["flux_basis"], o["chi_ext"] = stack(op.flux_basis for op in ops), stack(op.chi_ext for op in ops)
@@ -598,7 +618,7 @@ function save_to_hdf5(parent::Union{HDF5.File,HDF5.Group}, δB::PerturbedField; 
         for (k, fld) in (("rational_index", :row), ("rational_m", :m), ("rational_n", :n), ("rational_psi", :psi), ("resonant_current", :current))
             s[k] = [getfield(f.label, fld) for f in resonant]
         end
-        s["flux"] = stack(_surface_source(f).flux[][:, 1] for f in resonant)
+        s["flux"] = stack(_surface_source(f).flux[:, 1] for f in resonant)
         H = [harmonics(f, R, Z; cache) for f in resonant]
         sp = np > 0 ? create_group(s, "Points") : nothing
         for (name, k) in (("B_R", :B_R), ("B_Z", :B_Z), ("B_phi", :B_ϕ))
@@ -632,8 +652,8 @@ function read_perturbed_field(parent::Union{HDF5.File,HDF5.Group})
     plasma = Vacuum.PlasmaGeometry(read(o["plasma_R"]), read(o["plasma_Z"]))
     n_modes, flux_basis, chi_ext = read(o["n"]), read(o["flux_basis"]), read(o["chi_ext"])
     ops = Vacuum.VacuumFieldOperator[Vacuum.VacuumFieldOperator([n], 1, plasma, flux_basis[:, :, i], chi_ext[:, :, i], zeros(ComplexF64, 0, 0)) for (i, n) in enumerate(n_modes)]
-    source = _SurfaceSource(_Lazy(ops), _Lazy(read(g["flux"])), false)
-    return MagneticField(_term(source), plasma, read(g["helicity"]), n_modes, length(plasma.x), (; part=:plasma))
+    source = _SurfaceSource(ops, read(g["flux"]), false)
+    return MagneticField(source, plasma, read(g["helicity"]), n_modes, length(plasma.x), (; part=:plasma))
 end
 
 const _GRID = (dims=("R", "Z", "n"), attach=(1 => "PerturbedFields/R", 2 => "PerturbedFields/Z"))

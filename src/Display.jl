@@ -368,7 +368,7 @@ function Base.show(io::IO, ::MIME"text/plain", t::FieldTargets)
 end
 
 _field_tag(f::MagneticField) =
-    haskey(f.label, :row) ? "resonant m/n = $(f.label.m)/$(f.label.n) @ ψ = $(_fmt(f.label.psi))" : String(get(f.label, :part, _plural(length(f.terms), "term")))
+    haskey(f.label, :row) ? "resonant m/n = $(f.label.m)/$(f.label.n) @ ψ = $(_fmt(f.label.psi))" : String(get(f.label, :part, _plural(length(f.sources), "term")))
 Base.show(io::IO, f::MagneticField) = print(io, "MagneticField(", _field_tag(f), ", n = ", _irange(f.n_modes), ", mtheta = ", f.mtheta, ")")
 function Base.show(io::IO, ::MIME"text/plain", f::MagneticField)
     print(io, "MagneticField  ", _field_tag(f))

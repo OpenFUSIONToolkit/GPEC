@@ -167,7 +167,7 @@ function main_from_inputs(
     runtimes = Vector{Pair{String,Float64}}()
     deck = parse_deck(inputs, path)
     (; output_file, verbose) = deck.run
-    local_stability = ffs = match = resp = pe = field = kinetic = error_fields = tearing = nothing
+    local_stability = ffs = match = resp = pe = perturbed_field = kinetic = error_fields = tearing = nothing
 
     equil = _timed_stage(runtimes, "equilibrium", "Equilibrium") do
         Equilibrium.PlasmaEquilibrium(eq_config, additional_input)
@@ -212,8 +212,8 @@ function main_from_inputs(
 
     if deck.perturbed_fields !== nothing
         pf = deck.perturbed_fields
-        field = _timed_stage(runtimes, "perturbed_fields", "Perturbed Fields") do
-            δB = perturbed_field(pe; singular_surfaces=pf.singular_surfaces, pf.operators...)
+        perturbed_field = _timed_stage(runtimes, "perturbed_fields", "Perturbed Fields") do
+            δB = PerturbedEquilibrium.perturbed_field(pe; singular_surfaces=pf.singular_surfaces, pf.operators...)
             points = pf.points === nothing ? nothing : field_points(pf.points...)
             save_to_hdf5(output_file, δB; grid=field_grid(δB; pf.grid...), points, pf.parts, singular_surfaces=pf.singular_surfaces)
             δB
@@ -250,7 +250,7 @@ function main_from_inputs(
     ffs === nothing || _write_runtimes!(output_file, runtimes)
     @info "\n$_BANNER\n  GPEC completed successfully in $(@sprintf("%.3f", total_dt)) s\n$_BANNER"
 
-    return (; equil, local_stability, ffs, match, resp, pe, perturbed_field=field, kinetic, error_fields, tearing)
+    return (; equil, local_stability, ffs, match, resp, pe, perturbed_field, kinetic, error_fields, tearing)
 end
 
 """
