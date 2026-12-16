@@ -4,6 +4,7 @@ module PerturbedEquilibrium
 using HDF5
 using Printf
 using LinearAlgebra
+using FFTW
 using Statistics
 using AdaptiveArrayPools
 using FastInterpolations
@@ -26,6 +27,7 @@ include("FieldReconstruction.jl")
 include("Response.jl")
 include("SingularCoupling.jl")
 include("ResonantCoupling.jl")
+include("AxisShift.jl")
 include("Utils.jl")
 
 # Export main types
@@ -39,6 +41,7 @@ export compute_perturbed_equilibrium
 export save_to_hdf5
 export ResonantCoupling, DominantCoupling, dominant_coupling, rootarea_field, coupling_overlap, check_mode_basis, CORE_PSI_LOW, CORE_PSI_HIGH
 export TorqueResponse, torque_response_matrix, torque_profile
+export AxisShiftResult, rigid_shift_modes, compute_axis_shift, transform_coil_sets, auto_center_frame
 
 """
     plasma_response(ffs; compute_singular_coupling=true, compute_torque_response=false, verbose=false) -> PlasmaResponse
