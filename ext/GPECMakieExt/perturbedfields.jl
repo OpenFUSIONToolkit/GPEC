@@ -21,7 +21,6 @@ function _field_panel_values(d, part::Symbol, component::Symbol, phi::Float64, n
     X = d.data[part]
     if part === :equilibrium
         component === :B_abs && return hypot.(X.B_R, X.B_Z, X.B_phi)
-        component === :B_phi && return -d.helicity .* X.B_phi
         return getproperty(X, component)
     end
     js = n === nothing ? eachindex(d.n) : (findfirst(==(n), d.n),)
@@ -34,8 +33,7 @@ function _field_panel_values(d, part::Symbol, component::Symbol, phi::Float64, n
             hypot.(syn(X.B_R), syn(X.B_Z), syn(X.B_phi))
         end
     else
-        vals = syn(getproperty(X, component))
-        component === :B_phi ? -d.helicity .* vals : vals
+        syn(getproperty(X, component))
     end
     return part === :plasma ? ifelse.(d.region .== 1, F, NaN) : F
 end
@@ -78,7 +76,8 @@ function PF._plot_perturbed_fields(d, component::Symbol, phi::Float64, n::Union{
 
         only_eq = parts == [:equilibrium]
         mode_str = only_eq ? "n = 0" : (n === nothing ? (length(d.n) == 1 ? "n = $(d.n[1])" : "n = $(join(d.n, ","))") : "n = $n")
-        phase_str = only_eq || (component === :B_abs && (n !== nothing || length(d.n) == 1)) ? "" : ", φ = $(_num(rad2deg(phi)))°"
+        single_n = n !== nothing || length(d.n) == 1
+        phase_str = only_eq ? "" : (component === :B_abs && single_n ? ", envelope" : ", φ = $(_num(rad2deg(phi)))°")
         R_closed, Z_closed = _closed(d.plasma_R), _closed(d.plasma_Z)
 
         axs = Axis[]
