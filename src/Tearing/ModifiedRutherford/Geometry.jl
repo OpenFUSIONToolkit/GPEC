@@ -1,7 +1,7 @@
 # Geometry.jl
 #
 # Flux-surface averages the modified Rutherford terms need beyond `ResistGeometry`: the Hegna 1999 R̄²,
-# poloidal-field averages and the mean minor radius, as in Fortran RDCON `mercier.f`.
+# poloidal-field averages and the mean minor radius (Hegna 1999), on the shared `flux_surface_samples`.
 #
 # θ-integrands, each weighted by `jac / v1` before integration:
 #   1: B²/|∇ψ|²   2: B²   3: |∇ψ|²   4: R² v1/jac   5: B_pol   6: B_pol²   7: r (minor radius)
@@ -52,7 +52,7 @@ end
 """
     bootstrap_coefficient(g::MRESurfaceGeometry, zeff) -> (D_nc, mu_ratio)
 
-Bootstrap drive coefficient of Hegna 1999 as Fortran RDCON evaluates it,
+Bootstrap drive coefficient of Hegna 1999,
 `D_nc = −(q/q′)(μ₀p′/⟨B²⟩) R̄² ⟨B²/‖∇ψ_N‖²⟩ ψ_o⁻² · μ_e/(ν_e + μ_e)`, with the banana-limit viscosity ratio
 `μ_e/(ν_e + μ_e) = f_t a/((1 − f_t) + f_t a)`, `a = 1 + 0.533/Z_eff`.
 """
@@ -82,43 +82,18 @@ the trapped fraction `f_trap` of the surface's `ResistGeometry`.
 """
 function mre_geometry(equil, psifac::Real, q1::Real, f_trap::Real)
     profiles = equil.profiles
-    chi1 = 2π * equil.psio
     psi = Float64(psifac)
     p1 = profiles.P_deriv(psi)
     v1 = profiles.dVdpsi_spline(psi)
     q = profiles.q_spline(psi)
 
-    ys = equil.rzphi_ys
-    ff = zeros(Float64, length(ys), 7)
-    R_max, R_min, Z_max, Z_min = -Inf, Inf, -Inf, Inf
-    R_at_Zmax = R_at_Zmin = equil.ro
-    for (i, theta) in enumerate(ys)
-        rfac = sqrt(equil.rzphi_rsquared((psi, theta)))
-        jac = equil.rzphi_jac((psi, theta))
-        fy1 = FastInterpolations.deriv_view(equil.rzphi_rsquared, (0, 1))((psi, theta))
-        fy2 = FastInterpolations.deriv_view(equil.rzphi_offset, (0, 1))((psi, theta))
-        fy3 = FastInterpolations.deriv_view(equil.rzphi_nu, (0, 1))((psi, theta))
-        eta = 2π * (theta + equil.rzphi_offset((psi, theta)))
-        r = equil.ro + rfac * cos(eta)
-        z = equil.zo + rfac * sin(eta)
-
-        v21 = fy1 / (2 * rfac * jac)
-        v22 = (1 + fy2) * 2π * rfac / jac
-        v23 = fy3 * r / jac
-        v33 = 2π * r / jac
-        bsq = chi1^2 * (v21^2 + v22^2 + (v23 + q * v33)^2)
-        dpsisq = (2π * r)^2 * (v21^2 + v22^2)
-        bpolsq = chi1^2 * (v21^2 + v22^2)
-
-        R_max, R_min = max(R_max, r), min(R_min, r)
-        z > Z_max && ((Z_max, R_at_Zmax) = (z, r))
-        z < Z_min && ((Z_min, R_at_Zmin) = (z, r))
-        ff[i, :] .= (bsq / dpsisq, bsq, dpsisq, r^2 * v1 / jac, sqrt(bpolsq), bpolsq, rfac)
-        @views ff[i, :] .*= jac / v1
-    end
+    (; theta, rfac, R, Z, jac, bsq, bpolsq, dpsisq) = Equilibrium.flux_surface_samples(equil, psi)
+    ff = hcat(bsq ./ dpsisq, bsq, dpsisq, R .^ 2 .* v1 ./ jac, sqrt.(bpolsq), bpolsq, rfac) .* (jac ./ v1)
     @views ff[end, :] .= ff[1, :]
-    avg = FastInterpolations.integrate(cubic_interp(ys, Series(ff); bc=PeriodicBC()))
+    avg = FastInterpolations.integrate(cubic_interp(theta, Series(ff); bc=PeriodicBC()))
 
+    R_min, R_max = extrema(R)
+    R_at_Zmax, R_at_Zmin = R[argmax(Z)], R[argmin(Z)]
     R_major = 0.5 * (R_max + R_min)
     a_minor = 0.5 * (R_max - R_min)
     eps = a_minor / R_major
