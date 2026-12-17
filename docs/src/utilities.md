@@ -1,6 +1,6 @@
 # Utilities
 
-`Utilities` holds the helpers shared by the physics modules: Fourier transforms and adaptive sampling, physical constants, the neoclassical resistivity closures, the HDF5 annotation layer of `gpec.h5`, the Hermite finite-element basis, and the IMAS export.
+`Utilities` holds the helpers shared by the physics modules: Fourier transforms and adaptive sampling, physical constants, the neoclassical resistivity closures and trapped fraction, the HDF5 annotation layer of `gpec.h5`, the Hermite finite-element basis, and the IMAS export.
 
 ## Fourier transforms and sampling
 
@@ -21,6 +21,15 @@ neoclassical models) used to set the Lundquist number in the tearing stack.
 
 ```@autodocs
 Modules = [GeneralizedPerturbedEquilibrium.Utilities.NeoclassicalResistivity]
+```
+
+## Trapped fraction
+
+The flux-surface trapped-particle fraction f_t, computed from |B| on the surface and shared by every neoclassical
+closure: the exact pitch-angle integral by default, or the Lin-Liu & Miller form TokaMaker evaluates.
+
+```@autodocs
+Modules = [GeneralizedPerturbedEquilibrium.Utilities.TrappedFraction]
 ```
 
 ## HDF5 annotations
