@@ -91,8 +91,8 @@ Inputs to `direct_run`, built by a direct-equilibrium reader from the raw data.
     current, sets the SFL→machine handedness `helicity = bt_sign × ip_sign`
   - `ingest::EquilibriumIngest` — captured raw arrays for the `gpec.h5` rerun snapshot
     (a [`DirectIngest`](@ref) for file-based reads, or `nothing` for analytic equilibria)
-  - `psihigh_resolved::Float64` — outer flux limit the solvers build their ψ grid on: `config.psihigh`, clamped
-    to the outermost closed flux surface by [`resolve_psihigh!`](@ref) for efit-family equilibria (not IMAS)
+  - `psihigh_resolved::Float64` — outer flux limit the solver builds its ψ grid on: the requested `psihigh`, which the field-line
+    tracer follows without clamping, or the edge a re-form ends on
 """
 mutable struct DirectRunInput{S<:FastInterpolations.CubicSeriesInterpolant,I2D}
     config::EquilibriumConfig
@@ -115,7 +115,7 @@ end
 DirectRunInput(config::EquilibriumConfig, sq_in, psi_in, psi_in_xs, psi_in_ys,
     rmin, rmax, zmin, zmax, psio, bt_sign, ip_sign, ingest) =
     DirectRunInput(config, sq_in, psi_in, psi_in_xs, psi_in_ys,
-        rmin, rmax, zmin, zmax, psio, bt_sign, ip_sign, ingest, config.psihigh)
+        rmin, rmax, zmin, zmax, psio, bt_sign, ip_sign, ingest, requested_psihigh(config))
 
 """
     InverseRunInput(...)
@@ -136,8 +136,7 @@ Inputs to `inverse_run`, built by an inverse-equilibrium reader.
   - `ingest::EquilibriumIngest` - captured raw arrays for the `gpec.h5` rerun snapshot
     (an [`InverseIngest`](@ref) for file-based reads, or `nothing` for analytic equilibria)
   - `psihigh_resolved::Float64` - outer flux limit the solvers build their ψ grid on: `config.psihigh`, clamped
-    to the outermost input surface for i-files and reruns (`resolve_psihigh!`); `efit_by_inversion` forwards
-    the value clamped on its `DirectRunInput`
+    to the outermost input surface for i-files and reruns ([`resolve_psihigh!`](@ref))
 """
 mutable struct InverseRunInput{S<:FastInterpolations.CubicSeriesInterpolant,I2D<:FastInterpolations.CubicInterpolantND}
     config::EquilibriumConfig
@@ -156,7 +155,7 @@ end
 InverseRunInput(config::EquilibriumConfig, sq_in, rz_in_xs, rz_in_ys, rz_in_R, rz_in_Z,
     ro, zo, psio, ingest) =
     InverseRunInput(config, sq_in, rz_in_xs, rz_in_ys, rz_in_R, rz_in_Z,
-        ro, zo, psio, ingest, config.psihigh)
+        ro, zo, psio, ingest, requested_psihigh(config))
 
 """
     build_direct_from_ingest(config::EquilibriumConfig, ingest::DirectIngest) -> DirectRunInput

@@ -1,11 +1,11 @@
 """
 equil_psihigh_scan.jl
 
-Scans psihigh from 0.980 to 0.9999, testing robustness of all three equilibrium
-methods near the separatrix.
+Scans psihigh from 0.980 to 0.9999, testing robustness of the EFIT tracer
+near the separatrix.
 
 Key outputs:
-  - Last successful psihigh for each method
+  - Last successful psihigh
   - Max roundtrip error in outer 10% (ψ > 0.90) vs. psihigh
   - q monotonicity violations in outer 10%
   - et[1] (free-boundary MHD stability eigenvalue) vs. psihigh
@@ -13,7 +13,7 @@ Key outputs:
 Physics note: In a diverted tokamak (DIIID), q → ∞ as ψ → 1. The EFIT q-profile
 extrapolates to a finite qa, which is physically wrong near the separatrix. This
 benchmark therefore does NOT use the EFIT q-profile as ground truth for ψ > 0.95.
-Instead, methods are compared against each other, and the divergence of q toward
+Instead, the divergence of q toward
 the separatrix is tracked as a physical indicator.
 
 et[1] is obtained by running the full ForceFreeStates pipeline (ODE integration +
@@ -32,7 +32,7 @@ example_path = length(ARGS) > 0 ? ARGS[1] : joinpath(@__DIR__, "../examples/DIII
 config_path = joinpath(example_path, "gpec.toml")
 
 psihigh_values = [0.980, 0.985, 0.990, 0.993, 0.995, 0.996, 0.997, 0.998, 0.999, 0.9995, 0.9999, 1.0]
-methods = ["efit", "efit_arclength", "efit_by_inversion"]
+methods = ["efit"]
 
 function make_config(path::String, eq_type::String, psihigh::Float64)
     raw = TOML.parsefile(path)

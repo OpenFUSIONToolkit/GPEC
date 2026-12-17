@@ -123,6 +123,39 @@ With `truncate_at_rational_offset = false` (limited or analytic equilibria with 
 Near the separatrix the rational surfaces crowd faster than their resistive layers narrow, and past the point where adjacent layers touch the matched-asymptotic treatment is not defined (the diverted-plasma response paper of Fitzpatrick (2025), listed under [Tearing](citations.md#Tearing)).
 `psilim_from_layer_overlap = true` locates that point: each rational surface of each n in the run, including surfaces beyond the equilibrium grid placed on the logarithmic divergence of q at the X-points, gets a layer width from the kinetic profiles with the closures of `[SLAYER]` (a `SLAYERModel` in a script), and the domain is cut at the last surface before two adjacent layers overlap.
 The cap needs kinetic profiles, acts before the `rational_offset_fraction` step, and can only narrow the domain; `examples/DIIID-like_truncation_example` exercises it.
+
+### Automatic edge
+
+With `psihigh` left at its default of 1, an `"efit"` equilibrium on the two-pass auto grid has its outer edge chosen by this step.
+Pass 1 is formed to ``1 - 10^{-5}`` and the plasma is classed from it: limited when its nearest X-point lies more than 5% in normalized flux beyond ψ = 1, diverted otherwise.
+A limited plasma has a finite edge q and its boundary is its real interface with the vacuum, so its edge is ψ = 1 and the first pass is carried there; a diverted plasma's edge is the first pass's.
+The overlap scan is then run out to that edge, the same way for both.
+Where it caps the domain, the `rational_offset_fraction` step gives the domain end and pass 2 is formed only 0.4 of a rational spacing in q past it, so nothing is resolved beyond.
+For several toroidal mode numbers, where the single-n offset does not apply, a binding overlap cap ends the domain the same fraction past the last rational surface of any n inside it, so the domain never ends on a rational surface.
+Where no layers overlap, a limited plasma's domain ends at ψ = 1, whatever `truncate_at_rational_offset` is set to, and a diverted plasma's at the last rational surface inside ``1 - 10^{-5}``.
+The overlap cap is always applied under the automatic edge, whatever `psilim_from_layer_overlap` is set to, with the `[SLAYER]` closures only when that key is `true`.
+A run without kinetic profiles scores the layers on a separatrix plasma estimated from the equilibrium (below), and profiles that stop short of the edge are held flat beyond their last point; both are logged as warnings and written to `ForceFreeStates/LayerOverlap/stand_in`.
+Profiles with no ion diffusivity take the estimate's, with a warning.
+An explicit `psihigh` below 1, a fixed `mpsi`, and every other equilibrium type keep the edge they are given (0.9995 when `psihigh = 1`).
+The field-line tracer follows the flux map to any `psihigh` inside the X-point flux and stops with an error beyond it.
+The radial knots are spaced no wider than 2% of the distance to ψ = 1, down to a floor of ``10^{-7}`` that keeps the spacing well above round-off.
+The floor exceeds 2% of the distance inside ``1 - \psi = 5\times10^{-6}``, where the splines would stop following profiles that vary on the distance to the separatrix, so a `psihigh` set closer than that is clamped there with a warning.
+A grid that does not keep that pace, such as a fixed `mpsi` carried close to the separatrix, gives a δW that changes with the grid and does not converge with the number of poloidal modes; the run warns when the shear q′ changes by more than 7% across one knot interval at the domain end.
+
+The separatrix estimate (`Tearing.separatrix_plasma_estimate`) uses only the equilibrium's size, field and current:
+
+| Quantity | Estimate |
+|---|---|
+| power into the scrape-off layer | H-mode threshold power (Martin 2008) at half the Greenwald density |
+| electron temperature | conduction-limited two-point model (Silvagni 2025, Eq. 4), with the heat-flux width of Eich 2013 (regression 14) and a connection length ``\pi R q_{cyl}`` |
+| electron density | a third of the line-averaged density, itself half the Greenwald density |
+| cross-field diffusivity | power balance, ``P_{sol}\,(7/2)\lambda_q / (2 n_e T_e S)``, capped at the Bohm value ``T_e / 16B`` |
+
+It gives about 65 eV for DIII-D, a few hundred eV for a compact high-field tokamak and 10 eV for a small ohmic one.
+The density is good to a factor of about two; the diffusivity varies only as its -0.28 power, because the power and the density come from the same Greenwald fraction.
+The boundary pressure of the equilibrium is not used: a reconstruction constrains only the pressure gradient there.
+These are order-of-magnitude closures for placing the domain end, not a model of the edge: attach kinetic profiles when the outermost surface matters.
+Near the separatrix an `eulerlagrange_tolerance` tighter than about ``10^{-8}`` can make the integration take thousands of steps per rational surface without changing the result.
 The scan is written to `ForceFreeStates/LayerOverlap/`:
 
 | Dataset | Contents |
@@ -133,6 +166,7 @@ The scan is written to `ForceFreeStates/LayerOverlap/`:
 | `extrapolated` | 1 where the surface lies beyond the equilibrium grid |
 | `psilim_overlap`, `first_overlap_index` | the cut, and the first surface whose layer overlaps its neighbour |
 | `applied` | 1 when the cap was passed to the truncation |
+| `stand_in` | plasma the widths were scored on: 0 the run's kinetic profiles, 1 those held flat beyond their last point, 2 the separatrix estimate from the equilibrium |
 
 The perpendicular diffusivities that set the layer widths are described with the SLAYER inputs on the [Tearing](inner_layer.md) page.
 

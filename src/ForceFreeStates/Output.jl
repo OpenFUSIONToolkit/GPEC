@@ -83,7 +83,7 @@ function save_to_hdf5(
                                      [LocalStability.mercier_D_I(ls, sing.psifac) for sing in result.surfaces] : Float64[]
     out_h5["SingularSurfaces/alpha"] = all(sing -> !isempty(sing.alpha), result.surfaces) ? [sing.alpha[1] for sing in result.surfaces] : ComplexF64[]
 
-    # Resistive-layer overlap scan, present when psilim_from_layer_overlap capped the domain.
+    # Resistive-layer overlap scan, present when psilim_from_layer_overlap or the automatic edge capped the domain.
     if result.layer_overlap !== nothing
         lo = result.layer_overlap
         out_h5["ForceFreeStates/LayerOverlap/m"] = lo.m
@@ -103,7 +103,9 @@ function save_to_hdf5(
         # the final psilim -- rational_offset_fraction/qhigh may truncate deeper inside it.
         out_h5["ForceFreeStates/LayerOverlap/applied"] =
             Int(lo.psihigh !== nothing &&
-                lo.psihigh < equil.params.psihigh_resolved)
+                (lo.psihigh < equil.params.psihigh_resolved || Equilibrium.wants_auto_edge(equil.config)))
+        out_h5["ForceFreeStates/LayerOverlap/stand_in"] =
+            any(contains("separatrix estimate"), lo.caveats) ? 2 : any(contains("held flat"), lo.caveats) ? 1 : 0
     end
 
     # Write integration data: the ψ trace and integrator diagnostics from the raw ODE state,

@@ -169,6 +169,8 @@ const MAIN_H5_ANNOTATIONS = [
         (; long_name="index into this group's surface axis of the first surface overlapping its inner neighbour (-1 when none do)"),
     "ForceFreeStates/LayerOverlap/applied" =>
         (; long_name="1 when the overlap bound was handed to sing_lim! as an active cap on qlim (rational_offset_fraction/qhigh may still truncate deeper); 0 when recorded only"),
+    "ForceFreeStates/LayerOverlap/stand_in" =>
+        (; long_name="plasma the layer widths were scored on: 0 the run's kinetic profiles, 1 those profiles held flat beyond their last point, 2 a separatrix estimate from the equilibrium (no kinetic profiles)"),
     "LocalStability/ballooning_psi" =>
         (; long_name="normalized poloidal flux ψ_N of the ballooning α boundary scan", scale="psi_ballooning"),
     "LocalStability/alpha" =>

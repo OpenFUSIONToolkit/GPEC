@@ -34,69 +34,17 @@ using TOML
         @test !single_precision(joinpath(data_dir, "EQDSK_COCOS_02"))
     end
 
-    @testset "Load EFIT Data (arclength)" begin
-        arclength_config = GeneralizedPerturbedEquilibrium.Equilibrium.EquilibriumConfig(;
-            eq_filename=joinpath(data_dir, "EQDSK_COCOS_02"),
-            eq_type="efit_arclength",
-            jac_type="boozer",
-            grid_type="core_edge_packed",
-            psilow=0.01,
-            psihigh=0.994
-        )
-        global plasma_eq_arclength = GeneralizedPerturbedEquilibrium.Equilibrium.PlasmaEquilibrium(arclength_config)
-
-        @test plasma_eq_arclength isa GeneralizedPerturbedEquilibrium.Equilibrium.PlasmaEquilibrium
-        @test 6.5 < plasma_eq_arclength.ro < 7.5
-
-        # Magnetic axis should agree with the standard efit solver within 1 mm
-        @test isapprox(plasma_eq_arclength.ro, plasma_eq_efit.ro, atol=1e-3)
-        @test isapprox(plasma_eq_arclength.zo, plasma_eq_efit.zo, atol=1e-3)
-
-        # B field must be finite and positive
-        B_nodes = plasma_eq_arclength.eqfun_B.nodal_derivs.partials[1, :, :]
-        @test all(isfinite, B_nodes)
-        @test all(>(0), B_nodes)
-    end
-
-    @testset "Load EFIT Data (by_inversion)" begin
-        inversion_config = GeneralizedPerturbedEquilibrium.Equilibrium.EquilibriumConfig(;
-            eq_filename=joinpath(data_dir, "EQDSK_COCOS_02"),
-            eq_type="efit_by_inversion",
-            jac_type="boozer",
-            grid_type="core_edge_packed",
-            psilow=0.01,
-            psihigh=0.994
-        )
-        global plasma_eq_inversion = GeneralizedPerturbedEquilibrium.Equilibrium.PlasmaEquilibrium(inversion_config)
-
-        @test plasma_eq_inversion isa GeneralizedPerturbedEquilibrium.Equilibrium.PlasmaEquilibrium
-        @test 6.5 < plasma_eq_inversion.ro < 7.5
-
-        # Magnetic axis should agree with the standard efit solver within 1 mm
-        @test isapprox(plasma_eq_inversion.ro, plasma_eq_efit.ro, atol=1e-3)
-        @test isapprox(plasma_eq_inversion.zo, plasma_eq_efit.zo, atol=1e-3)
-
-        # B field must be finite and positive
-        B_nodes = plasma_eq_inversion.eqfun_B.nodal_derivs.partials[1, :, :]
-        @test all(isfinite, B_nodes)
-        @test all(>(0), B_nodes)
-    end
-
-    @testset "Round-trip check sees inter-knot ringing" begin
-        flagged(k, m) = GeneralizedPerturbedEquilibrium.Equilibrium._roundtrip_verdict(k, m) !== :ok
-        @test !flagged(4.10e-6, 5.02e-6) && !flagged(3.57e-6, 4.19e-6)  # clean psihigh 0.995, 0.999
-        @test flagged(1.14e-5, 1.29e-3)    # 0.9999 ringing: under the tolerance, only the ratio catches it
-        @test !flagged(1.61e-4, 1.58e-4)   # smooth but coarse: ratio ~1, must not be called ringing
+    @testset "Removed EFIT kinds name their replacement" begin
+        removed(kind) = GeneralizedPerturbedEquilibrium.Equilibrium.EquilibriumConfig(; eq_filename=joinpath(data_dir, "EQDSK_COCOS_02"), eq_type=kind)
+        for kind in ("efit_arclength", "efit_by_inversion")
+            @test_throws r"was removed.*eq_type=\"efit\"" GeneralizedPerturbedEquilibrium.Equilibrium.PlasmaEquilibrium(removed(kind))
+        end
     end
 
     @testset "Resolved psihigh" begin
         # The config holds the user's request and is never written to; the value the
         # equilibrium is actually formed on rides on params.psihigh_resolved.
-        for eq in (plasma_eq_efit, plasma_eq_arclength, plasma_eq_inversion)
-            @test eq.params.psihigh_resolved == eq.rzphi_xs[end]
-            @test eq.params.psihigh_resolved <= eq.config.psihigh
-        end
-        # 0.994 sits inside the closed-flux region, so nothing is clamped
+        @test plasma_eq_efit.params.psihigh_resolved == plasma_eq_efit.rzphi_xs[end]
         @test plasma_eq_efit.params.psihigh_resolved == 0.994
 
         # Requesting the separatrix itself must leave the request intact on the config
@@ -372,23 +320,6 @@ using TOML
         rerun = Eq.PlasmaEquilibrium(cfg(db; psihigh=0.995), Eq.build_inverse_from_ingest(cfg(db), eq.ingest))
         @test rerun.rzphi_xs == eq.rzphi_xs && rerun.psio == eq.psio
         @test rerun.profiles.q_spline.y == eq.profiles.q_spline.y
-    end
-
-    @testset "EFIT Method Consistency" begin
-        # All three methods solve the same equilibrium — q-profiles should broadly agree.
-        # Tolerance is 10% to allow for method-specific discretisation differences.
-        q_efit = plasma_eq_efit.profiles.q_spline.y
-        q_arclength = plasma_eq_arclength.profiles.q_spline.y
-        q_inversion = plasma_eq_inversion.profiles.q_spline.y
-
-        @test all(isfinite, q_arclength)
-        @test all(>(0), q_arclength)
-        @test all(isfinite, q_inversion)
-        @test all(>(0), q_inversion)
-
-        # Edge q values should agree to within 10%
-        @test isapprox(q_arclength[end], q_efit[end], rtol=0.10)
-        @test isapprox(q_inversion[end], q_efit[end], rtol=0.10)
     end
 
     @testset "Load CHEASE Binary" begin

@@ -44,19 +44,12 @@ using GeneralizedPerturbedEquilibrium
         end
     end
 
-    @testset "EFIT: efit and efit_arclength tracers agree" begin
+    @testset "EFIT: resampled SFL knots lie on their flux surface" begin
         efit_file = joinpath(@__DIR__, "test_data", "CHEASE_test_data", "EQDSK_COCOS_02")
-        efit_eq(kind) = Eq.PlasmaEquilibrium(
-            Eq.EquilibriumConfig(; eq_filename=efit_file, eq_type=kind,
+        direct = Eq.PlasmaEquilibrium(
+            Eq.EquilibriumConfig(; eq_filename=efit_file, eq_type="efit",
                 jac_type="boozer", grid_type="core_edge_packed", psilow=0.01, psihigh=0.994, mpsi=64, mtheta=128)
         )
-        direct, arclength = efit_eq("efit"), efit_eq("efit_arclength")
-        # Two integrators with different step sequences along the same surfaces. Measured: Jacobian 8.7e-8
-        # and ν 1.7e-7 when both sample at common abscissae; 2.9e-4 and 1.1e-5 with per-surface resampling.
-        @test max_rel_diff(direct.rzphi_jac, arclength.rzphi_jac) < 2e-6
-        @test max_rel_diff(direct.rzphi_nu, arclength.rzphi_nu) < 2e-6
-
-        # Both tracers project resampled SFL knots onto ψ = const (#544 Item 3 + arc-length normal Newton).
         raw = Eq.read_efit(Eq.EquilibriumConfig(; eq_filename=efit_file, eq_type="efit"))
         Eq.direct_position!(raw)
         knot_err(eq) = maximum(eachindex(eq.rzphi_xs)) do i
@@ -65,6 +58,6 @@ using GeneralizedPerturbedEquilibrium
                 abs(1 - raw.psi_in((eq.ro + r * cos(eta), eq.zo + r * sin(eta))) / raw.psio - eq.rzphi_xs[i])
             end
         end
-        @test knot_err(direct) < 1e-11 && knot_err(arclength) < 1e-11
+        @test knot_err(direct) < 1e-11
     end
 end

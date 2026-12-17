@@ -45,7 +45,9 @@ specified in the input.
     file's own ψ nodes between psilow and psihigh; ignores mpsi))
   - `psilow::Float64` - Lower limit of normalized flux coordinate
   - `psihigh::Float64` - Requested upper limit of normalized flux coordinate; the value the
-    equilibrium is actually formed on is `EquilibriumParameters.psihigh_resolved`.
+    equilibrium is actually formed on is `EquilibriumParameters.psihigh_resolved`. The default 1.0 leaves the choice to the code:
+    an `"efit"` equilibrium on the two-pass auto grid is formed to just inside the separatrix and cut back where the stability
+    domain ends (see [`wants_auto_edge`](@ref)); every other equilibrium is formed to 0.9995.
   - `mpsi::Int` - Number of radial grid intervals; 0 with grid_type="auto" selects the two-pass auto
     grid. Standalone `PlasmaEquilibrium` callers get the coarse pass-1 grid unless they refine via
     `refined_psi_grid` + `override_psi_nodes`.
@@ -86,7 +88,7 @@ specified in the input.
 
     grid_type::String = "auto"
     psilow::Float64 = 1e-2
-    psihigh::Float64 = 0.9995
+    psihigh::Float64 = 1.0
     mpsi::Int = 0
     psi_accuracy::Float64 = 0.001
     mtheta::Int = 512
@@ -182,6 +184,12 @@ specified in the input.
             @warn "psihigh = $psihigh exceeds 1.0 (separatrix); clamping to 1.0"
         end
         psihigh = min(psihigh, 1.0)
+        if PSIHIGH_RESOLVED_MAX < psihigh < 1.0
+            @warn "psihigh = $psihigh lies closer to the separatrix than the radial grid resolves: knots cannot be closer than $(MIN_KNOT_SPACING_EDGE), " *
+                  "which exceeds $(100 * MIN_KNOT_SPACING_EDGE_FRAC)% of the distance to ψ = 1 beyond 1 - $(MIN_KNOT_SPACING_EDGE / MIN_KNOT_SPACING_EDGE_FRAC). Clamping psihigh to that limit. " *
+                  "Leave psihigh = 1 to let the code choose the edge; a limited plasma is then carried to ψ = 1."
+            psihigh = PSIHIGH_RESOLVED_MAX
+        end
         kinetic_format in KINETIC_FORMATS || error("kinetic_format = \"$kinetic_format\" must be one of $KINETIC_FORMATS")
         isempty(kinetic_file) && any(!isnothing, composition) &&
             error("the kinetic composition keys of [Equilibrium] describe the profiles of kinetic_file; set kinetic_file")

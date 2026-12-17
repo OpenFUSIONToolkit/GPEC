@@ -67,6 +67,84 @@ function _descend_to_critical_point(psi_in, ingest::DirectIngest, r::Float64, z:
 end
 
 """
+    boundary_saddles(equil; psi_floor=equil.profiles.xs[end]) -> Vector{NamedTuple}
+
+Saddles of the input flux map reached from the poloidal-field minima of the outermost traced surface, as
+`(psi, A, r, z)` sorted by normalized flux `psi`, keeping those beyond `psi_floor`. `A` is the logarithmic
+coefficient `F / (2π R_X sqrt(−det H))` of the safety factor near that X-point. Empty for an equilibrium
+without a 2D flux map, and for a plasma with no X-point near its boundary.
+"""
+function boundary_saddles(equil::PlasmaEquilibrium; psi_floor::Real=Float64(equil.profiles.xs[end]))
+    saddles = NamedTuple{(:psi, :A, :r, :z),NTuple{4,Float64}}[]
+    ingest = equil.ingest
+    ingest isa DirectIngest || return saddles
+    psi_in = cubic_interp((ingest.psi_xs, ingest.psi_ys), ingest.psi_rz; extrap=ExtendExtrap())
+    # Poloidal field along the outermost traced surface.
+    psi_surface = Float64(equil.rzphi_xs[end])
+    thetas = equil.rzphi_ys[1:(end-1)]
+    hint2d = (Ref(1), Ref(1))
+    rs, zs, bp = similar(thetas), similar(thetas), similar(thetas)
+    for (i, theta) in enumerate(thetas)
+        r_minor = sqrt(equil.rzphi_rsquared((psi_surface, theta); hint=hint2d))
+        theta_cyl = 2π * (theta + equil.rzphi_offset((psi_surface, theta); hint=hint2d))
+        rs[i] = equil.ro + r_minor * cos(theta_cyl)
+        zs[i] = equil.zo + r_minor * sin(theta_cyl)
+        d = _flux_derivatives(psi_in, rs[i], zs[i])
+        bp[i] = hypot(d.pr, d.pz) / rs[i]
+    end
+
+    # Each minimum of the poloidal field is where the surface passes a null; follow it there.
+    n = length(bp)
+    grad_tol = 1e-10 * maximum(bp .* rs)
+    merge_dist = 1e-6 * (ingest.rmax - ingest.rmin)
+    f_edge = abs(Float64(ingest.sq_fs[end, 1]))
+    for i in 1:n
+        (bp[i] < bp[mod1(i - 1, n)] && bp[i] <= bp[mod1(i + 1, n)]) || continue
+        cp = _descend_to_critical_point(psi_in, ingest, rs[i], zs[i], grad_tol)
+        (cp === nothing || cp.det >= 0) && continue
+        psi_x = 1.0 - Float64(psi_in((cp.r, cp.z))) / ingest.psio
+        psi_x > psi_floor || continue
+        any(s -> hypot(s.r - cp.r, s.z - cp.z) < merge_dist, saddles) && continue
+        push!(saddles, (psi=psi_x, A=f_edge / (2π * cp.r * sqrt(-cp.det)), r=cp.r, z=cp.z))
+    end
+    return sort!(saddles; by=s -> s.psi)
+end
+
+"""
+    outboard_poloidal_field(equil) -> Union{Nothing,Float64}
+
+Poloidal field in T at the largest major radius of the outermost traced surface, from the input flux map;
+`nothing` for an equilibrium without one.
+"""
+function outboard_poloidal_field(equil::PlasmaEquilibrium)
+    ingest = equil.ingest
+    ingest isa DirectIngest || return nothing
+    psi_in = cubic_interp((ingest.psi_xs, ingest.psi_ys), ingest.psi_rz; extrap=ExtendExtrap())
+    psi_surface = Float64(equil.rzphi_xs[end])
+    r_out, z_out = -Inf, 0.0
+    for theta in equil.rzphi_ys[1:(end-1)]
+        r_minor = sqrt(equil.rzphi_rsquared((psi_surface, theta)))
+        theta_cyl = 2π * (theta + equil.rzphi_offset((psi_surface, theta)))
+        r = equil.ro + r_minor * cos(theta_cyl)
+        r > r_out && ((r_out, z_out) = (r, equil.zo + r_minor * sin(theta_cyl)))
+    end
+    d = _flux_derivatives(psi_in, r_out, z_out)
+    return hypot(d.pr, d.pz) / r_out
+end
+
+"""
+    separatrix_gap(equil) -> Float64
+
+Normalized flux between the plasma boundary ψ = 1 and the nearest X-point beyond the traced surfaces: about zero
+for a diverted plasma, positive for a limited one, and `Inf` when no X-point is found. The safety factor
+diverges at the X-point flux, so a positive gap leaves q finite at ψ = 1.
+"""
+function separatrix_gap(equil::PlasmaEquilibrium)
+    saddles = boundary_saddles(equil)
+    return isempty(saddles) ? Inf : saddles[1].psi - 1.0
+end
+
+"""
     separatrix_q_law(equil; psi_max=equil.profiles.xs[end], shear_ratio=SEPARATRIX_SHEAR_RATIO)
         -> nothing | (; psi_x, A, r_x, z_x, psi_anchor, q_anchor, shear_ratio)
 
@@ -91,46 +169,15 @@ Returns `nothing` when the law does not apply or cannot be trusted:
 function separatrix_q_law(equil::PlasmaEquilibrium;
     psi_max::Real=Float64(equil.profiles.xs[end]),
     shear_ratio::Real=SEPARATRIX_SHEAR_RATIO)
-    ingest = equil.ingest
-    ingest isa DirectIngest || return nothing
-    psi_in = cubic_interp((ingest.psi_xs, ingest.psi_ys), ingest.psi_rz; extrap=ExtendExtrap())
+    equil.ingest isa DirectIngest || return nothing
     xs = equil.profiles.xs
     psi_anchor = min(Float64(psi_max), Float64(xs[end]))
     q_anchor = Float64(equil.profiles.q_spline(psi_anchor))
     q_slope = Float64(equil.profiles.q_deriv(psi_anchor))
     (isfinite(q_anchor) && q_anchor * q_slope > 0) || return nothing
 
-    # Poloidal field along the outermost traced surface.
-    psi_surface = Float64(equil.rzphi_xs[end])
-    thetas = equil.rzphi_ys[1:(end-1)]
-    hint2d = (Ref(1), Ref(1))
-    rs, zs, bp = similar(thetas), similar(thetas), similar(thetas)
-    for (i, theta) in enumerate(thetas)
-        r_minor = sqrt(equil.rzphi_rsquared((psi_surface, theta); hint=hint2d))
-        theta_cyl = 2π * (theta + equil.rzphi_offset((psi_surface, theta); hint=hint2d))
-        rs[i] = equil.ro + r_minor * cos(theta_cyl)
-        zs[i] = equil.zo + r_minor * sin(theta_cyl)
-        d = _flux_derivatives(psi_in, rs[i], zs[i])
-        bp[i] = hypot(d.pr, d.pz) / rs[i]
-    end
-
-    # Each minimum of the poloidal field is where the surface passes a null; follow it there.
-    n = length(bp)
-    grad_tol = 1e-10 * maximum(bp .* rs)
-    merge_dist = 1e-6 * (ingest.rmax - ingest.rmin)
-    f_edge = abs(Float64(ingest.sq_fs[end, 1]))
-    saddles = NamedTuple{(:psi, :A, :r, :z),NTuple{4,Float64}}[]
-    for i in 1:n
-        (bp[i] < bp[mod1(i - 1, n)] && bp[i] <= bp[mod1(i + 1, n)]) || continue
-        cp = _descend_to_critical_point(psi_in, ingest, rs[i], zs[i], grad_tol)
-        (cp === nothing || cp.det >= 0) && continue
-        psi_x = 1.0 - Float64(psi_in((cp.r, cp.z))) / ingest.psio
-        psi_x > psi_anchor || continue
-        any(s -> hypot(s.r - cp.r, s.z - cp.z) < merge_dist, saddles) && continue
-        push!(saddles, (psi=psi_x, A=f_edge / (2π * cp.r * sqrt(-cp.det)), r=cp.r, z=cp.z))
-    end
+    saddles = boundary_saddles(equil; psi_floor=psi_anchor)
     isempty(saddles) && return nothing
-    sort!(saddles; by=s -> s.psi)
 
     law = (psi_x=[s.psi for s in saddles], A=[s.A for s in saddles], r_x=[s.r for s in saddles],
         z_x=[s.z for s in saddles], psi_anchor=psi_anchor, q_anchor=q_anchor)
@@ -186,10 +233,11 @@ function equilibrium_separatrix_find!(pe::PlasmaEquilibrium)
 
     # Outboard and inboard midplane R via bracketed Brent on θ + η(θ) - η₀ = 0.
     # iside=1 → outboard (η₀=0.0, θ near 0),  iside=2 → inboard (η₀=0.5, θ near 0.5).
+    # Each bracket spans a full period: near an X-point the straight-fieldline offset can exceed a quarter turn.
     for iside in 1:2
         eta0 = (iside == 1) ? 0.0 : 0.5
         hint2d = (Ref(1), Ref(1))
-        theta_lo, theta_hi = (iside == 1) ? (-0.25, 0.25) : (0.25, 0.75)
+        theta_lo, theta_hi = (iside == 1) ? (-0.5, 0.5) : (0.0, 1.0)
         side_label = (iside == 1) ? "outboard" : "inboard"
         theta = try
             find_zero(

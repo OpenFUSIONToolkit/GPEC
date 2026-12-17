@@ -1,13 +1,11 @@
 """
 equil_numerical_params.jl
 
-Sweeps numerical parameters to characterize accuracy vs. cost for each method.
+Sweeps numerical parameters to characterize accuracy vs. cost of the EFIT tracer.
 
 Sweeps:
-  - mpsi ∈ {64, 128, 256}              (all methods)
-  - mtheta ∈ {128, 256, 512}            (all methods)
-  - ODE reltol ∈ {1e-5, 1e-7, 1e-9}    (efit, efit_arclength)
-  - Contour grid resolution_factor ∈ {2, 4, 8} (efit_by_inversion)
+  - mpsi ∈ {64, 128, 256}              
+  - mtheta ∈ {128, 256, 512}            
 
 Accuracy metric: max roundtrip error over a sparse (ψ, θ) sample grid.
 Performance metric: wall-clock runtime.
@@ -64,7 +62,7 @@ rows = []
 println("\n" * "="^65)
 println("mpsi scan (mtheta=256, default reltol)")
 println("="^65)
-for method in ["efit", "efit_arclength", "efit_by_inversion"]
+for method in ["efit"]
     for mpsi in [64, 128, 256]
         cfg = make_config(config_path, method, mpsi, 256)
         local pe = nothing
@@ -90,7 +88,7 @@ end
 println("\n" * "="^65)
 println("mtheta scan (mpsi=128, default reltol)")
 println("="^65)
-for method in ["efit", "efit_arclength", "efit_by_inversion"]
+for method in ["efit"]
     for mtheta in [128, 256, 512]
         cfg = make_config(config_path, method, 128, mtheta)
         local pe = nothing
@@ -112,7 +110,7 @@ for method in ["efit", "efit_arclength", "efit_by_inversion"]
     end
 end
 
-# ── ODE reltol scan (efit and efit_arclength only) ────────────────────────────
+# ── ODE reltol scan ────────────────────────────
 # Note: reltol is not exposed through EquilibriumConfig yet.
 # This scan patches it by temporarily modifying the solver call.
 # TODO: expose etol/reltol as a config parameter when needed.
@@ -120,38 +118,6 @@ println("\n" * "="^65)
 println("ODE reltol scan — NOTE: not yet exposed via config; using default reltol")
 println("(Add reltol to EquilibriumConfig and threading to enable this scan)")
 println("="^65)
-
-# ── Contour grid resolution scan (efit_by_inversion only) ─────────────────────
-# resolution_factor scales the adaptive contour grid of equilibrium_solver_by_inversion.
-# We call it directly here, bypassing the PlasmaEquilibrium constructor.
-println("\n" * "="^65)
-println("Contour grid resolution scan (efit_by_inversion only, mpsi=128, mtheta=256)")
-println("="^65)
-for resolution_factor in [2.0, 4.0, 8.0]
-    cfg = make_config(config_path, "efit_by_inversion", 128, 256)
-    raw_input = Equilibrium.read_efit(cfg)
-    local pe = nothing
-    local success = false
-    local runtime = NaN
-    local rt_err = NaN
-    try
-        t = @elapsed begin
-            pe_raw = Equilibrium.equilibrium_solver_by_inversion(raw_input; resolution_factor)
-            pe = pe_raw
-            Equilibrium.equilibrium_global_parameters!(pe)
-            Equilibrium.equilibrium_qfind!(pe)
-        end
-        runtime = t
-        raw_for_check = Equilibrium.read_efit(cfg)
-        rt_err = roundtrip_error(pe, raw_for_check)
-        success = true
-    catch e
-        @warn "  resolution_factor=$resolution_factor FAILED: $e"
-    end
-    @printf("  efit_by_inversion resolution_factor=%3.1f  t=%.2fs  rt=%.2e\n", resolution_factor, runtime, rt_err)
-    push!(rows, (sweep="resolution_factor", method="efit_by_inversion", param=resolution_factor, param2=128.0,
-        success=success, runtime=runtime, roundtrip_max=rt_err))
-end
 
 output_csv = joinpath(example_path, "equil_numerical_params.csv")
 open(output_csv, "w") do io
