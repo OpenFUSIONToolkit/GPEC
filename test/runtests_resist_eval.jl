@@ -20,6 +20,21 @@
     # Spitzer-like η at ~1 keV and deuterium ρ at n_e = 5e19 m⁻³.
     eta, rho = 3e-8, 2 * Utilities.PhysicalConstants.M_P * 5e19
 
+    @testset "flux_surface_samples: the shared surface geometry" begin
+        psi = 0.5
+        s = Equilibrium.flux_surface_samples(equil, psi)
+        @test s.theta == equil.rzphi_ys
+        # Major radius and Jacobian agree with the point metric; the samples close on themselves.
+        for i in (1, 7, length(s.theta) - 3)
+            m = Equilibrium.flux_surface_metric(equil, psi, s.theta[i])
+            @test s.R[i] ≈ m.r && s.jac[i] ≈ m.jac
+        end
+        @test (s.R[end], s.Z[end], s.bsq[end]) .≈ (s.R[1], s.Z[1], s.bsq[1]) |> all
+        @test all(s.bsq .> s.bpolsq .> 0) && all(s.rfac .> 0)
+        # (R, Z) lie on a circle about the magnetic axis of radius rfac.
+        @test hypot.(s.R .- equil.ro, s.Z .- equil.zo) ≈ s.rfac
+    end
+
     @testset "resist_geometry: returns finite values with expected signs" begin
         # Pick a few interior surfaces; compute q1 from the equilibrium
         dq = deriv_view(equil.profiles.q_spline, 1)

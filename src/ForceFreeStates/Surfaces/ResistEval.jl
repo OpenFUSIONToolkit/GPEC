@@ -84,44 +84,13 @@ function resist_geometry(equil::Equilibrium.PlasmaEquilibrium,
     p1 = profiles.P_deriv(psi_f)
     v1 = profiles.dVdpsi_spline(psi_f)
     v2 = profiles.dVdpsi_deriv(psi_f)
-    q = profiles.q_spline(psi_f)
 
-    # θ-integrands (see file header) plus running extrema of B and R for f_trap and ε.
-    ntheta = length(equil.rzphi_ys)
-    ff = zeros(Float64, ntheta, 8)
-    B_max = -Inf
-    B_min = Inf
-    R_max = -Inf
-    R_min = Inf
-    for itheta in 1:ntheta
-        theta = equil.rzphi_ys[itheta]
-        f1 = equil.rzphi_rsquared((psi_f, theta))
-        f2 = equil.rzphi_offset((psi_f, theta))
-        jac = equil.rzphi_jac((psi_f, theta))
-        fy1 = FastInterpolations.deriv_view(equil.rzphi_rsquared, (0, 1))((psi_f, theta))
-        fy2 = FastInterpolations.deriv_view(equil.rzphi_offset, (0, 1))((psi_f, theta))
-        fy3 = FastInterpolations.deriv_view(equil.rzphi_nu, (0, 1))((psi_f, theta))
+    # θ-integrands (see file header) on the surface samples, plus the extrema of B and R for f_trap and ε.
+    (; R, jac, bsq, dpsisq) = Equilibrium.flux_surface_samples(equil, psi_f)
+    ff = hcat(bsq ./ dpsisq, 1.0 ./ dpsisq, 1.0 ./ bsq, 1.0 ./ (bsq .* dpsisq), bsq, dpsisq ./ bsq, sqrt.(bsq), dpsisq) .* (jac ./ v1)
+    B_min, B_max = extrema(sqrt.(bsq))
+    R_min, R_max = extrema(R)
 
-        (; r, v21, v22, v23, v33) = Equilibrium.metric_rows(equil.ro, theta, f1, f2; r2_y=fy1, deta_y=fy2, nu_y=fy3, jac=jac)
-        bsq = chi1^2 * (v21^2 + v22^2 + (v23 + q * v33)^2)
-        dpsisq = (twopi * r)^2 * (v21^2 + v22^2)
-
-        B_here = sqrt(bsq)
-        B_max = max(B_max, B_here)
-        B_min = min(B_min, B_here)
-        R_max = max(R_max, r)
-        R_min = min(R_min, r)
-
-        ff[itheta, 1] = bsq / dpsisq
-        ff[itheta, 2] = 1.0 / dpsisq
-        ff[itheta, 3] = 1.0 / bsq
-        ff[itheta, 4] = 1.0 / (bsq * dpsisq)
-        ff[itheta, 5] = bsq
-        ff[itheta, 6] = dpsisq / bsq
-        ff[itheta, 7] = B_here
-        ff[itheta, 8] = dpsisq
-        @views ff[itheta, :] .*= jac / v1
-    end
     # Snap the repeated endpoint exactly equal to the start
     @views ff[end, :] .= ff[1, :]
 

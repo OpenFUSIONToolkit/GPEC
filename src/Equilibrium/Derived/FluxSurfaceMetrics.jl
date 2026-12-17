@@ -79,3 +79,35 @@ function flux_surface_area(equil::PlasmaEquilibrium, psi::Float64, mtheta::Int)
     end
     return area / mtheta
 end
+
+"""
+    flux_surface_samples(equil, psi) -> (; theta, rfac, R, Z, jac, bsq, bpolsq, dpsisq)
+
+The geometry of the flux surface `psi` (ψ_N) at the `rzphi` θ knots `equil.rzphi_ys`, whose last point repeats the
+first: minor radius `rfac`, major radius `R` and height `Z` in m, Jacobian `jac`, `bsq = |B|²` and `bpolsq = |B_p|²`
+in T², and `dpsisq = (2πR)²(v21² + v22²)`, the |∇ψ|² of the resistive-layer coefficients. Callers form their own
+flux-surface averages from these samples.
+"""
+function flux_surface_samples(equil::PlasmaEquilibrium, psi::Real)
+    psi_f = Float64(psi)
+    chi1 = 2π * equil.psio
+    q = equil.profiles.q_spline(psi_f)
+    theta = equil.rzphi_ys
+    n = length(theta)
+    rfac, R, Z, jac, bsq, bpolsq, dpsisq = (zeros(n) for _ in 1:7)
+    for (i, th) in enumerate(theta)
+        pt = (psi_f, th)
+        deta = equil.rzphi_offset(pt)
+        jac[i] = equil.rzphi_jac(pt)
+        fy1 = FastInterpolations.deriv_view(equil.rzphi_rsquared, (0, 1))(pt)
+        fy2 = FastInterpolations.deriv_view(equil.rzphi_offset, (0, 1))(pt)
+        fy3 = FastInterpolations.deriv_view(equil.rzphi_nu, (0, 1))(pt)
+        m = metric_rows(equil.ro, th, equil.rzphi_rsquared(pt), deta; r2_y=fy1, deta_y=fy2, nu_y=fy3, jac=jac[i])
+        rfac[i], R[i] = m.rfac, m.r
+        Z[i] = equil.zo + m.rfac * sin(2π * (th + deta))
+        bpolsq[i] = chi1^2 * (m.v21^2 + m.v22^2)
+        bsq[i] = chi1^2 * (m.v21^2 + m.v22^2 + (m.v23 + q * m.v33)^2)
+        dpsisq[i] = (2π * m.r)^2 * (m.v21^2 + m.v22^2)
+    end
+    return (; theta, rfac, R, Z, jac, bsq, bpolsq, dpsisq)
+end
