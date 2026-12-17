@@ -152,8 +152,8 @@ Stamp the file-level contract: `schema_version`, `Conventions`, `references`,
 """
 function write_root_attrs!(file::Union{HDF5.File,HDF5.Group}; title::AbstractString)
     a = attrs(file)
-    a["schema_version"] = "2.0"
-    a["Conventions"] = "GPEC-HDF5-2.0"
+    a["schema_version"] = "2.1"
+    a["Conventions"] = "GPEC-HDF5-2.1"
     a["references"] = "docs/development/hdf5-conventions.md; https://openfusiontoolkit.github.io/GPEC/dev/"
     a["title"] = String(title)
     a["date_created"] = Dates.format(Dates.now(UTC), dateformat"yyyy-mm-dd\THH:MM:SS\Z")

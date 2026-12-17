@@ -42,7 +42,7 @@ records needed to undo it, and singular-surface asymptotic coefficients.
 ## Fields
 
   - `numpert_total::Int` - Total number of (m, n) modes.
-  - `numunorms_init::Int` - Allocated number of Gaussian-reduction records.
+  - `numunorms_init::Int` - Capacity of the Gaussian-reduction records; doubled on demand by `grow_reduction_store!`.
   - `msing::Int` - Number of singular surfaces (sizes `ca_l`/`ca_r`).
   - `numsteps_init::Int` - Initial allocation of stored steps.
   - `step::Int` - Index of the next stored step (1-based).
@@ -69,10 +69,10 @@ records needed to undo it, and singular-surface asymptotic coefficients.
   - `unorm::Vector{Float64}` - Current solution-column norms.
   - `unorm0::Vector{Float64}` - Reference norms since the last reduction.
   - `ifix::Int` - Number of Gaussian reductions performed.
-  - `index::Array{Int,2}` - Pivot column order for each reduction, shape `(numpert_total, numunorms_init)`.
+  - `index::Array{Int,2}` - Pivot column order for each reduction, shape `(numpert_total, capacity)`.
   - `sing_flag::Vector{Bool}` - Whether each reduction was at a singular surface.
   - `zeroed_idx::Vector{Vector{Int}}` - For each ideal crossing, the positions in `index` of the zeroed resonant solutions.
-  - `fixfac::Array{ComplexF64,3}` - Gaussian-reduction factors, shape `(numpert_total, numpert_total, numunorms_init)`.
+  - `fixfac::Array{ComplexF64,3}` - Gaussian-reduction factors, shape `(numpert_total, numpert_total, capacity)`.
   - `fixstep::Vector{Int64}` - Last stored step before each reduction.
   - `spline_hint::Base.RefValue{Int}` - Shared interval hint for profile splines evaluated at the same ψ.
   - `mats_hint::Base.RefValue{Int}` - Interval hint for the matrix splines; per `OdeState`, so per-thread copies do not race.
@@ -126,6 +126,31 @@ end
 
 OdeState(numpert_total::Int, numsteps_init::Int, numunorms_init::Int, msing::Int) =
     OdeState(; numpert_total, numsteps_init, numunorms_init, msing)
+
+"""
+    grow_reduction_store!(odet::OdeState) -> OdeState
+
+Double the capacity of the Gaussian-reduction records (`index`, `sing_flag`, `zeroed_idx`, `fixfac`,
+`fixstep`), keeping the records already written. A reduction fires at every rational surface and at every
+`renorm_threshold` trigger, so high-n runs outgrow `numunorms_init`; without the records `transform_u!`
+cannot rebuild the solution profiles.
+"""
+function grow_reduction_store!(odet::OdeState)
+    cap = length(odet.fixstep)
+    added = max(cap, 1)
+    N = odet.numpert_total
+    index = zeros(Int, N, cap + added)
+    index[:, 1:cap] .= odet.index
+    odet.index = index
+    fixfac = zeros(ComplexF64, N, N, cap + added)
+    fixfac[:, :, 1:cap] .= odet.fixfac
+    odet.fixfac = fixfac
+    append!(odet.sing_flag, falses(added))
+    append!(odet.zeroed_idx, [Int[] for _ in 1:added])
+    append!(odet.fixstep, zeros(Int64, added))
+    odet.numunorms_init = cap + added
+    return odet
+end
 
 """
     compute_delta_prime_from_ca!(odet, intr, equil)
@@ -249,7 +274,7 @@ end
     forward_eulerlagrange_integration(ctrl, equil, mats, intr; verbose=intr.verbose) -> (odet, nothing)
 
 Forward branch of [`eulerlagrange_integration`](@ref): integrates chunk by chunk from the axis,
-applying Gaussian reduction whenever a solution norm ratio exceeds `ctrl.algorithm.renorm_threshold` and undoing it
+applying Gaussian reduction whenever the condition number of u₁ exceeds `ctrl.algorithm.renorm_threshold` and undoing it
 via `transform_u!` at the end, so `odet.u_store` comes back dense in the axis basis. `ctrl.algorithm`
 must be a `Forward`, whose settings it reads; `verbose` overrides `intr.verbose` for progress logging.
 """
@@ -261,6 +286,8 @@ function forward_eulerlagrange_integration(ctrl::ForceFreeStatesControl, equil::
 
     chunks = chunk_el_integration_bounds(odet, ctrl, intr)
     bases = ctrl.kinetic === nothing ? asymptotic_bases(chunks, ctrl, equil, mats, intr) : nothing
+    # Each crossed surface publishes the exponent its series used.
+    bases === nothing || foreach(((ising, basis),) -> intr.sing[ising].alpha = basis.right_series.alpha, pairs(bases))
 
     if verbose
         @info "   ψ = $((@sprintf "%.3f" odet.psifac)),  q = $((@sprintf "%.3f" equil.profiles.q_spline(odet.psifac)))"
@@ -517,7 +544,7 @@ function chunk_el_integration_bounds(odet::OdeState, ctrl::ForceFreeStatesContro
                 error(
                     "Singular surface q=$(sg.q) at ψ=$(sg.psifac) (q'=$(sg.q1)): its crossing standoff " *
                     "singfac_min/|n q'| = $(sg.psifac - psi_end) reaches back past the current chunk start ψ=$psi_current. " *
-                    "Move the domain start (psilow, or a qlow that lands on this surface) off it, or lower singfac_min if a neighboring crossing is too close."
+                    "Move the domain start (psilow) off it, or lower singfac_min if a neighboring crossing is too close."
                 )
             end
             @assert isempty(chunks) || psi_current >= chunks[end].psi_end "Overlapping chunks detected"
@@ -576,7 +603,7 @@ function cross_ideal_singular_surf!(
     compute_solution_norms!(odet.u, odet, ctrl, intr, true)
     ca = sing_get_ca(odet.u, basis.left, intr)
     pivots, factors = eliminate_big_solutions!(ca, ipert_res)
-    next_fixup!(odet, ctrl)
+    next_fixup!(odet)
     record_crossing!(odet, pivots, factors)
     odet.ca_l[:, :, :, ising] .= ca
     start_small_solutions!(ca, ipert_res, pivots)
@@ -761,8 +788,8 @@ end
 """
     compute_solution_norms!(u::Array{ComplexF64,3}, odet::OdeState, ctrl::ForceFreeStatesControl, intr::ForceFreeStatesInternal, sing_flag::Bool)
 
-Compute the column norms of u₁ and apply `apply_gaussian_reduction!` to `u` in place when their
-growth since the last reduction exceeds `ctrl.algorithm.renorm_threshold`, and always when `sing_flag` is set.
+Compute the column norms of u₁ and apply `apply_gaussian_reduction!` to `u` in place when the condition
+number of u₁ with unit columns exceeds `ctrl.algorithm.renorm_threshold`, and always when `sing_flag` is set.
 The first call after a reduction records reference norms; if `sing_flag` forces a reduction there, it keeps
 the previous reduction's pivot order. Errors if any norm is zero. Port of Fortran `ode_unorm`.
 
@@ -779,7 +806,7 @@ function compute_solution_norms!(u::Array{ComplexF64,3}, odet::OdeState, ctrl::F
         error("One of the first solution vector norms unorm(1,$jmax) = 0")
     end
 
-    # A singular surface always reduces; otherwise reduce when the growth since the last reduction is too uneven
+    # A singular surface always reduces; otherwise reduce when u₁'s columns lose independence
     fix_required = sing_flag
     if odet.new
         odet.new = false
@@ -789,25 +816,21 @@ function compute_solution_norms!(u::Array{ComplexF64,3}, odet::OdeState, ctrl::F
             @views odet.unorm[odet.index[:, odet.ifix]] .= (intr.numpert_total-1):-1:0
         end
     else
-        odet.unorm ./= odet.unorm0
-        fix_required |= maximum(odet.unorm) / minimum(odet.unorm) > ctrl.algorithm.renorm_threshold
+        fix_required |= @views(cond(u[:, :, 1] ./ transpose(odet.unorm), 1)) > ctrl.algorithm.renorm_threshold
+        odet.unorm ./= odet.unorm0  # growth since the last reduction still sets the pivot order
     end
 
     if fix_required
-        next_fixup!(odet, ctrl)
+        next_fixup!(odet)
         apply_gaussian_reduction!(u, odet, intr, sing_flag)
         odet.new = true
     end
 end
 
-# Advance to the next slot of the reduction record; once the storage is full the last slot is reused.
-function next_fixup!(odet::OdeState, ctrl::ForceFreeStatesControl)
-    if odet.ifix < ctrl.algorithm.numunorms_init
-        odet.ifix += 1
-    else
-        @warn "unorm storage reached, no longer saving fixfac data. Stability outputs and unorming will be correct, but cannot reconstruct `u`. \n
-        Increase `numunorms_init` if needed. Automatic resizing will be added in a future version."
-    end
+# Advance to the next slot of the reduction record, growing the store when it is full.
+function next_fixup!(odet::OdeState)
+    odet.ifix == length(odet.fixstep) && grow_reduction_store!(odet)
+    odet.ifix += 1
 end
 
 """
