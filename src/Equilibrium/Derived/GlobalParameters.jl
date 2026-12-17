@@ -42,13 +42,7 @@ function equilibrium_global_parameters!(pe::PlasmaEquilibrium)
         offset_y = pe.rzphi_offset.nodal_derivs.partials[3, end, itheta+1]
 
         chi1 = 2π * psio / jac
-        jacfac = π / jac
-        rfac = sqrt(r2)
-        eta = 2π * (pe.rzphi_ys[itheta+1] + offset)
-        r = pe.ro + rfac * cos(eta)
-        v21 = jacfac * r2_y / (2π * rfac)
-        v22 = jacfac * (1 + offset_y) * (2 * rfac)
-        v33 = jacfac * 2π * (r / π)
+        (; r, v21, v22, v33) = metric_rows(pe.ro, pe.rzphi_ys[itheta+1], r2, offset; r2_y=r2_y, deta_y=offset_y, jac=jac)
         dvsq = (v21^2 + v22^2) * (v33 * jac^2)^2
         gs1[itheta+1] = sqrt(dvsq) / (2π * r)
         gs2[itheta+1] = chi1 * dvsq / (2π * r)^2
@@ -85,13 +79,7 @@ function equilibrium_global_parameters!(pe::PlasmaEquilibrium)
             r2_y = pe.rzphi_rsquared.nodal_derivs.partials[3, ipsi+1, itheta+1]
             offset_y = pe.rzphi_offset.nodal_derivs.partials[3, ipsi+1, itheta+1]
 
-            jacfac = π / jac
-            rfac = sqrt(r2)
-            eta = 2π * (pe.rzphi_ys[itheta+1] + offset)
-            r = pe.ro + rfac * cos(eta)
-            v21 = jacfac * r2_y / (2π * rfac)
-            v22 = jacfac * (1 + offset_y) * (2 * rfac)
-            v33 = jacfac * 2π * (r / π)
+            (; r, v21, v22, v33) = metric_rows(pe.ro, pe.rzphi_ys[itheta+1], r2, offset; r2_y=r2_y, deta_y=offset_y, jac=jac)
             dvsq = (v21^2 + v22^2) * (v33 * jac^2)^2
             acc += dvsq / (r^2) / jac
         end
