@@ -164,7 +164,7 @@ function resolve_rerun_output_path(source_h5::String, output_dir::String, output
 end
 
 # Suffixes of the input files a rerun writes next to its output from the source snapshot.
-const _RERUN_SIDE_FILES = (forcing="_forcing.h5", tolerances="_tolerances.toml", kinetic="_kinetic.h5", wall="_wall.dat")
+const _RERUN_SIDE_FILES = (forcing="_forcing.h5", tolerances="_tolerances.toml", kinetic="_kinetic.h5", wall="_wall.h5")
 
 # The side file a rerun writes next to `output_name` for one of the `_RERUN_SIDE_FILES` suffixes.
 _rerun_side_file(output_name::AbstractString, suffix::AbstractString) = splitext(output_name)[1] * suffix
@@ -260,7 +260,7 @@ The recorded forcing (`Input/RawInputs/ForcingTerms/`) is written next to the re
 `<stem>_forcing.h5` and `[ForcingTerms]` is pointed at it before overrides apply, so the replay reads
 and normalizes it against its own equilibrium exactly as a deck run reads its file; a recorded
 tolerance file is written as `<stem>_tolerances.toml` and `[ErrorFields] tolerance_file` points at it.
-The recorded kinetic profiles and file wall are written as `<stem>_kinetic.h5` and `<stem>_wall.dat` the same
+The recorded kinetic profiles and file wall are written as `<stem>_kinetic.h5` and `<stem>_wall.h5` the same
 way, so a replay never reads the files the source run named.
 """
 function build_inputs_from_h5(args::Vector{String})

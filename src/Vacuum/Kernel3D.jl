@@ -82,6 +82,18 @@ coincidence (`r² < 1e-30`). Written by component: `dot` would let `@fastmath` r
 end
 
 """
+Extract a periodically wrapped `PATCH_DIM × PATCH_DIM` patch centered at `(idx_pol_center, idx_tor_center)`.
+"""
+function extract_patch!(patch::AbstractMatrix, data::AbstractVector, idx_pol_center::Int, idx_tor_center::Int, npol::Int, ntor::Int, PATCH_DIM::Int)
+    PATCH_RAD = (PATCH_DIM - 1) ÷ 2
+    @inbounds for j in 1:PATCH_DIM, i in 1:PATCH_DIM
+        idx_pol = periodic_wrap(idx_pol_center - PATCH_RAD + i - 1, npol)
+        idx_tor = periodic_wrap(idx_tor_center - PATCH_RAD + j - 1, ntor)
+        patch[i, j] = data[idx_pol+npol*(idx_tor-1)]
+    end
+end
+
+"""
     SourceQuadrature
 
 Read-only source-surface quadrature data for `compute_3D_kernel_matrices!`, built once per call and shared across threads
