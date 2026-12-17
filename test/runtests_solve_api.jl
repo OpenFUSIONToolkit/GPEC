@@ -47,8 +47,13 @@ include("display_check.jl")
 
     @testset "forward solve matches the TOML-driven run" begin
         mktempdir() do dir
-            reference = GPEC.main([_stage_deck(dir)]).ffs
-            api = solve(equil, forward; nn=1, wall=wall, ffs_kwargs...)
+            wall_path = joinpath(dir, "wall.dat")
+            write(wall_path, "16\n10.0\nindex R Z\n" * join(["$i $(10 + 2cos(t)) $(2sin(t))" for (i, t) in enumerate(range(0; step=2π / 16, length=16))], "\n"))
+            _stage_deck(dir; extra_sections=Dict{String,Any}("Wall" => Dict{String,Any}("shape" => "file", "file" => "wall.dat")))
+            reference = cd(mktempdir()) do
+                GPEC.main([dir]).ffs
+            end
+            api = solve(equil, forward; nn=1, wall=GPEC.Vacuum.FileWall(; file=wall_path), ffs_kwargs...)
 
             @test api isa FFS.ForceFreeStatesResult
             @test api.integrator === :forward

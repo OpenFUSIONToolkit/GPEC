@@ -185,6 +185,14 @@ end
                 @test GeneralizedPerturbedEquilibrium.Equilibrium.read_kinetic_file(joinpath(out_dir, "source_rerun_kinetic.h5")).n_e == kinetic.n_e
                 @test inputs["Wall"]["file"] == "source_rerun_wall.dat"
                 @test read(joinpath(out_dir, "source_rerun_wall.dat"), String) == wall_text
+                # A binary (HDF5) wall replays byte for byte
+                wall_bytes = UInt8[0x89, 0x48, 0x44, 0x46, 0x00, 0x0a]
+                h5open(doctored, "r+") do h5
+                    delete_object(h5, "Input/RawInputs/Wall/wall_file_raw")
+                    h5["Input/RawInputs/Wall/wall_file_raw"] = wall_bytes
+                end
+                GeneralizedPerturbedEquilibrium.build_inputs_from_h5([doctored, "--output-dir", out_dir])
+                @test read(joinpath(out_dir, "source_rerun_wall.dat")) == wall_bytes
             end
         end
 

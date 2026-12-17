@@ -145,6 +145,19 @@ function distribute_to_equal_arc_grid(xin::Vector{Float64}, zin::Vector{Float64}
 end
 
 """
+    resample_closed_contour(x, z, n, equal_arc) -> (xout, zout)
+
+Linearly resample the closed polygon `(x, z)` to `n` points, evenly in arc length (`equal_arc=true`) or index.
+"""
+function resample_closed_contour(x::Vector{Float64}, z::Vector{Float64}, n::Int, equal_arc::Bool)
+    xc, zc = [x; x[1]], [z; z[1]]
+    t = [0.0; cumsum(equal_arc ? hypot.(diff(xc), diff(zc)) : ones(length(x)))]
+    keep = [true; diff(t) .> 0]
+    targets = range(; start=0.0, length=n, step=t[end] / n)
+    return linear_interp(t[keep], xc[keep], targets), linear_interp(t[keep], zc[keep], targets)
+end
+
+"""
     periodic_splines(x, z) -> (dx_dθ, dz_dθ, spline_x, spline_z)
 
 Periodic cubic splines of a closed curve sampled on the uniform grid `θ = 2π(k - 1)/M`, and their derivatives on it.
@@ -285,6 +298,18 @@ collocation patch, since χ blends on the collocation grid.
 @inline function patch_pou(r::Float64, PATCH_DIM::Int)
     pou_power = PATCH_DIM > 45 ? 10 : (PATCH_DIM > 20 ? 8 : 6)
     return r ≥ 1.0 ? 0.0 : exp(-36.0 * r^pou_power)
+end
+
+"""
+Extract a periodically wrapped `PATCH_DIM × PATCH_DIM` patch centered at `(idx_pol_center, idx_tor_center)`.
+"""
+function extract_patch!(patch::AbstractMatrix, data::AbstractVector, idx_pol_center::Int, idx_tor_center::Int, npol::Int, ntor::Int, PATCH_DIM::Int)
+    PATCH_RAD = (PATCH_DIM - 1) ÷ 2
+    @inbounds for j in 1:PATCH_DIM, i in 1:PATCH_DIM
+        idx_pol = periodic_wrap(idx_pol_center - PATCH_RAD + i - 1, npol)
+        idx_tor = periodic_wrap(idx_tor_center - PATCH_RAD + j - 1, ntor)
+        patch[i, j] = data[idx_pol+npol*(idx_tor-1)]
+    end
 end
 
 """

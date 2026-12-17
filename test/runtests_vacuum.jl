@@ -1,5 +1,7 @@
 using GeneralizedPerturbedEquilibrium: Vacuum
 using QuadGK: quadgk
+using HDF5: h5open
+using AdaptiveArrayPools: @with_pool, ones!
 using GeneralizedPerturbedEquilibrium.Vacuum: ConformalWall, EllipticalWall, DeeWall, ModDeeWall, FileWall
 
 @testset "Vacuum.jl Unit Tests" begin
@@ -777,10 +779,90 @@ using GeneralizedPerturbedEquilibrium.Vacuum: ConformalWall, EllipticalWall, Dee
             end
         end
 
+        @testset "WallGeometry3D from an HDF5 FileWall" begin
+            # An nfp = 3 period with k = 1, 2 conjugate classes tests block-circulant phases without the k = 0 walled nullspace
+            make_3d(mt, nzp) = begin
+                t = range(; start=0, length=mt, step=2π / mt)
+                ζ = (0:(nzp-1)) .* (2π / (3nzp))
+                R = [1.7 + 0.3cos(θ) + 0.04cos(θ + 3φ) for θ in t, φ in ζ]
+                Z = [0.3sin(θ) + 0.04sin(θ + 3φ) for θ in t, φ in ζ]
+                VacuumInput(; x=vec(R .* cos.(ζ')), y=vec(R .* sin.(ζ')), z=vec(Z), mtheta_in=mt, nzeta_in=nzp,
+                    m_modes=[1, 2], n_modes=[1, 2], mtheta=mt, nzeta=nzp, nfp=3)
+            end
+            inputs_red = make_3d(24, 12)
+            inputs = Vacuum.expand_field_periods(inputs_red)
+            plasma = Vacuum.PlasmaGeometry3D(inputs)
+            settings = ConformalWall(; standoff_fraction=0.2, equal_arc_wall=false)
+            conformal = Vacuum.WallGeometry3D(inputs, plasma, settings)
+            wv = compute_vacuum_response(inputs_red, settings).wv
+            torus_pts(mt, nz; s=0.0, R0=1.7, a=0.5) = begin
+                θg = range(; start=0, length=mt, step=2π / mt)
+                ζg = range(; start=0, length=nz, step=2π / nz)
+                u = [θ + s * sin(θ) for θ in θg, _ in ζg]
+                R = R0 .+ a .* cos.(u)
+                [vec(R .* cos.(ζg')) vec(R .* sin.(ζg')) vec(a .* sin.(u))]
+            end
+
+            mktempdir() do dir
+                path = joinpath(dir, "wall.h5")
+                write_wall(G, m, n; as_2d=false, vec_dim=false) =
+                    h5open(path, "w") do f
+                        for (k, name) in enumerate(("x", "y", "z"))
+                            f[name] = as_2d ? reshape(G[:, k], m, n) : G[:, k]
+                        end
+                        f["mtheta"], f["nzeta"] = vec_dim ? [m] : m, vec_dim ? [n] : n
+                    end
+                file_wall() = Vacuum.WallGeometry3D(inputs, plasma, FileWall(; file=path))
+                file_wv() = compute_vacuum_response(inputs_red, FileWall(; file=path)).wv
+
+                # Exact vacuum grid round-trips (including 1-element dimension arrays); a 2× finer analytic torus resamples onto 24×36
+                write_wall(conformal.r, 24, 36; vec_dim=true)
+                @test maximum(abs, file_wall().r .- conformal.r) < 1e-10
+                write_wall(torus_pts(48, 72), 48, 72)
+                @test maximum(abs, file_wall().r .- torus_pts(24, 36)) < 1e-10
+
+                # Reversing BOTH θ and ζ (and storing 2D arrays) preserves nfp = 3 block-circulant phases and reproduces wv
+                G = reshape(conformal.r, 24, 36, 3)
+                write_wall(reshape(G[[1; 24:-1:2], [1; 36:-1:2], :], :, 3), 24, 36; as_2d=true)
+                @test file_wv() ≈ wv
+
+                # Stretched poloidal parameterization of the same torus gives the same operator
+                write_wall(torus_pts(24, 36), 24, 36)
+                wv0 = file_wv()
+                write_wall(torus_pts(24, 36; s=0.3), 24, 36)
+                @test norm(file_wv() - wv0) < 1e-3 * norm(wv0)
+
+                # Malformed, inward, non-enclosing (outer ring at R = 2.5), transposed, non-nfp-symmetric, missing and 2D-text walls are rejected
+                asym_G = copy(G)
+                asym_G[:, 1:4, 1] .+= 0.05
+                for (bad, m, n, fn, msg) in (
+                    (reshape(G[[1:24; 1], :, :], :, 3), 25, 36, file_wall, "2π endpoint"),
+                    (reshape(G[:, 1:18, :], :, 3), 24, 18, file_wall, "wind once"),
+                    (2 .* plasma.r .- conformal.r, 24, 36, file_wall, "not outside the plasma"),
+                    (torus_pts(24, 36; R0=2.5, a=0.15), 24, 36, file_wall, "does not enclose the plasma"),
+                    (reshape(asym_G, :, 3), 24, 36, file_wv, "3-field-period symmetric")
+                )
+                    write_wall(bad, m, n)
+                    @test_throws msg fn()
+                end
+                h5open(path, "w") do f
+                    f["mtheta"], f["nzeta"] = 24, 12
+                    for k in ("x", "y", "z")
+                        f[k] = zeros(12, 24)
+                    end
+                end
+                @test_throws "expected" file_wall()
+                @test_throws "does not exist" Vacuum.WallGeometry3D(inputs, plasma, FileWall(; file=joinpath(dir, "missing.h5")))
+                txt = joinpath(dir, "wall.dat")
+                write(txt, "4\n1.7\nindex R Z\n1 2.2 -0.6\n2 2.2 0.6\n3 1.2 0.6\n4 1.2 -0.6\n")
+                @test_throws "2D text contour" Vacuum.WallGeometry3D(inputs, plasma, FileWall(; file=txt))
+            end
+        end
+
         @testset "WallGeometry3D non-axisymmetric error paths" begin
             inputs = _make_3d_periodic_inputs(; mtheta=24, nzeta=24)
             plasma = GeneralizedPerturbedEquilibrium.Vacuum.PlasmaGeometry3D(inputs)
-            for settings in (EllipticalWall(), DeeWall(), ModDeeWall(), FileWall(; file="some_wall_file.dat"))
+            for settings in (EllipticalWall(), DeeWall(), ModDeeWall())
                 @test_throws ErrorException GeneralizedPerturbedEquilibrium.Vacuum.WallGeometry3D(inputs, plasma, settings)
             end
             # equal_arc_wall has no meaning without a 2D contour and is ignored with a notice. It defaults to
@@ -845,7 +927,12 @@ using GeneralizedPerturbedEquilibrium.Vacuum: ConformalWall, EllipticalWall, Dee
         @testset "compute_vacuum_response 3D nowall" begin
             inputs = _make_3d_inputs(; mtheta=32, nzeta=32, mtheta_eq=17)
             wall_settings = nothing
-            (; wv, I_v, plasma_pts, wall_pts) = compute_vacuum_response(inputs, wall_settings)
+            (; wv, I_v, plasma_pts, wall_pts) = @with_pool outer begin
+                held_f, held_c = ones!(outer, Float64, 8), ones!(outer, ComplexF64, 8)
+                res = compute_vacuum_response(inputs, wall_settings)
+                @test all(==(1.0), held_f) && all(==(1.0 + 0.0im), held_c)
+                res
+            end
 
             numpoints = inputs.mtheta * inputs.nzeta
             num_modes = length(inputs.m_modes) * length(inputs.n_modes)
@@ -1031,6 +1118,58 @@ using GeneralizedPerturbedEquilibrium.Vacuum: ConformalWall, EllipticalWall, Dee
             ccw = wall_response(Rw, Zw)
             cw = @test_logs (:warn, r"runs clockwise") match_mode = :any wall_response(circshift(reverse(Rw), 1), circshift(reverse(Zw), 1))
             @test cw.wv ≈ ccw.wv
+        end
+
+        @testset "FileWall reads the whole contour and resamples it to mtheta" begin
+            mtheta = 64
+            θ(n) = range(; start=0, length=n, step=2π / n)
+            inputs = VacuumInput(; x=collect(1.7 .+ 0.3 .* cos.(θ(mtheta))), z=collect(0.4 .* sin.(θ(mtheta))), ν=zeros(mtheta),
+                mtheta_in=mtheta, nzeta_in=1, m_modes=collect(-2:2), n_modes=[1], mtheta, nzeta=1)
+            plasma = PlasmaGeometry(inputs)
+            mktempdir() do dir
+                path = joinpath(dir, "wall.dat")
+                write_wall(x, z; npts=length(x)) =
+                    open(path, "w") do io
+                        println(io, npts, "\n1.7\nindex R Z")
+                        foreach(i -> println(io, i, " ", x[i], " ", z[i]), eachindex(x))
+                    end
+                geom_of(n; ea, close_loop=false) = begin
+                    xw, zw = collect(1.7 .+ 0.6 .* cos.(θ(n))), collect(0.8 .* sin.(θ(n)))
+                    close_loop && (push!(xw, xw[1]); push!(zw, zw[1]))
+                    write_wall(xw, zw)
+                    w = Vacuum.WallGeometry(inputs, plasma, FileWall(; file=path, equal_arc_wall=ea))
+                    hcat(w.x, w.z)
+                end
+
+                # A 4×-oversampled or endpoint-closed file gives the same contour, not its first slice
+                ref_idx = geom_of(mtheta; ea=false)
+                @test geom_of(4mtheta; ea=false) ≈ ref_idx
+                @test geom_of(mtheta; ea=false, close_loop=true) ≈ ref_idx
+                @test maximum(abs, geom_of(4mtheta; ea=true) .- geom_of(mtheta; ea=true)) < 1e-3
+
+                # Close-wall ∮K⁰ subtraction and Gauss residue sit on the nearest source node jc, so stretched wall nodes match uniform ones
+                wv_close(s) = begin
+                    u = θ(mtheta) .+ s .* sin.(θ(mtheta))
+                    write_wall(1.7 .+ 0.32 .* cos.(u), 0.42 .* sin.(u))
+                    compute_vacuum_response(inputs, FileWall(; file=path, equal_arc_wall=false)).wv
+                end
+                wv_c0 = wv_close(0.0)
+                @test norm(wv_close(0.35) - wv_c0) < 3e-5 * norm(wv_c0)
+
+                # Linear resampling keeps a 1.0 m × 1.2 m cornered box (perimeter 4.4 m) on its contour at equal arc length
+                box_x, box_z, box_perimeter = [2.2, 2.2, 1.2, 1.2], [-0.6, 0.6, 0.6, -0.6], 4.4
+                write_wall(box_x, box_z)
+                wall = Vacuum.WallGeometry(inputs, plasma, FileWall(; file=path, equal_arc_wall=true))
+                @test all(min(abs(x - 1.2), abs(x - 2.2), abs(abs(z) - 0.6)) < 1e-12 for (x, z) in zip(wall.x, wall.z))
+                @test count(!≈(box_perimeter / mtheta), hypot.(diff([wall.x; wall.x[1]]), diff([wall.z; wall.z[1]]))) <= 4
+
+                # Malformed text count and 3D HDF5 walls are rejected by the 2D reader
+                write_wall([2.2, 2.2, 1.2, 1.2], [-0.6, 0.6, 0.6, -0.6]; npts=5)
+                @test_throws "declares 5 points but holds 4" Vacuum.WallGeometry(inputs, plasma, FileWall(; file=path))
+                h5_path = joinpath(dir, "wall3d.h5")
+                h5open(f -> (f["mtheta"] = 4), h5_path, "w")
+                @test_throws "HDF5 3D wall" Vacuum.WallGeometry(inputs, plasma, FileWall(; file=h5_path))
+            end
         end
 
         @testset "compute_vacuum_response 3D conformal wall on a non-axisymmetric boundary" begin

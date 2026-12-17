@@ -19,10 +19,10 @@ end
 
 Record the external files a run read, so a rerun and `equilibrium_from_h5` replay them without the originals:
 the equilibrium's kinetic profiles under `Input/RawInputs/Kinetic/` (the kinetic HDF5 schema; the composition is
-restated by the deck) and a file wall's text as `Input/RawInputs/Wall/wall_file_raw`.
+restated by the deck) and a file wall's bytes (text or HDF5) as `Input/RawInputs/Wall/wall_file_raw`.
 """
 function save_input_files!(out_h5, equil, wall_settings)
     equil.kinetic === nothing || Equilibrium.write_kinetic_group!(create_group(out_h5, "Input/RawInputs/Kinetic"), equil.kinetic)
-    wall_settings isa Vacuum.FileWall && (out_h5["Input/RawInputs/Wall/wall_file_raw"] = read(wall_settings.file, String))
+    wall_settings isa Vacuum.FileWall && (out_h5["Input/RawInputs/Wall/wall_file_raw"] = read(wall_settings.file))
     return nothing
 end

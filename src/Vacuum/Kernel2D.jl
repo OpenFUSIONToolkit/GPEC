@@ -79,6 +79,8 @@ function compute_2D_kernel_matrices!(
     gamma_prefactor = 2 * sqrt(π) * gamma(0.5 - n)
     pn_cache = get_pn_quad_cache(n)
 
+    # Source column `jc` receiving row j's ∮𝒦⁰ subtraction and Gauss residue (j itself, or nearest node on close cross-surface rows)
+    j_k0 = collect(1:mtheta)
     for j in 1:mtheta
         x_obs, z_obs = observer.x[j], observer.z[j]
         # (𝒢ⁿ, 𝒦ⁿ, 𝒦⁰) at this observer from a source point and its tangent
@@ -86,18 +88,19 @@ function compute_2D_kernel_matrices!(
         rows = (grad_greenfunction_block, greenfunction, j)
         if observer === source
             # Same surface: Simpson outside [j-2, j+2], Gauss + analytic log removal inside
-            add_regular_sum!(rows, kernel, source, simpson_nodes(j, 2, mtheta))
+            add_regular_sum!(rows, kernel, source, simpson_nodes(j, 2, mtheta), j)
             add_singular_panels!(rows, kernel, source, theta_grid[j], log_correction_array, x_obs)
         else
             cp = closest_point(source, x_obs, z_obs)
             if abs(cp.d) < NEAR_GAP * cp.h
                 # Close cross-surface: Simpson outside ±NEAR_WINDOW, sinh-graded Gauss window about the closest point
                 jc = mod1(round(Int, cp.θ / dtheta) + 1, mtheta)
-                add_regular_sum!(rows, kernel, source, simpson_nodes(jc, NEAR_WINDOW, mtheta))
+                j_k0[j] = jc
+                add_regular_sum!(rows, kernel, source, simpson_nodes(jc, NEAR_WINDOW, mtheta), jc)
                 add_near_window!(rows, kernel, source, jc, cp.θ, x_obs, z_obs)
             else
                 # Far cross-surface: smooth periodic integrand, so the trapezoidal rule converges exponentially
-                add_regular_sum!(rows, kernel, source, ((isrc, dtheta) for isrc in 1:mtheta))
+                add_regular_sum!(rows, kernel, source, ((isrc, dtheta) for isrc in 1:mtheta), j)
             end
         end
     end
@@ -108,10 +111,10 @@ function compute_2D_kernel_matrices!(
         grad_greenfunction_block .*= -1
     end
 
-    # Add analytic singular integral (second type) to block diagonal [Chance Phys. Plasmas 1997 2161 Table I, eq. 69, 89]
+    # Add analytic Gauss's-law residue (+2 Plasma←Plasma, -2 Plasma←Wall, 0 Wall←*) [Chance Phys. Plasmas 1997 2161 Table I, eqs. 69, 89]
     residue = (observer isa WallGeometry) ? 0.0 : (source isa PlasmaGeometry ? 2.0 : -2.0)
     @inbounds for i in 1:mtheta
-        grad_greenfunction_block[i, i] += residue
+        grad_greenfunction_block[i, j_k0[i]] += residue
     end
 
     # Since we computed 2π𝒢, divide by 2π to get 𝒢
@@ -132,17 +135,17 @@ function simpson_nodes(jc, w, mtheta)
 end
 
 """
-Add the quadrature sum `Σ w K(source node isrc)` over `nodes = (isrc, w)` to row `j` of `rows = (𝒦 block, 𝒢, j)`:
-Simpson's rule off the singular panels, or the periodic trapezoidal rule on a far plasma–wall row. 𝒢 is filled only for a
-plasma source.
+Add the quadrature sum `Σ w K(source node isrc)` over `nodes = (isrc, w)` to row `j` of `rows = (𝒦 block, 𝒢, j)`,
+subtracting `𝒦⁰` on column `jc` (`j` itself, or the nearest source node on a close cross-surface row). 𝒢 is filled only
+for a plasma source.
 """
-function add_regular_sum!((grad_greenfunction_block, greenfunction, j), kernel, source, nodes)
+function add_regular_sum!((grad_greenfunction_block, greenfunction, j), kernel, source, nodes, jc::Int)
     @inbounds for (isrc, w) in nodes
         G_n, gradG_n, gradG_0 = kernel(source.x[isrc], source.z[isrc], source.dx_dθ[isrc], source.dz_dθ[isrc])
         source isa PlasmaGeometry && (greenfunction[j, isrc] += G_n * w)
         grad_greenfunction_block[j, isrc] += gradG_n * w
-        # Subtract regular integral component of δⱼᵢK⁰ [Chance Phys. Plasmas 1997 2161 eq. 83]
-        grad_greenfunction_block[j, j] -= gradG_0 * w
+        # Subtract regular integral component of δ_{j,jc} K⁰ [Chance Phys. Plasmas 1997 2161 eq. 83]
+        grad_greenfunction_block[j, jc] -= gradG_0 * w
     end
 end
 
@@ -224,8 +227,8 @@ function add_near_window!((grad_greenfunction_block, greenfunction, j), kernel, 
             grad_greenfunction_block[j, col] += I_grad[i]
             source isa PlasmaGeometry && (greenfunction[j, col] += I_G[i])
         end
-        # Complete the full-contour ∫𝒦⁰ subtraction on [j, j] so it cancels the Gauss's-law `residue` added below
-        grad_greenfunction_block[j, j] -= I_0
+        # Complete the full-contour ∫𝒦⁰ subtraction on [j, jc] so it cancels the Gauss's-law residue
+        grad_greenfunction_block[j, jc] -= I_0
     end
 end
 
