@@ -269,6 +269,17 @@ using TOML
             @test ext._shared_field_limit([smooth]) == (100.0, false)
             lim, clipped = ext._shared_field_limit([spiked])
             @test clipped && lim < 1e4
+            @test _same(A.PerturbedFields._perturbed_fields_data(ret.perturbed_field; nR=16, nZ=16), A.PerturbedFields._perturbed_fields_data(h5))
+            @test plot_perturbed_fields(ret.perturbed_field; nR=12, nZ=14) isa Figure
+            @test plot_perturbed_fields(ret.perturbed_field; parts=[:plasma, :plasma], nR=12, nZ=12) isa Figure
+            @test_throws ArgumentError plot_perturbed_fields(h5; nR=16)
+            @test_throws ArgumentError plot_perturbed_fields(ret.perturbed_field; grid=g16, nZ=16)
+            @test_throws ArgumentError A.PerturbedFields.read_perturbed_fields(h5; parts=[:bogus])
+            d_h5 = A.PerturbedFields._perturbed_fields_data(h5; parts=[:total, :equilibrium])
+            @test d_h5.helicity == 1
+            @test ext._field_panel_values(d_h5, :total, :B_phi, 0.0, nothing) ≈ ret.perturbed_field(g16).B_φ[:, 1, :]
+            @test ext._field_panel_values(d_h5, :equilibrium, :B_phi, 0.0, nothing) ≈ ret.perturbed_field.equilibrium(g16).B_φ[:, 1, :]
+            @test all(>(0), ext._field_panel_values(d_h5, :equilibrium, :B_phi, 0.0, nothing))
         end
     end
 end
