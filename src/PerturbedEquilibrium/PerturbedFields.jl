@@ -79,7 +79,7 @@ end
 
 function _evaluate_source(s::_SurfaceSource, R, Z, region, targets)
     return map(enumerate(s.operators)) do (i, op)
-        f = Vacuum.vacuum_field(op, @view(s.flux[:, i]), R, Z; both=s.both_sides, targets=s.both_sides ? nothing : targets)
+        f = Vacuum._vacuum_field(op, @view(s.flux[:, i]), R, Z; both=s.both_sides, targets=s.both_sides ? nothing : targets)
         only(op.n_modes) => (vec(f.B_R), vec(f.B_φ), vec(f.B_Z))
     end
 end
@@ -146,12 +146,13 @@ function _evaluate_source(s::_InteriorSource, R, Z, region, targets)
     return [n => (expand(X.B_R), expand(X.B_φ), expand(X.B_Z)) for (n, X) in zip(ns, fields)]
 end
 
-struct _EquilibriumSource{P} <: _FieldSource
+struct _EquilibriumSource <: _FieldSource
     equil::Equilibrium.PlasmaEquilibrium
     psilim::Float64
-    psi::P
+    psi::Base.RefValue{Any}
 end
-_EquilibriumSource(equil::Equilibrium.PlasmaEquilibrium, psilim::Float64) = _EquilibriumSource(equil, psilim, _try_psi_rz(equil))
+_EquilibriumSource(equil::Equilibrium.PlasmaEquilibrium, psilim::Float64) =
+    _EquilibriumSource(equil, psilim, Ref{Any}(missing))
 
 # Direct-equilibrium ψ(R, Z) interpolant (ψ_axis − ψ positive inside, Wb/rad), renormalized to equil.psio at (ro, zo)
 function _try_psi_rz(equil::Equilibrium.PlasmaEquilibrium)
@@ -161,19 +162,26 @@ function _try_psi_rz(equil::Equilibrium.PlasmaEquilibrium)
         equil.analytic !== nothing ? Base.CoreLogging.with_logger(() -> Equilibrium.run_input(equil.config, equil.analytic), Base.CoreLogging.NullLogger()) : nothing
     input isa Equilibrium.DirectRunInput || return nothing
     scaled = input.psi_in.nodal_derivs.partials[1, :, :] .* (equil.psio / input.psi_in((equil.ro, equil.zo)))
-    return cubic_interp((input.psi_in_xs, input.psi_in_ys), scaled; extrap=ExtendExtrap())
+    spl = cubic_interp((input.psi_in_xs, input.psi_in_ys), scaled; extrap=ExtendExtrap())
+    value_gradient(spl, (equil.ro, equil.zo))
+    return spl
 end
 
 # Equilibrium field B₀ = −ip_sign·B_map so machine toroidal field is bt_sign·|F|/R (ϕ = −helicity·φ)
 function _evaluate_source(s::_EquilibriumSource, R, Z, region, targets)
-    s.psi === nothing && throw(ArgumentError("the equilibrium field needs ψ(R, Z): a g-file, IMAS or direct analytic equilibrium"))
-    equil, psi = s.equil, s.psi
-    sgn, F_lim = -equil.params.ip_sign, equil.profiles.F_spline(s.psilim)
+    psi = lock(() -> s.psi[] === missing ? (s.psi[] = _try_psi_rz(s.equil)) : s.psi[], _FIELD_OPS_LOCK)
+    psi === nothing && throw(ArgumentError("the equilibrium field needs ψ(R, Z): a g-file, IMAS or direct analytic equilibrium"))
+    return _eval_equilibrium_field(s.equil, s.psilim, psi, R, Z, region)
+end
+
+function _eval_equilibrium_field(equil::Equilibrium.PlasmaEquilibrium, psilim::Float64, psi, R, Z, region)
+    # Hold F(ψ) at F(psilim) outside the control surface (continuous across psilim, matching Fortran eqbrzphi).
+    sgn, F_lim = -equil.params.ip_sign, equil.profiles.F_spline(psilim)
     B_R, B_ϕ, B_Z = zeros(ComplexF64, length(R)), zeros(ComplexF64, length(R)), zeros(ComplexF64, length(R))
     Threads.@threads for i in eachindex(R)
         ri = Float64(R[i])
         val, (ψ_R, ψ_Z) = value_gradient(psi, (ri, Float64(Z[i])))
-        Fv = region[i] == 0 ? equil.profiles.F_spline(clamp(1.0 - val / equil.psio, 0.0, s.psilim)) : F_lim
+        Fv = region[i] == 0 ? equil.profiles.F_spline(clamp(1.0 - val / equil.psio, 0.0, psilim)) : F_lim
         B_R[i], B_Z[i], B_ϕ[i] = sgn * ψ_Z / ri, -sgn * ψ_R / ri, (sgn * Fv) / (2π * ri)
     end
     return [0 => (B_R, B_ϕ, B_Z)]
@@ -232,23 +240,30 @@ field_grid(f::MagneticField; kwargs...) = field_grid(f.surface; kwargs...)
     harmonics(f, R, Z; cache=IdDict()) -> (; n_modes, B_R, B_ϕ, B_Z, region)
     harmonics(f, targets::FieldTargets; cache=IdDict())
 
-Complex amplitudes `[npoint × nn]` `[T]` carrying `exp(i(mθ − nϕ))` on `ϕ = 0` (`ϕ = −helicity·φ`), with `B_ϕ` along `ϕ`
-(`B_φ = −helicity·B_ϕ`, synthesized at `φ` as `Re[X·cis(n·helicity·φ)]`).
+Complex amplitudes `[npoint × nn]` `[T]` carrying `exp(i(mθ − nϕ))` on `ϕ = 0` (`ϕ = −helicity·φ`), with `B_ϕ` along
+internal `ϕ` (`B_φ = −helicity·B_ϕ`, synthesized at `φ` as `Re[X·cis(n·helicity·φ)]`; [`save_to_hdf5`](@ref) stores `B_phi` along laboratory `φ`).
 """
 function harmonics(f::MagneticField, R::AbstractVector{<:Real}, Z::AbstractVector{<:Real}; cache::IdDict=IdDict())
     length(R) == length(Z) || throw(DimensionMismatch("R and Z differ in length"))
     all(>(0), R) || throw(ArgumentError("targets need R > 0"))
-    targets = get!(cache, (f.surface, :targets)) do
+    by_rz = get!(() -> Dict{Tuple{Vector{Float64},Vector{Float64}},IdDict{Any,Any}}(), cache, :by_rz)
+    key = (R isa Vector{Float64} ? R : collect(Float64, R), Z isa Vector{Float64} ? Z : collect(Float64, Z))
+    sub = get(by_rz, key, nothing)
+    if sub === nothing
+        sub = IdDict{Any,Any}()
+        by_rz[(key[1] === R ? copy(R) : key[1], key[2] === Z ? copy(Z) : key[2])] = sub
+    end
+    targets = get!(sub, (f.surface, :targets)) do
         t = Vector{typeof(Vacuum.closest_point(f.surface, f.surface.x[1], f.surface.z[1]))}(undef, length(R))
         Threads.@threads for i in eachindex(R)
             t[i] = Vacuum.closest_point(f.surface, R[i], Z[i])
         end
         t
     end
-    region = get!(() -> Int8[cp.d < 0 ? 0 : 1 for cp in targets], cache, f.surface)
+    region = get!(() -> Int8[cp.d < 0 ? 0 : 1 for cp in targets], sub, f.surface)
     acc = Dict{Int,NTuple{3,Vector{ComplexF64}}}()
     for src in f.sources
-        for (n, B) in _cached_harmonics(src, R, Z, region, targets, cache)
+        for (n, B) in _cached_harmonics(src, R, Z, region, targets, sub)
             B_acc = get!(() -> (zeros(ComplexF64, length(R)), zeros(ComplexF64, length(R)), zeros(ComplexF64, length(R))), acc, n)
             B_acc[1] .+= B[1]
             B_acc[2] .+= B[2]
@@ -305,6 +320,8 @@ field_grid(δB::PerturbedField; kwargs...) = field_grid(δB.total; kwargs...)
 
 const _FIELD_OPS_LOCK = ReentrantLock()
 
+_require_no_wall(ffs) = ffs.wall_settings === nothing || throw(ArgumentError("perturbed fields require a no-wall solve (wall = nothing)"))
+
 """
     perturbed_field_operators(resp; mtheta=mtheta_vacuum) -> Vector{Vacuum.VacuumFieldOperator}
 
@@ -313,6 +330,7 @@ No-wall 2D vacuum field operators (Chance 1997) at `ψ = psilim`, one per toroid
 function perturbed_field_operators(resp::PlasmaResponse; mtheta::Int=resp.ffs.control.mtheta_vacuum)
     mtheta > 0 || throw(ArgumentError("mtheta must be > 0"))
     ffs, ns = resp.ffs, collect(resp.ffs.nlow:resp.ffs.nhigh)
+    _require_no_wall(ffs)
     return lock(
         () -> get!(() -> (vin = Vacuum.VacuumInput(ffs.equil, ffs.psilim, mtheta, 1, ffs.mlow:ffs.mhigh, ns);
             [Vacuum.VacuumFieldOperator(vin; n) for n in ns]), resp.field_operators, mtheta), _FIELD_OPS_LOCK)
@@ -347,6 +365,7 @@ Build the off-surface [`PerturbedField`](@ref) of a no-wall `pe` (Chance 1997; P
 """
 function perturbed_field(pe::PerturbedEquilibriumState; mtheta::Int=pe.response.ffs.control.mtheta_vacuum, singular_surfaces::Bool=false)
     ffs = pe.response.ffs
+    _require_no_wall(ffs)
     isempty(pe.response_b_rootarea) && throw(ArgumentError("perturbed fields need the plasma response (a free-boundary solve)"))
     ops = perturbed_field_operators(pe.response; mtheta)
     surface, h, ns = ops[1].plasma, _helicity(ffs), _n_modes(pe)
@@ -391,6 +410,7 @@ labelled by `(; row, m, n, psi, current)` with `Φ = −L[:, m]·I/(2πn)` and c
 function resonant_fields(pe::PerturbedEquilibriumState; rows=nothing, mtheta::Int=pe.response.ffs.control.mtheta_vacuum)
     resp, ffs = pe.response, pe.response.ffs
     mtheta > 0 || throw(ArgumentError("mtheta must be > 0"))
+    _require_no_wall(ffs)
     isempty(pe.response_b_rootarea) && throw(ArgumentError("resonant_fields requires a free-boundary plasma response"))
     ffs.closure === :matched && throw(ArgumentError("resonant_fields requires an unmatched ideal solve"))
     resp.compute_singular_coupling || throw(ArgumentError("resonant_fields needs singular coupling (compute_singular_coupling = true)"))
@@ -419,6 +439,7 @@ end
 
 _surface_source(f::MagneticField) = only(src for src in f.sources if src isa _SurfaceSource)
 
+# Exterior B_ext exists off-surface only when every forcing term carries 3D coil geometry (file/spectrum modes live only on psilim).
 _has_coils(rmp::ForcingTerms.RMPField) = all(t -> t isa ForcingTerms.RMPSource && t.ctrl.forcing_data_format == "coil", ForcingTerms._rmp_terms(rmp))
 _has_coils(::Nothing) = false
 
@@ -571,8 +592,9 @@ end
 """
     save_to_hdf5(target, δB::PerturbedField; grid=field_grid(δB), points=nothing, parts, resonant=δB.resonant)
 
-Write the harmonics of `parts` on `grid` (and optional `points`) to `PerturbedFields/`, along with `Operator/` (rebuilt by
-[`read_perturbed_field`](@ref)) and any non-empty `resonant` sheet fields under `PerturbedFields/Singular/`.
+Write the harmonics of `parts` on `grid` (and optional `points`) to `PerturbedFields/` (`B_phi = −helicity·B_ϕ` along
+laboratory `φ_machine`), along with `Operator/` (rebuilt by [`read_perturbed_field`](@ref)) and any non-empty `resonant`
+sheet fields under `PerturbedFields/Singular/`.
 """
 function save_to_hdf5(parent::Union{HDF5.File,HDF5.Group}, δB::PerturbedField; grid::FieldTargets=field_grid(δB),
     points::Union{Nothing,FieldTargets}=nothing, parts=(_is_replayable_coil(δB) ? [:plasma, :coil, :total] : [:plasma]),
@@ -586,9 +608,11 @@ function save_to_hdf5(parent::Union{HDF5.File,HDF5.Group}, δB::PerturbedField; 
     ng, np = nR * nZ, points === nothing ? 0 : length(points.R)
     R, Z = np == 0 ? (grid.R, grid.Z) : (vcat(grid.R, points.R), vcat(grid.Z, points.Z))
     surface_source = _surface_source(δB.plasma)
+    h = δB.plasma.helicity
+    to_lab_phi(X) = h == -1 ? X : -X
 
     g = replace_group!(parent, "PerturbedFields")
-    g["n"], g["helicity"] = δB.plasma.n_modes, δB.plasma.helicity
+    g["n"], g["helicity"] = δB.plasma.n_modes, h
     g["R"], g["Z"], g["flux"] = grid.axes[1], grid.axes[2], surface_source.flux
     pts = np > 0 ? create_group(g, "Points") : nothing
     np > 0 && (pts["R"] = points.R; pts["Z"] = points.Z)
@@ -601,7 +625,7 @@ function save_to_hdf5(parent::Union{HDF5.File,HDF5.Group}, δB::PerturbedField; 
         end
         grp = uppercasefirst(String(p))
         gp, pp = create_group(g, grp), np > 0 ? create_group(pts, grp) : nothing
-        for (name, X) in (("B_R", H.B_R), ("B_Z", H.B_Z), ("B_phi", H.B_ϕ))
+        for (name, X) in (("B_R", H.B_R), ("B_Z", H.B_Z), ("B_phi", to_lab_phi(H.B_ϕ)))
             X = p === :equilibrium ? real.(X[:, 1]) : X
             gp[name] = p === :equilibrium ? reshape(X[1:ng], nR, nZ) : reshape(X[1:ng, :], nR, nZ, :)
             np > 0 && (pp[name] = p === :equilibrium ? X[(ng+1):end] : X[(ng+1):end, :])
@@ -622,7 +646,7 @@ function save_to_hdf5(parent::Union{HDF5.File,HDF5.Group}, δB::PerturbedField; 
         H = [harmonics(f, R, Z; cache) for f in resonant]
         sp = np > 0 ? create_group(s, "Points") : nothing
         for (name, k) in (("B_R", :B_R), ("B_Z", :B_Z), ("B_phi", :B_ϕ))
-            X = stack(getfield(h, k)[:, 1] for h in H)
+            X = stack((k === :B_ϕ ? to_lab_phi(getfield(hr, k)[:, 1]) : getfield(hr, k)[:, 1]) for hr in H)
             s[name] = reshape(X[1:ng, :], nR, nZ, :)
             np > 0 && (sp[name] = X[(ng+1):end, :])
         end
@@ -634,8 +658,14 @@ function save_to_hdf5(parent::Union{HDF5.File,HDF5.Group}, δB::PerturbedField; 
     section = Dict{String,Any}("mtheta" => δB.plasma.mtheta, "parts" => String.(recorded_parts), "nR" => nR, "nZ" => nZ,
         "R_range" => [first(grid.axes[1]), last(grid.axes[1])], "Z_range" => [first(grid.axes[2]), last(grid.axes[2])],
         "singular_surfaces" => singular_surfaces)
-    np > 0 && (section["points_file"] = "PerturbedFields/Points")
+    raw_pts = "Input/RawInputs/PerturbedFields" # read back by Rerun.build_inputs_from_h5
+    np > 0 && (section["points_file"] = raw_pts)
     Utilities.record_inputs!(parent, Dict{String,Any}("PerturbedFields" => section))
+    haskey(parent, raw_pts) && HDF5.delete_object(parent, raw_pts)
+    if np > 0
+        rp = create_group(parent, raw_pts)
+        rp["R"], rp["Z"] = points.R, points.Z
+    end
     return nothing
 end
 
@@ -684,14 +714,18 @@ const PERTURBED_FIELDS_H5_ANNOTATIONS = vcat(
     ],
     [
         "PerturbedFields/Singular/$c" =>
-            (; long_name="field $c of each row's resonant current sheet (outside and inside ψ_s), $_FRAME, n of the row", units="T", dims=("R", "Z", "row"), _GRID.attach) for
+            (; long_name="field $c of each row's resonant current sheet (outside and inside ψ_s), $_FRAME, n of the row; B_phi along laboratory φ_machine", units="T",
+                dims=("R", "Z", "row"), _GRID.attach) for
         c in _BCS
     ],
     ["PerturbedFields/Singular/Points/$c" => (; long_name="field $c of each row's resonant current sheet at each point", units="T", dims=("point", "row")) for c in _BCS],
-    ["PerturbedFields/$(uppercasefirst(p))/$c" => (; long_name="$p field $c, $_FRAME; B_phi along ϕ", units="T", _GRID...) for p in ("plasma", "coil", "total") for c in _BCS],
+    [
+        "PerturbedFields/$(uppercasefirst(p))/$c" => (; long_name="$p field $c, $_FRAME; B_phi along laboratory φ_machine", units="T", _GRID...) for
+        p in ("plasma", "coil", "total") for c in _BCS
+    ],
     [
         "PerturbedFields/Points/$(uppercasefirst(p))/$c" => (; long_name="$p field $c at each point", units="T", dims=("point", "n")) for p in ("plasma", "coil", "total") for
         c in _BCS
     ],
-    ["PerturbedFields/Equilibrium/$c" => (; long_name="equilibrium field $c (n = 0); B_phi along ϕ = −helicity·φ_machine", units="T", dims=("R", "Z"), _GRID.attach) for c in _BCS],
+    ["PerturbedFields/Equilibrium/$c" => (; long_name="equilibrium field $c (n = 0); B_phi along laboratory φ_machine", units="T", dims=("R", "Z"), _GRID.attach) for c in _BCS],
     ["PerturbedFields/Points/Equilibrium/$c" => (; long_name="equilibrium field $c at each point", units="T", dims=("point",)) for c in _BCS])

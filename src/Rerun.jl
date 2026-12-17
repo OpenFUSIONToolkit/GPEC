@@ -324,7 +324,7 @@ function build_inputs_from_h5(args::Vector{String})
     pf = get(inputs, "PerturbedFields", nothing)
     if pf !== nothing && get(pf, "points_file", nothing) == _RECORDED_POINTS
         points_file = _rerun_side_file(output_name, _RERUN_SIDE_FILES.points)
-        R, Z = h5open(f -> (read(f, "$_RECORDED_POINTS/R"), read(f, "$_RECORDED_POINTS/Z")), source_h5)
+        R, Z = h5open(f -> (read(f, "$_RECORDED_POINTS/R"), read(f, "$_RECORDED_POINTS/Z")), source_h5) # written by PerturbedEquilibrium.save_to_hdf5
         open(io -> writedlm(io, [R Z]), joinpath(output_dir, points_file), "w")
         pf["points_file"] = points_file
     end
