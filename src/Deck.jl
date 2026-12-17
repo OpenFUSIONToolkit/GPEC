@@ -684,7 +684,7 @@ end
 # Where a replay finds what a deck cannot state by path: the recorded forcing modes, tolerance file and field points.
 const _RECORDED_FORCING = "Input/RawInputs/ForcingTerms"
 const _RECORDED_TOLERANCES = "Input/RawInputs/ErrorFields/tolerance_toml_raw"
-const _RECORDED_POINTS = "PerturbedFields/Points"
+const _RECORDED_POINTS = "Input/RawInputs/PerturbedFields"
 
 deck_sections(d::Dict{String,Any}) = d
 deck_sections(equil::Equilibrium.PlasmaEquilibrium) = deck_sections(equil.config, equil.analytic)

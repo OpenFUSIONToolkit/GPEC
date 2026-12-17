@@ -164,6 +164,7 @@ Flux ``\Phi`` is never stored: it appears only when a user supplies flux-valued 
 - `PerturbedEquilibrium/Response/b_n` and `b_psi_area_weighted`: the bare normal field and the area-weighted radial field profiles.
 - `PerturbedEquilibrium/SingularCoupling/resonant_area_weighted_field`, `C_resonant_area_weighted_field` and `penetrated_area_weighted_field`: the resonant area-weighted field, its coupling matrix and the penetrated field.
 - `PerturbedEquilibrium/ResponseMatrices/`: the response matrices in root-area-weighted space, with `rootarea_to_area_weight_operator` ``S`` (``L_{\bar b} = S\,\tilde L\,S^\dagger``) and `surface_area` ``A`` (``\Phi = A\,\bar b``) to recover the other forms.
+- `PerturbedFields/*/B_phi` (and `Points/*/B_phi`): cylindrical toroidal field harmonics oriented along the laboratory toroidal angle ``\phi_\mathrm{lab}`` (``B_\phi^\mathrm{lab} = -\mathrm{helicity}\cdot B_\phi^\mathrm{int}``, synthesized at ``\phi_\mathrm{lab}`` as ``\operatorname{Re}[X\,e^{in\,\mathrm{helicity}\,\phi_\mathrm{lab}}]``).
 - `ForceFreeStates/FreeBoundaryStability/eigenmode_energies`: energies per unit surface-averaged squared displacement, a normalization described on the [Stability](stability.md) page.
 
 ## KineticForces rotation conventions

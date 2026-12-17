@@ -62,8 +62,13 @@ include("display_check.jl")
             foreach(_check_display, (δB, δB.plasma, δB.equilibrium, grid, pts, rf[1]))
             @test δB isa PerturbedField && δB.plasma isa MagneticField && grid isa FieldTargets
             other_surf = MagneticField(δB.plasma.sources, V.PlasmaGeometry(op.plasma.x .+ 0.01, copy(op.plasma.z)), δB.plasma.helicity, [1], δB.plasma.mtheta, (;))
+            ffs_wall = GPE.ForceFreeStates.ForceFreeStatesResult((nm === :wall_settings ? V.ConformalWall() : getfield(ffs, nm) for nm in fieldnames(typeof(ffs)))...)
+            resp_wall = PE.PlasmaResponse(; ffs=ffs_wall, m_modes=resp.m_modes, n_modes=resp.n_modes)
+            pe_wall = PE.PerturbedEquilibriumState(; response=resp_wall, response_b_rootarea=pe.response_b_rootarea)
+            @test equilibrium_field(ffs_wall; mtheta=32) isa MagneticField
             for bad in (() -> field_grid(δB; R_range=[-1.0, 2.0], Z_range=[-1.0, 1.0]), () -> field_grid(δB; R_range=[1.0, 2.0]), () -> field_grid(δB; nR=1),
                 () -> field_points([0.0], [0.0]), () -> harmonics(δB.equilibrium, [0.0], [0.0]), () -> PE.perturbed_field_operators(resp; mtheta=0),
+                () -> PE.perturbed_field_operators(resp_wall), () -> perturbed_field(pe_wall), () -> resonant_fields(pe_wall),
                 () -> PE.control_surface_flux(pe, :vbrzphi), () -> δB.plasma + other_surf, () -> δB.plasma + equilibrium_field(ffs; mtheta=ffs.control.mtheta_vacuum + 8),
                 () -> resonant_fields(pe; rows=[3]), () -> resonant_fields(pe; rows=Int[]), () -> save_to_hdf5(joinpath(dir, "x.h5"), δB; grid, parts=[:coil]),
                 () -> save_to_hdf5(joinpath(dir, "x.h5"), δB; grid, points=grid))
@@ -85,8 +90,14 @@ include("display_check.jl")
             @test all(H0 -> all(iszero, H0.B_R) && all(iszero, H0.B_Z) && all(iszero, H0.B_ϕ), (harmonics(δB0.plasma, grid), harmonics(δB0.total, grid)))
             @test (δB0.equilibrium + δB0.total)(pts).B_Z == δB0.equilibrium(pts).B_Z
 
-            grid_cache = IdDict()
-            H, Ht = harmonics(δB.plasma, grid; cache=grid_cache), harmonics(δB, grid; cache=grid_cache)
+            shared_cache = IdDict()
+            H, Ht = harmonics(δB.plasma, grid; cache=shared_cache), harmonics(δB, grid; cache=shared_cache)
+            @test harmonics(δB.plasma, pts; cache=shared_cache).B_R ≈ harmonics(δB.plasma, pts).B_R
+            pts_copy = copy(pts.R)
+            H_before = harmonics(δB.plasma, pts_copy, pts.Z; cache=shared_cache)
+            pts_copy[1] += 0.05
+            H_after = harmonics(δB.plasma, pts_copy, pts.Z; cache=shared_cache)
+            @test H_after.B_R ≈ harmonics(δB.plasma, pts_copy, pts.Z).B_R && !(H_after.B_R ≈ H_before.B_R)
             out = Ht.region .== 1
             @test size(H.B_R) == (12 * 16, 1) && H.n_modes == [1] && δB.coil === nothing
             @test count(out) > 0 && count(.!out) > 0 && all(iszero, H.B_R[.!out, :]) && Ht.B_R[out, :] == H.B_R[out, :] && !any(iszero, Ht.B_R[.!out, 1])
@@ -183,17 +194,42 @@ include("display_check.jl")
             check_div_curl(perturbed_field(pe_reg).total, first.(pts_q2), last.(pts_q2); curl=false, tol=2e-3)
         end
 
+        check_sheet_jumps = function (sheet, mrange, m, n, I)
+            μ₀, c = 4π * 1e-7, sheet.surface
+            nR, nZ, h = surface_normals(c)
+            Rs, Zs = vcat(c.x .+ 1e-7 .* nR, c.x .- 1e-7 .* nR), vcat(c.z .+ 1e-7 .* nZ, c.z .- 1e-7 .* nZ)
+            H, M = harmonics(sheet, Rs, Zs), length(c.x)
+            Bn = H.B_R[:, 1] .* vcat(nR, nR) .+ H.B_Z[:, 1] .* vcat(nZ, nZ)
+            @test maximum(abs, Bn[1:M] .- Bn[(M+1):end]) / maximum(abs, Bn) < 1e-5
+            θ, ks = 2π .* (0:(M-1)) ./ M, (-M÷2+1):(M÷2-1)
+            dν = real.([sum((sum(c.ν .* cis.(-k .* θ)) / M) * im * k * cis(k * t) for k in ks) for t in θ])
+            Bt_jump = (H.B_R[1:M, 1] .- H.B_R[(M+1):end, 1]) .* (-nZ) .+ (H.B_Z[1:M, 1] .- H.B_Z[(M+1):end, 1]) .* nR
+            Bp_jump = (H.B_ϕ[1:M, 1] .- H.B_ϕ[(M+1):end, 1]) .* c.x
+            proj_Bθ, proj_Bp = mode_proj(h .* Bt_jump .+ dν .* Bp_jump, c, mrange, n), mode_proj(Bp_jump, c, mrange, n)
+            @test proj_Bθ[m-first(mrange)+1] ≈ im * m * μ₀ * I / (2π * n) rtol = 5e-4
+            @test proj_Bp[m-first(mrange)+1] ≈ -im * μ₀ * I / (2π) rtol = 5e-4
+            @test maximum(abs, proj_Bp[mrange.!=m]) / abs(proj_Bp[m-first(mrange)+1]) < 1e-3
+        end
+
         @testset "Multi-n modes and summed coil sources" begin
             hoop(name) = [Dict{String,Any}("name" => name, "source" => "pf_hoop", "radius" => 1.5, "height" => 0.2, "currents" => [1e3], "tiltx" => [4.0])]
             rmp_t, rmp_t2 = RMPField(hoop("hoop1"); mtheta_coil=64, nzeta_coil=32), RMPField(hoop("hoop2"); mtheta_coil=64, nzeta_coil=32)
             ffs_mn = solve(ForceBalanceProblem(ffs.equil; nn=1:2, mtheta_vacuum=32, delta_mlow=0, delta_mhigh=0, vac_flag=true), Forward())
-            resp_mn = plasma_response(ffs_mn; compute_singular_coupling=false)
+            resp_mn = plasma_response(ffs_mn; compute_singular_coupling=true)
             pe_single, pe_sum = perturbed_equilibrium(resp_mn, rmp_t; verbose=false), perturbed_equilibrium(resp_mn, 0.5 * rmp_t + 0.5 * rmp_t2; verbose=false)
             δ_mn, δ_sum = perturbed_field(pe_single), perturbed_field(pe_sum)
             @test harmonics(δ_sum.coil, pts).B_R ≈ harmonics(δ_mn.coil, pts).B_R rtol = 1e-12
             @test δ_sum(pts.R, [0.4, 0.4, 0.4], pts.Z).B_Z ≈ δ_mn(pts.R, [0.4, 0.4, 0.4], pts.Z).B_Z rtol = 1e-12
             fc_mn = PE._flux_coordinates(pe_single, [pts.R[3]], [pts.Z[3]])
             @test PE._interior_fields(pe_single, fc_mn, [2])[1].B_R ≈ PE._interior_fields(pe_single, fc_mn, [1, 2])[2].B_R rtol = 1e-12
+
+            row_n2 = argmax(r -> resp_mn.rational_n[r] == 2 ? abs(pe_single.resonant_current[r]) : -Inf, eachindex(pe_single.resonant_current))
+            m2, n2, ψ2, I2 = resp_mn.rational_m_res[row_n2], resp_mn.rational_n[row_n2], resp_mn.rational_psi[row_n2], pe_single.resonant_current[row_n2]
+            @test n2 == 2 && abs(I2) > 0
+            rf2 = only(resonant_fields(pe_single; rows=[row_n2], mtheta=128))
+            L2_ref = PE.calc_surface_inductance(ffs_mn.equil, ψ2, 128, ffs_mn.mlow:ffs_mn.mhigh, 2)
+            @test PE._surface_source(rf2).flux[:, 1] ≈ L2_ref[:, m2-ffs_mn.mlow+1] .* (-I2 / (2π * 2)) rtol = 1e-12
+            check_sheet_jumps(rf2, ffs_mn.mlow:ffs_mn.mhigh, m2, 2, I2)
 
             sum_h5 = joinpath(dir, "summed_coil.h5")
             foreach(x -> save_to_hdf5(sum_h5, x), (ffs_mn, pe_sum, δ_sum))
@@ -206,22 +242,8 @@ include("display_check.jl")
             L_ref = PE.calc_surface_inductance(ffs.equil, resp.rational_psi[1], ffs.control.mtheta_vacuum, ffs.mlow:ffs.mhigh, 1)
             @test PE._surface_source(rf[1]).flux[:, 1] ≈ L_ref[:, resp.rational_m_res[1]-ffs.mlow+1] .* (-pe.resonant_current[1] / 2π) rtol = 1e-12
 
-            μ₀ = 4π * 1e-7
             for row in 1:2
-                m, n, c = resp.rational_m_res[row], resp.rational_n[row], rf[row].surface
-                nR, nZ, h = surface_normals(c)
-                Rs, Zs = vcat(c.x .+ 1e-7 .* nR, c.x .- 1e-7 .* nR), vcat(c.z .+ 1e-7 .* nZ, c.z .- 1e-7 .* nZ)
-                H, M = harmonics(rf[row], Rs, Zs), length(c.x)
-                Bn = H.B_R[:, 1] .* vcat(nR, nR) .+ H.B_Z[:, 1] .* vcat(nZ, nZ)
-                @test maximum(abs, Bn[1:M] .- Bn[(M+1):end]) / maximum(abs, Bn) < 1e-5
-                θ, ks = 2π .* (0:(M-1)) ./ M, (-M÷2+1):(M÷2-1)
-                dν = real.([sum((sum(c.ν .* cis.(-k .* θ)) / M) * im * k * cis(k * t) for k in ks) for t in θ])
-                Bt_jump = (H.B_R[1:M, 1] .- H.B_R[(M+1):end, 1]) .* (-nZ) .+ (H.B_Z[1:M, 1] .- H.B_Z[(M+1):end, 1]) .* nR
-                Bp_jump = (H.B_ϕ[1:M, 1] .- H.B_ϕ[(M+1):end, 1]) .* c.x
-                proj_Bθ, proj_Bp = mode_proj(h .* Bt_jump .+ dν .* Bp_jump, c, ffs.mlow:ffs.mhigh, n), mode_proj(Bp_jump, c, ffs.mlow:ffs.mhigh, n)
-                @test proj_Bθ[m-ffs.mlow+1] ≈ im * m * μ₀ * pe.resonant_current[row] / (2π * n) rtol = 5e-4
-                @test proj_Bp[m-ffs.mlow+1] ≈ -im * μ₀ * pe.resonant_current[row] / (2π) rtol = 5e-4
-                @test maximum(abs, proj_Bp[(ffs.mlow:ffs.mhigh).!=m]) / abs(proj_Bp[m-ffs.mlow+1]) < 1e-3
+                check_sheet_jumps(rf[row], ffs.mlow:ffs.mhigh, resp.rational_m_res[row], resp.rational_n[row], pe.resonant_current[row])
             end
         end
 
@@ -234,17 +256,24 @@ include("display_check.jl")
             gpec_h5 = joinpath(dir, "gpec.h5")
             h5open(gpec_h5, "r") do h5
                 @test isempty(_collect_metadata_violations(h5)) && haskey(h5, "Info/Runtimes/perturbed_fields")
+                @test haskey(h5, "Input/RawInputs/PerturbedFields/R") && haskey(h5, "Input/RawInputs/PerturbedFields/Z")
                 g = h5["PerturbedFields"]
                 @test read(g["Equilibrium/B_phi"]) isa Matrix{Float64} && size(read(g["Singular/B_Z"])) == (12, 16, 2)
+                @test δB.plasma.helicity == 1 && ffs.equil.params.bt_sign == 1 && all(>(0), read(g["Equilibrium/B_phi"]))
                 Hf = harmonics(read_perturbed_field(gpec_h5), read(g["Points/R"]), read(g["Points/Z"]))
                 @test isapprox(Hf.B_R, read(g["Points/Plasma/B_R"]); rtol=1e-12) && Hf.region == [1, 1, 0]
+                @test isapprox(read(g["Points/Plasma/B_phi"]), (-δB.plasma.helicity) .* Hf.B_ϕ; rtol=1e-12)
+                @test isapprox(read(g["Singular/Points/B_phi"])[:, 1], (-δB.plasma.helicity) .* harmonics(rf[1], pts).B_ϕ[:, 1]; rtol=1e-12)
             end
+            rm(joinpath(dir, "points.txt"))
             replay = GPE.main([gpec_h5, "--output-dir", joinpath(dir, "replay")])
             @test harmonics(replay.perturbed_field.plasma, pts).B_R ≈ harmonics(δB.plasma, pts).B_R
             @test harmonics(replay.perturbed_field.resonant[2], grid).B_R ≈ harmonics(rf[2], grid).B_R
 
             save_to_hdf5(gpec_h5, δB; grid, parts=[:plasma])
-            h5open(f -> (@test !haskey(f["PerturbedFields"], "Points") && !occursin("points_file", read(f["Input/gpec_toml_raw"]))), gpec_h5)
+            h5open(
+                f -> (@test !haskey(f["PerturbedFields"], "Points") && !haskey(f, "Input/RawInputs/PerturbedFields") &&
+                            !occursin("points_file", read(f["Input/gpec_toml_raw"]))), gpec_h5)
         end
     end
 end

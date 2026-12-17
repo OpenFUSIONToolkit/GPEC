@@ -15,7 +15,7 @@ remove_sections = ["LocalStability", "Ballooning", "ErrorFields", "KineticForces
 "PerturbedFields.parts" = ["plasma", "coil", "total", "equilibrium"] # Evaluate all four off-surface field parts
 "PerturbedFields.singular_surfaces" = true                          # Evaluate resonant shielding current sheets
 
-# Off-surface field harmonic norms — poloidal (B_R, B_Z) and internal toroidal (B_phi) components across all subgroups
+# Off-surface field harmonic norms — poloidal (B_R, B_Z) and laboratory toroidal (B_phi) components across all subgroups
 [quantities.plasma_BR_norm]
 h5path = "PerturbedFields/Plasma/B_R"
 type = "complex_vector"
