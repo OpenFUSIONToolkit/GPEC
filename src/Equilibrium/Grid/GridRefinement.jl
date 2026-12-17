@@ -119,20 +119,22 @@ end
 # A knot inside the stencil makes the cubic 3rd derivative jump mid-stencil and Δ′ non-convergent;
 # > 1 leaves margin for the pass-1 → pass-2 shift of ψ_s.
 const BRACKET_COEF = 4.0
-# Global minimum knot spacing ceiling in the interior; near axis/separatrix `min_knot_spacing` scales
-# down as 0.02·min(ψ, 1−ψ) floored at 1e-7 so edge-packed grids stay resolved at psihigh ≥ 0.9995.
+# Global minimum knot spacing ceiling in the interior (0.005 ≤ ψ ≤ 0.995); tapers toward axis and separatrix.
 const MIN_KNOT_SPACING = 1.0e-4
 const MIN_KNOT_SPACING_EDGE = 1.0e-7
+# ~8× below the τ = 1e-3 core/edge log-model spacing dlog = (4τ)^(1/3) ≈ 0.16, joining 1e-4 at min(ψ, 1−ψ) = 0.005.
 const MIN_KNOT_SPACING_EDGE_FRAC = 0.02
 
 """
     min_knot_spacing(psi::Real, hmin::Real=MIN_KNOT_SPACING) -> Float64
 
-Minimum knot spacing at normalized flux `psi`: `hmin` in the interior, tapering as
-`0.02·min(psi, 1 - psi)` near the axis and separatrix with floor `1e-7`.
+Minimum knot spacing at normalized flux `psi`: `hmin` in the interior (`0.005 ≤ psi ≤ 0.995`),
+tapering linearly with `hmin` as `(hmin / 0.005)·min(psi, 1 - psi)` near the axis and separatrix (floored at `1e-7`).
 """
-min_knot_spacing(psi::Real, hmin::Real=MIN_KNOT_SPACING) =
-    min(Float64(hmin), max(MIN_KNOT_SPACING_EDGE, MIN_KNOT_SPACING_EDGE_FRAC * min(Float64(psi), 1.0 - Float64(psi))))
+function min_knot_spacing(psi::Real, hmin::Real=MIN_KNOT_SPACING)
+    h = Float64(hmin)
+    return min(h, max(MIN_KNOT_SPACING_EDGE, ((h / MIN_KNOT_SPACING) * MIN_KNOT_SPACING_EDGE_FRAC) * min(Float64(psi), 1.0 - Float64(psi))))
+end
 
 # Fixed (τ-independent) knot spacing within RATIONAL_RES_RADIUS of each rational surface, so Δ′ gets the
 # local resolution it needs at any accuracy target.

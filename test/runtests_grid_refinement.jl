@@ -71,21 +71,24 @@ const GridRef = GeneralizedPerturbedEquilibrium.Equilibrium
     @testset "enforce_min_spacing" begin
         # No-op when already coarser than the floor
         g = collect(range(0.0, 1.0; length=6))  # spacing 0.2
-        @test GridRef.enforce_min_spacing(g, 0.01) == g
+        @test GridRef.enforce_min_spacing(g, 0.1) == g
 
-        # Thins interior nodes to respect the ceiling, keeping both endpoints
-        g = collect(range(0.1, 0.9; length=801))  # spacing 1e-3, interior where taper saturates at 2e-3
-        f = GridRef.enforce_min_spacing(g, 2.0e-3)
-        @test f[1] == 0.1 && f[end] == 0.9
-        @test minimum(diff(f)) >= 2.0e-3 - 1e-12
+        # Thins to respect an arbitrary hmin > 1e-4 ceiling, keeping both endpoints
+        g = collect(range(0.0, 1.0; length=11))  # spacing 0.1
+        f = GridRef.enforce_min_spacing(g, 0.25)
+        @test f[1] == 0.0 && f[end] == 1.0
+        @test minimum(diff(f)) >= 0.25 - 1e-12
 
-        # Preserves near-separatrix knots under the tapered floor while thinning sub-1e-7 duplicates
+        # Preserves geometric core-model knots and cep axis/separatrix knots while thinning sub-1e-7 duplicates
+        core_log = [1e-4 * (0.03 / 1e-4)^(i / 36) for i in 0:36]
+        @test GridRef.enforce_min_spacing(core_log) == core_log
         cep = [1e-4 + (0.9995 - 1e-4) * sin((i / 1024) * (π / 2))^2 for i in 0:1024]
         f = GridRef.enforce_min_spacing(cep, GridRef.MIN_KNOT_SPACING)
         @test f[1] == cep[1] && f[end] == cep[end]
         @test all(i -> f[i+1] - f[i] >= GridRef.min_knot_spacing(0.5 * (f[i] + f[i+1])) - 1e-12, 1:(length(f)-1))
-        @test count(>(0.995), f) >= 40  # retains 42/44 edge knots (flat 1e-4 drops to 30)
-        @test GridRef.enforce_min_spacing(sort!(vcat(f, f[end] - 1e-8)), GridRef.MIN_KNOT_SPACING) == f
+        @test count(<(0.005), f) == count(<(0.005), cep)
+        @test count(>(0.995), f) >= 40
+        @test GridRef.enforce_min_spacing(sort!(vcat(f, f[1] + 1e-8, f[end] - 1e-8)), GridRef.MIN_KNOT_SPACING) == f
     end
 
     @testset "bracket_mandatory_nodes" begin
