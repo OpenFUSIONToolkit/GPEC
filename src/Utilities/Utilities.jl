@@ -56,4 +56,13 @@ export coulomb_log_e, eta_spitzer, tau_ee_spitzer_harm, eta_spitzer_harm
 export trapped_fraction, trapped_fraction_eps
 export nu_star_e, eta_neoclassical
 
+"""
+    flux_surface_samples(equil, psi) -> NamedTuple
+
+The geometry of one flux surface at the equilibrium's θ knots. Its method is in `Equilibrium`, which loads after
+`Utilities`, so the neoclassical closures here can sample an equilibrium's surfaces.
+"""
+function flux_surface_samples end
+export flux_surface_samples
+
 end # module Utilities
