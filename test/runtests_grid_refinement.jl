@@ -239,7 +239,7 @@ const GridRef = GeneralizedPerturbedEquilibrium.Equilibrium
         # -(1-psi)q', so a tolerance tighter than that must reject it.
         @test GridRef.edge_q_law(equil; shear_ratio=1.01) === nothing
 
-        # Implied knot count does not depend on pass-1 resolution (#349)
+        # Implied knot count does not depend on pass-1 resolution
         uniform_equil(m) = GridRef.PlasmaEquilibrium(
             GeneralizedPerturbedEquilibrium.equilibrium_config(
                 merge(inputs, Dict("Equilibrium" => merge(inputs["Equilibrium"], Dict("grid_type" => "uniform", "mpsi" => m)))),

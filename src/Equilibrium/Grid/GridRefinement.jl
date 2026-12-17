@@ -23,8 +23,8 @@ mapped back to a ψ density through dψ/dρ = 2√ψ_N.
 
 # Cubic spline derivative interpolation error constant: err(f′) ≈ h³|f''''|/24
 const CUBIC_DERIV_ERR_CONST = 24.0
-# |f''''|/f_scale below this is treated as integrator noise, not curvature; on tightly packed sample
-# grids the floor grows as NODE_NOISE_REL/h⁴, since divided differences amplify nodal noise as h⁻⁴.
+# |f''''|/f_scale below max(D4_NOISE_FLOOR, NODE_NOISE_REL/hst⁴) is treated as noise; 1.0 matches
+# NODE_NOISE_REL/Δρ⁴ at the coarse Δρ = 0.01 stride so NODE_NOISE_REL/hst⁴ governs tighter stencils.
 const D4_NOISE_FLOOR = 1.0
 const NODE_NOISE_REL = 1e-8
 # Relative span below which a channel is constant/roundoff noise and skipped by curvature refinement
@@ -147,6 +147,9 @@ const REFINED_N_CAP = 1024
 const D4_STRIDE_SCALES = ((0.002, 0.2), (0.01, 0.0))
 const D4_STRIDE_MIN = 1.0e-6
 const CDF_LOG_SUBINTERVALS = 128
+# Canonical-grid step across discontinuous zone edges, and smaller dedup/patch-edge tolerance (< CDF_STEP_EPS).
+const CDF_STEP_EPS = 1.0e-11
+const CDF_DEDUP_EPS = 1.0e-13
 const PASS1_INTERVALS = 256
 
 """
@@ -332,22 +335,22 @@ function _knot_density(equil::PlasmaEquilibrium; tau::Float64, kin::Union{Nothin
     if lo > 0.0 && lo < CORE_MODEL_PSI_MAX
         c_hi = min(hi, CORE_MODEL_PSI_MAX)
         append!(pts, (lo * (c_hi / lo)^(j / CDF_LOG_SUBINTERVALS) for j in 1:CDF_LOG_SUBINTERVALS))
-        c_hi + 1e-11 < hi && push!(pts, c_hi + 1e-11)
+        c_hi + CDF_STEP_EPS < hi && push!(pts, c_hi + CDF_STEP_EPS)
     end
     if edge_diverges && hi < 1.0 && hi > EDGE_MODEL_PSI_MIN
         e_lo = max(lo, EDGE_MODEL_PSI_MIN)
-        e_lo - 1e-11 > lo && push!(pts, e_lo - 1e-11)
+        e_lo - CDF_STEP_EPS > lo && push!(pts, e_lo - CDF_STEP_EPS)
         append!(pts, (1.0 - (1.0 - e_lo) * ((1.0 - hi) / (1.0 - e_lo))^(j / CDF_LOG_SUBINTERVALS) for j in 0:(CDF_LOG_SUBINTERVALS-1)))
     end
     for m in mandatory
         lo < m < hi || continue
         l, r = clamp(m - RATIONAL_RES_RADIUS, lo, hi), clamp(m + RATIONAL_RES_RADIUS, lo, hi)
-        push!(pts, max(lo, l - 1e-11), l, r, min(hi, r + 1e-11))
+        push!(pts, max(lo, l - CDF_STEP_EPS), l, r, min(hi, r + CDF_STEP_EPS))
     end
     sort!(pts)
     xq = Float64[pts[1]]
     @inbounds for j in 2:length(pts)
-        pts[j] - xq[end] > 1e-13 && push!(xq, pts[j])
+        pts[j] - xq[end] > CDF_DEDUP_EPS && push!(xq, pts[j])
     end
     xq[end] = hi
     rho_s = linear_interp(xs, rho_s; extrap=ClampExtrap()).(xq)
@@ -549,7 +552,7 @@ function refined_psi_grid(equil::PlasmaEquilibrium;
         @inbounds for m in mandatory
             h_rat = max(RATIONAL_RES_SPACING, min_knot_spacing(m, min_spacing))
             for i in eachindex(xs)
-                abs(xs[i] - m) <= RATIONAL_RES_RADIUS + 1e-13 && (rho[i] = max(rho[i], 1.0 / h_rat))
+                abs(xs[i] - m) <= RATIONAL_RES_RADIUS + CDF_DEDUP_EPS && (rho[i] = max(rho[i], 1.0 / h_rat))
             end
         end
     end
