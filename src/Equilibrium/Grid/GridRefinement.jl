@@ -29,7 +29,7 @@ const D4_NOISE_FLOOR = 1e3
 const NODE_NOISE_REL = 1e-8
 # Relative span below which a channel is constant/roundoff noise and skipped by curvature refinement
 const CHANNEL_FLAT_REL = 1e-12
-# Smooth-equilibrium background spacing floor: h_max = min(H_TARGET_MAX, SMOOTH_H_MAX_REF * (tau/SMOOTH_TAU_REF)^(1/3))
+# Smooth-equilibrium ψ spacing ceiling (~100 intervals at τ = 1e-3 when d⁴/dρ⁴ is small), floored at 2/REFINED_N_CAP
 const SMOOTH_H_MAX_REF = 0.01
 const SMOOTH_TAU_REF = 1e-3
 # Per-quantity target spacing clamp (ψ_N units)
@@ -291,7 +291,7 @@ function _knot_density(equil::PlasmaEquilibrium; tau::Float64, kin::Union{Nothin
 
     # Model regions: geometric core (replaces measurement) and geometric edge floor.
     dlog = (4.0 * tau)^(1 / 3)
-    h_max = min(H_TARGET_MAX, SMOOTH_H_MAX_REF * (tau / SMOOTH_TAU_REF)^(1 / 3))
+    h_max = clamp(SMOOTH_H_MAX_REF * (tau / SMOOTH_TAU_REF)^(1 / 3), 2.0 / REFINED_N_CAP, H_TARGET_MAX)
     # The edge floor assumes a diverging edge q, so it applies only when the edge law fits.
     edge_diverges = edge_q_law(equil) !== nothing
     @inbounds for i in 1:n

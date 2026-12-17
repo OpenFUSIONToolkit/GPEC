@@ -249,5 +249,10 @@ const GridRef = GeneralizedPerturbedEquilibrium.Equilibrium
         grid = GridRef.refined_psi_grid(eq_pest; tau=1e-3)
         @test maximum(diff(grid)) <= 0.01 + GridRef.MIN_KNOT_SPACING
         @test length(grid) - 1 < GridRef.REFINED_N_CAP ÷ 2
+
+        # Flooring h_max at 2/REFINED_N_CAP keeps tight τ from saturating the cap and thinning rational patches.
+        grid_tight = GridRef.refined_psi_grid(eq_pest; tau=1e-6, mandatory=[0.5])
+        @test length(grid_tight) - 1 < GridRef.REFINED_N_CAP
+        @test minimum(diff(filter(x -> 0.495 <= x <= 0.505, grid_tight))) < 0.6 * maximum(diff(filter(x -> 0.2 <= x <= 0.4, grid_tight)))
     end
 end

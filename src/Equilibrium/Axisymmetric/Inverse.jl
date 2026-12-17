@@ -209,7 +209,7 @@ function equilibrium_solver(input::InverseRunInput; override_psi_nodes::Union{No
     # inaccurate where edge surfaces are coarse (q ~ log(1-ψ)). Other inputs keep their input q (the
     # field-line q is inaccurate in cylindrical LAR geometry).
     q_from_geometry = config.eq_type == "ifile"
-    is_pest = config.power_bp == 0 && config.power_b == 0 && config.power_r == 2 && config.power_rc == 0
+    is_pest = config.jac_type == "pest"
     f_sq_in_buf = Vector{Float64}(undef, size(sq_in.y, 2))
     sq_in_hint = Ref(1)
     hint2d = (Ref(1), Ref(1))
