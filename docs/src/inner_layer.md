@@ -53,14 +53,19 @@ Penetration is the first resolved saddle-node bifurcation on the path from ``Q_0
 ### Island flattening
 
 Inside a magnetic island the pressure is flattened along the field, so ``dp/d\psi = 0`` there; outside it the gradient is unchanged.
-For a set of islands of full width ``w`` (ψ_N) centred on their rational surfaces, the flattened intervals are merged where islands overlap, so an overlap is counted once, and the pressure is anchored at its value on the last profile point and integrated inward, as in Fortran GPEC's saturated-island profile.
+This is the belt model of Chang and Callen (1990): each island of full width ``w`` (ψ_N) flattens the whole annulus ``\psi_s \pm f w/2`` about its rational surface, ignoring the island's helical structure, with ``f`` = `width_factor` (default 1, as in Fortran GPEC).
+For a single helical island flattened inside its separatrix, with perpendicular diffusion outside it, the core pressure drops as for a belt of width about ``0.69\,w`` (Chang and Callen's thin-island estimate is ``w/\sqrt{2}``), so ``f = 1`` overstates the core ``\Delta p`` and ``\Delta W`` of an isolated island by about 45 %; ``f \approx 0.69`` matches it.
+Either form assumes the island is wide enough to flatten the profile, ``w \gg w_c`` (Fitzpatrick 1995).
+The flattened intervals are merged where islands overlap, so an overlap is counted once, and the pressure is anchored at its value on the last profile point and integrated inward, as in Fortran GPEC's saturated-island profile.
 For merged intervals ``[a_k, b_k]`` the integral is exact:
 
 ```math
 p_\mathrm{mod}(\psi) = p(\psi) + \sum_{k:\, b_k > \psi} \left[p(b_k) - p(\max(\psi, a_k))\right],
 \qquad
-\Delta W = \tfrac{3}{2}\int (p - p_\mathrm{mod})\, dV .
+\Delta W = \tfrac{3}{2}\int (p - p_\mathrm{mod})\, dV ,
 ```
+
+with ``W`` and ``\Delta W`` integrated over ``\psi_N \in [0, 1]``, extrapolating the profiles past the grid as the equilibrium's own global parameters do.
 
 Every point inward of an interval drops by ``p(a_k) - p(b_k)``, the pedestal-top pressure change when the interval is at the edge.
 Given a bootstrap profile (the `jbs_B` keyword of `island_flattening`), the result also carries the part the islands remove: to leading order ``j_\mathrm{bs} \propto p'``, so it vanishes on the flattened intervals and is unchanged elsewhere, and `jbs_fraction_lost` is the fraction of its volume integral on them.
@@ -98,14 +103,15 @@ D_c_type = "none"                 # critical-Δ offset from parallel transport (
 P_perp_model = "D_perp"           # how the perpendicular Prandtl number is built (below)
 ```
 
-The flattening takes full island widths in ψ_N keyed by surface; every q = m/n surface of the equilibrium gets its key's width:
+The flattening takes full island widths in ψ_N keyed by surface; every q = m/n surface of the equilibrium gets its key's width, so both surfaces of a reversed-shear pair get the same one:
 
 ```toml
 [Tearing.IslandFlattening]
 widths = { "2/1" = 0.05, "3/2" = 0.03 }
+width_factor = 1.0                # belt width over island width; ≈ 0.69 for isolated helical islands
 ```
 
-In a script, `island_flattening(ffs.equil; widths=Dict("2/1" => 0.05))` gives the same result.
+In a script, `island_flattening(ffs.equil; widths=Dict("2/1" => 0.05), width_factor=1.0)` gives the same result.
 
 In a script, `solve(TearingProblem(ffs; critical_resonant_field=CriticalResonantFieldControl()), SLAYERModel(); config=TearingConfig(...))` runs the same stage, and `solve_inner(GGJModel(), p, γ)` evaluates one GGJ layer at a growth rate ``\gamma``.
 GGJ's η and ρ default from the kinetic data (η by the resistivity closure SLAYER uses, ρ = μ·m_p·n_e); pass `eta` and `rho` to `TearingProblem` to override them.

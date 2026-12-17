@@ -913,17 +913,19 @@ include("display_check.jl")
         @testset "island flattening" begin
             # [Tearing.IslandFlattening] alone runs no layer solve; it is island_flattening on the solve's equilibrium.
             widths = Dict{String,Any}("2/1" => 0.05, "3/1" => 0.02)
-            extra = Dict{String,Any}("Tearing" => Dict{String,Any}("IslandFlattening" => Dict{String,Any}("widths" => widths)))
+            extra = Dict{String,Any}("Tearing" => Dict{String,Any}("IslandFlattening" => Dict{String,Any}("widths" => widths, "width_factor" => 0.7)))
             mktempdir() do dir
                 reference = GPEC.main([_stage_deck(dir; extra_sections=extra)])
                 @test reference.tearing === nothing
-                api = island_flattening(reference.ffs.equil; widths)
+                _check_main_display(reference)
+                api = island_flattening(reference.ffs.equil; widths, width_factor=0.7)
                 @test api.delta_W == reference.island_flattening.delta_W
                 @test api.p_mod == reference.island_flattening.p_mod
                 h5open(joinpath(dir, "gpec.h5")) do f
                     @test read(f["Tearing/IslandFlattening/Delta_W"]) == api.delta_W
                     replay = GPEC.parse_deck(TOML.parse(read(f["Input/gpec_toml_raw"])), dir)
-                    @test replay.island_flattening == Dict{String,Float64}(widths)
+                    @test replay.island_flattening == (; widths=Dict{String,Float64}(widths), width_factor=0.7)
+                    @test haskey(f, "Info/Runtimes/island_flattening")
                     @test replay.tearing === nothing
                 end
                 @test_throws ArgumentError GPEC.island_flattening_from_deck(Dict("Tearing" => Dict("IslandFlattening" => Dict("widths" => 0.05))))

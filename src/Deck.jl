@@ -394,18 +394,19 @@ function tearing_from_deck(inputs::AbstractDict)
 end
 
 """
-    island_flattening_from_deck(inputs) -> Union{Nothing,Dict{String,Float64}}
+    island_flattening_from_deck(inputs) -> Union{Nothing,NamedTuple}
 
-The full island widths (ψ_N) keyed by `"m/n"` of `[Tearing.IslandFlattening] widths`; `nothing` without that section.
+`(; widths, width_factor)` of `[Tearing.IslandFlattening]`: the full island widths (ψ_N) keyed by `"m/n"` and the belt
+width over the island width (default 1); `nothing` without that section.
 """
 function island_flattening_from_deck(inputs::AbstractDict)
     table = get(get(inputs, "Tearing", Dict{String,Any}()), "IslandFlattening", nothing)
     table === nothing && return nothing
-    kwargs = section_keywords(table, "Tearing.IslandFlattening", Dict{Symbol,Any}(:widths => AbstractDict))
+    kwargs = section_keywords(table, "Tearing.IslandFlattening", Dict{Symbol,Any}(:widths => AbstractDict, :width_factor => Float64))
     widths = get(kwargs, :widths, nothing)
     (widths isa AbstractDict && !isempty(widths) && all(v -> v isa Real, values(widths))) ||
         throw(ArgumentError("[Tearing.IslandFlattening] widths must be a table of full widths in ψ_N keyed by m/n, e.g. widths = { \"2/1\" = 0.05 }"))
-    return Dict{String,Float64}(String(k) => Float64(v) for (k, v) in widths)
+    return (; widths=Dict{String,Float64}(String(k) => Float64(v) for (k, v) in widths), width_factor=get(kwargs, :width_factor, 1.0))
 end
 
 """
@@ -620,7 +621,7 @@ function deck_inputs(deck::NamedTuple, config::Equilibrium.EquilibriumConfig, an
     end
     if deck.island_flattening !== nothing
         tearing = get!(inputs, "Tearing", Dict{String,Any}())
-        tearing["IslandFlattening"] = Dict{String,Any}("widths" => Dict{String,Any}(deck.island_flattening))
+        tearing["IslandFlattening"] = _island_flattening_table(deck.island_flattening.widths, deck.island_flattening.width_factor)
     end
     deck.kinetic_forces === nothing || merge!(inputs, deck_sections(deck.kinetic_forces))
     pe = deck.perturbed_equilibrium
@@ -670,8 +671,14 @@ deck_sections(m::ForceFreeStates.MatchResult) =
     merge(deck_sections(m.model), Dict{String,Any}("Match" => merge(_deck_table(m.problem, (:ffs,)), Dict{String,Any}("inner_model" => _inner_model_token(m.model)))))
 deck_sections(kf::KineticForcesResult) = deck_sections(kf.control)
 deck_sections(t::TearingResult) = t.model === nothing ? Dict{String,Any}() : _tearing_sections(t.problem, t.problem.critical_resonant_field, t.model, t.config)
-deck_sections(r::IslandFlatteningResult) =
-    Dict{String,Any}("Tearing" => Dict{String,Any}("IslandFlattening" => Dict{String,Any}("widths" => Dict{String,Any}(r.widths))))
+deck_sections(r::IslandFlatteningResult) = Dict{String,Any}("Tearing" => Dict{String,Any}("IslandFlattening" => _island_flattening_table(r.widths, r.width_factor)))
+
+# The [Tearing.IslandFlattening] table, stating width_factor only when it is not the default.
+function _island_flattening_table(widths, width_factor)
+    table = Dict{String,Any}("widths" => Dict{String,Any}(widths))
+    width_factor == 1 || (table["width_factor"] = width_factor)
+    return table
+end
 deck_sections(ef::ErrorFieldsResult) = _error_fields_sections(ef.settings, ef.tolerances === nothing ? "" : _RECORDED_TOLERANCES)
 
 function deck_sections(ffs::ForceFreeStatesResult)

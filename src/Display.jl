@@ -10,7 +10,7 @@ using .ForceFreeStates: SolutionProfiles, FreeBoundaryResult, DeltaPrimeData, Ga
 using .PerturbedEquilibrium: PerturbedEquilibriumState
 using .KineticForces: MethodResult, KineticForcesState
 using .ErrorFields: MonteCarloResult, RiskResult, EFCCoupling
-using .Tearing: GrowthRateResult
+using .Tearing: GrowthRateResult, IslandFlatteningResult
 using .ForcingTerms: RMPSource, RMPSpectrum, RMPFieldSum
 
 _fmt(x::Real) = @sprintf("%.4g", x)
@@ -500,5 +500,22 @@ function Base.show(io::IO, ::MIME"text/plain", r::TearingResult)
     crf = r.critical_resonant_field
     crf.enabled && _row(io, "B_r,crit [T]", _list(_fmt.(crf.br_crit_tesla)))
     isempty(r.scan_data) || _row(io, "Scan data", "$(length(r.scan_data)) stored")
+    return nothing
+end
+
+# Island flattening
+
+function Base.show(io::IO, r::IslandFlatteningResult)
+    return print(io, "IslandFlatteningResult(", _plural(length(r.islands), "island"), ", ΔW/W = ", _fmt(r.delta_W / r.W), ")")
+end
+
+function Base.show(io::IO, ::MIME"text/plain", r::IslandFlatteningResult)
+    print(io, "IslandFlatteningResult  ", _plural(length(r.islands), "island"), " in ", _plural(length(r.intervals), "flattened interval"))
+    _row(io, "Widths", isempty(r.widths) ? "none" : _list(["$k: $(_fmt(v))" for (k, v) in sort!(collect(r.widths))]))
+    r.width_factor == 1 || _row(io, "Width factor", _fmt(r.width_factor))
+    _row(io, "Surfaces", isempty(r.islands) ? "none" : _list(["$(i.m)/$(i.n) at ψ = $(_fmt(i.psi))$(i.clipped ? " (clipped)" : "")" for i in r.islands]; max=4))
+    _row(io, "Stored energy", "W = $(_fmt(r.W)) J, ΔW = $(_fmt(r.delta_W)) J ($(_pct(100 * r.delta_W / r.W)))")
+    _row(io, "Axis Δp", "$(_fmt(r.delta_p0)) Pa")
+    _row(io, "Bootstrap lost", isempty(r.jbs_B) ? "not computed" : _pct(100 * r.jbs_fraction_lost))
     return nothing
 end

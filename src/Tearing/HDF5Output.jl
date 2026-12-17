@@ -20,11 +20,14 @@ using HDF5
 """
     save_to_hdf5(parent::Union{HDF5.File,HDF5.Group}, result::TearingResult)
 
-Write `result` into a `Tearing/` subgroup of `parent`, replacing any existing one.
+Write `result` into a `Tearing/` subgroup of `parent`, replacing an earlier `TearingResult` there and keeping
+`Tearing/IslandFlattening/`, which is its own result.
 """
 function save_to_hdf5(parent::Union{HDF5.File,HDF5.Group},
     result::TearingResult)
-    g = replace_group!(parent, "Tearing")
+    g = ensure_group(parent, "Tearing")
+    foreach(k -> k == "IslandFlattening" || delete_object(g, k), collect(keys(g)))
+    foreach(k -> delete!(attrs(g), k), collect(keys(attrs(g))))
     g["enabled"] = Int(result.enabled)
     # Which inner-layer model produced PerSurface/: each model writes its own field set,
     # so readers must not have to infer it from the schema.
@@ -369,12 +372,13 @@ const ISLAND_FLATTENING_H5_ANNOTATIONS = [
     "Intervals/psi_in" => (; long_name="inner end of each merged flattened interval (ψ_N)", dims=("interval",)),
     "Intervals/psi_out" => (; long_name="outer end of each merged flattened interval (ψ_N)", dims=("interval",)),
     "Intervals/Delta_p" => (; long_name="pressure drop p(ψ_in) − p(ψ_out) across each merged interval", units="Pa", dims=("interval",)),
-    "Profiles/psi" => (; long_name="normalized poloidal flux ψ_N (profile grid with the interval ends added)", dims=("psi",)),
+    "Profiles/psi" => (; long_name="normalized poloidal flux ψ_N (profile grid with each interval's ends and midpoint added)", dims=("psi",)),
     "Profiles/p" => (; long_name="equilibrium pressure", units="Pa", dims=("psi",)),
     "Profiles/p_mod" => (; long_name="pressure flattened across the islands, anchored at the boundary", units="Pa", dims=("psi",)),
     "Profiles/jbs_B" => (; long_name="given bootstrap profile (⟨j_bs·B⟩, or a current density for a current fraction)", dims=("psi",)),
     "Profiles/jbs_B_mod" => (; long_name="given bootstrap profile with the flattened intervals removed (j_bs ∝ p′ to leading order)", dims=("psi",)),
-    "W" => (; long_name="stored energy (3/2)∫p dV", units="J"),
+    "width_factor" => (; long_name="width of each flattened belt over the island's full width"),
+    "W" => (; long_name="stored energy (3/2)∫p dV over ψ_N ∈ [0, 1]", units="J"),
     "Delta_W" => (; long_name="stored energy removed by the flattening (3/2)∫(p − p_mod) dV", units="J"),
     "Delta_W_over_W" => (; long_name="fraction of the stored energy removed"),
     "Delta_p0" => (; long_name="on-axis pressure drop", units="Pa"),
@@ -406,6 +410,7 @@ function save_to_hdf5(parent::Union{HDF5.File,HDF5.Group}, r::IslandFlatteningRe
         g["Profiles/jbs_B"] = r.jbs_B
         g["Profiles/jbs_B_mod"] = r.jbs_B_mod
     end
+    g["width_factor"] = r.width_factor
     g["W"] = r.W
     g["Delta_W"] = r.delta_W
     g["Delta_W_over_W"] = r.delta_W / r.W

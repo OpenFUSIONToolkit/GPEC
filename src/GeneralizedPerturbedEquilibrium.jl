@@ -235,7 +235,7 @@ function main_from_inputs(
     # After the tearing save, which rewrites Tearing/.
     if deck.island_flattening !== nothing
         island_flat = _timed_stage(runtimes, "island_flattening", "Island Flattening") do
-            island_flattening(equil; widths=deck.island_flattening)
+            island_flattening(equil; deck.island_flattening...)
         end
         save_to_hdf5(output_file, island_flat)
     end

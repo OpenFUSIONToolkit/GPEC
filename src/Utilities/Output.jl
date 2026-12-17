@@ -25,22 +25,26 @@ The methods live with the deck translation of the top module, the inverse of its
 """
 function deck_sections end
 
+# Sub-tables written by a result of their own, which the result owning the enclosing section must keep.
+const SEPARATE_RESULT_TABLES = ("IslandFlattening",)
+
 """
     record_inputs!(target, result)
 
 Merge the deck sections of `result` into the run record `Input/gpec_toml_raw` of `target`, so every saved result adds
-the deck it was computed from. A result replaces its section's scalars and the sub-tables it states, and keeps recorded
-sub-tables it does not state (a section stated only as sub-tables keeps the recorded scalars too).
+the deck it was computed from. A result stated only as sub-tables of `SEPARATE_RESULT_TABLES` (such as
+`[Tearing.IslandFlattening]`) replaces just those; any other result owns its sections, replacing their scalars and
+sub-tables but keeping recorded `SEPARATE_RESULT_TABLES`.
 """
 function record_inputs!(target::Union{HDF5.File,HDF5.Group}, result)
     path = "Input/gpec_toml_raw"
     deck = haskey(target, path) ? TOML.parse(read(target[path])) : Dict{String,Any}()
-    # A result owns its section's scalars and the sub-tables it states; recorded sub-tables it does not state stay.
+    separate(table) = filter(p -> p.first in SEPARATE_RESULT_TABLES && p.second isa AbstractDict, table)
     for (k, v) in deck_sections(result)
         old = get(deck, k, nothing)
         deck[k] =
             !(v isa AbstractDict && old isa AbstractDict) ? v :
-            all(x -> x isa AbstractDict, values(v)) ? merge(old, v) : merge(filter(p -> p.second isa AbstractDict, old), v)
+            !isempty(v) && all(in(SEPARATE_RESULT_TABLES), keys(v)) ? merge(old, v) : merge(separate(old), v)
     end
     haskey(target, path) && HDF5.delete_object(target, path)
     target[path] = sprint(TOML.print, deck)
