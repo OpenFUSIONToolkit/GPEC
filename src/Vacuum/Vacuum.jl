@@ -454,14 +454,25 @@ end
 
 """
     vacuum_field(op::VacuumFieldOperator, flux, R, Z; interior=false) -> (; χ, B_R, B_Z, B_φ, region)
-    vacuum_field(op::VacuumFieldOperator, flux, R, φ, Z; interior=false) -> (; χ, B_R, B_φ, B_Z, region)
+    vacuum_field(op::VacuumFieldOperator, flux, R, ϕ, Z; interior=false) -> (; χ, B_R, B_φ, B_Z, region)
 
-Vacuum field of the normal-flux spectra `flux` (`mpert × k`, the Φ_m of `op`). `(R, Z)` evaluates complex harmonics
-on φ = 0; `(R, φ, Z)` evaluates the real physical field at geometric toroidal angle φ. Outputs are `length(R) × k`;
-`region` is 0 in the plasma, 1 outside. Targets outside the evaluated region (`interior=true` needs `compute_Iv=true`)
-are zero.
+Vacuum field of the normal-flux spectra `flux` (`mpert × k`, harmonics `Φ_m = A·b̄_m` of `op`). `(R, Z)` returns
+complex harmonics `exp(i(mθ - nϕ))` on `ϕ = 0`; `(R, ϕ, Z)` returns the real field at internal toroidal angle `ϕ`,
+with `B_φ` along `+ϕ` (machine angle `φ = -helicity·ϕ` and `B_φ,lab = -helicity·B_φ`). Outputs are `length(R) × k`;
+`region` is 0 inside the plasma and 1 outside, with unevaluated regions (`interior=true` needs `compute_Iv=true`) zeroed.
 """
 function vacuum_field(
+    op::VacuumFieldOperator{<:PlasmaGeometry},
+    flux::AbstractVecOrMat,
+    R::AbstractArray,
+    Z::AbstractArray;
+    interior::Bool=false
+)
+    return _vacuum_field(op, flux, R, Z; interior)
+end
+
+# Internal 2D harmonic evaluation supporting `both=true` (exterior + interior) and precomputed `closest_point` `targets`.
+function _vacuum_field(
     op::VacuumFieldOperator{<:PlasmaGeometry},
     flux::AbstractVecOrMat,
     R::AbstractArray,
@@ -482,13 +493,13 @@ function vacuum_field(
     op::VacuumFieldOperator{<:PlasmaGeometry},
     flux::AbstractVecOrMat,
     R::AbstractArray,
-    φ::AbstractArray,
+    ϕ::AbstractArray,
     Z::AbstractArray;
     interior::Bool=false
 )
-    size(R) == size(φ) == size(Z) || throw(DimensionMismatch("R, φ and Z differ in size"))
+    size(R) == size(ϕ) == size(Z) || throw(DimensionMismatch("R, ϕ and Z differ in size"))
     harmonics = vacuum_field(op, flux, R, Z; interior)
-    phase = cis.(-only(op.n_modes) .* vec(φ))
+    phase = cis.(-only(op.n_modes) .* vec(ϕ))
     return (;
         χ=real.(harmonics.χ .* phase),
         B_R=real.(harmonics.B_R .* phase),
@@ -501,7 +512,7 @@ end
 """
     vacuum_field(plasma::PlasmaGeometry, n, χ, b, R, Z; interior=false)
 
-Same, from nodal densities (`mtheta × k`): surface potential `χ` and `b = R|∂_θx|B·n̂`.
+Same, from nodal densities (`mtheta × k`): surface potential `χ` and normal-flux density `b = R|∂_θx|B·n̂`.
 """
 function vacuum_field(
     plasma::PlasmaGeometry,
@@ -519,31 +530,31 @@ function vacuum_field(
 end
 
 """
-    vacuum_field_grid(op::VacuumFieldOperator, flux, R, φ, Z; interior=false) -> (; χ, B_R, B_φ, B_Z, region)
+    vacuum_field_grid(op::VacuumFieldOperator, flux, R, ϕ, Z; interior=false) -> (; χ, B_R, B_φ, B_Z, region)
 
-[`vacuum_field`](@ref) on the tensor grid `R × φ × Z` (outputs `nR × nφ × nZ × k`).
+[`vacuum_field`](@ref) on the tensor grid `R × ϕ × Z` in internal toroidal angle `ϕ` (outputs `nR × nϕ × nZ × k`).
 """
 function vacuum_field_grid(
     op::VacuumFieldOperator{<:PlasmaGeometry},
     flux::AbstractVecOrMat,
     R::AbstractVector,
-    φ::AbstractVector,
+    ϕ::AbstractVector,
     Z::AbstractVector;
     interior::Bool=false
 )
-    nR, nφ, nZ = length(R), length(φ), length(Z)
+    nR, nϕ, nZ = length(R), length(ϕ), length(Z)
     num_rhs = size(flux, 2)
     R_plane = vec([r for r in R, _ in Z])
     Z_plane = vec([z for _ in R, z in Z])
     harmonics = vacuum_field(op, flux, R_plane, Z_plane; interior)
-    phase = reshape(cis.(-only(op.n_modes) .* φ), 1, nφ, 1, 1)
+    phase = reshape(cis.(-only(op.n_modes) .* ϕ), 1, nϕ, 1, 1)
 
     return (;
         χ=real.(reshape(harmonics.χ, nR, 1, nZ, num_rhs) .* phase),
         B_R=real.(reshape(harmonics.B_R, nR, 1, nZ, num_rhs) .* phase),
         B_φ=real.(reshape(harmonics.B_φ, nR, 1, nZ, num_rhs) .* phase),
         B_Z=real.(reshape(harmonics.B_Z, nR, 1, nZ, num_rhs) .* phase),
-        region=repeat(reshape(harmonics.region, nR, 1, nZ), 1, nφ, 1)
+        region=repeat(reshape(harmonics.region, nR, 1, nZ), 1, nϕ, 1)
     )
 end
 end

@@ -17,7 +17,7 @@ using StaticArrays: SVector
             sum(f, 2π .* (0:511) ./ 512) .* (2π / 512)
         end
     end
-    # Exact nodal densities χ and b̃ = R|∂_θx|B·n̂
+    # Exact nodal densities χ and normal-flux density b = R|∂_θx|B·n̂
     function densities(c, rings; n=n)
         t = [ring_field(c.x[j], c.z[j], rings; n) for j in eachindex(c.x)]
         return getindex.(t, 1), [c.x[j] * (c.dz_dθ[j] * t[j][2] - c.dx_dθ[j] * t[j][3]) for j in eachindex(c.x)]
@@ -140,15 +140,15 @@ using StaticArrays: SVector
         @test f2.B_R[:, 1] ≈ f1.B_R[:, 1] && f2.B_R[:, 2] ≈ 2im .* f1.B_R[:, 1]
         @test_throws ArgumentError vacuum_field(op, Φ, R, Z; interior=true)
 
-        # Real cylindrical (R, φ, Z) points and R × φ × Z tensor grid
-        φ_pts = [0.0, 0.3, 0.9, 1.7]
-        f3d = vacuum_field(op, Φ, R[1:4], φ_pts, Z[1:4])
-        @test f3d.B_R ≈ real.(f1.B_R .* cis.(-n .* φ_pts)) && f3d.B_φ ≈ real.(f1.B_φ .* cis.(-n .* φ_pts))
-        @test_throws DimensionMismatch vacuum_field(op, Φ, R[1:4], φ_pts[1:2], Z[1:4])
-        Rg, φg, Zg = [2.4, 2.6], [0.0, 0.5, 1.2], [-0.2, 0.3]
-        g = vacuum_field_grid(op, [Φ 2im .* Φ], Rg, φg, Zg)
+        # Real cylindrical (R, ϕ, Z) points and R × ϕ × Z tensor grid
+        ϕ_pts = [0.0, 0.3, 0.9, 1.7]
+        f3d = vacuum_field(op, Φ, R[1:4], ϕ_pts, Z[1:4])
+        @test f3d.B_R ≈ real.(f1.B_R .* cis.(-n .* ϕ_pts)) && f3d.B_φ ≈ real.(f1.B_φ .* cis.(-n .* ϕ_pts))
+        @test_throws DimensionMismatch vacuum_field(op, Φ, R[1:4], ϕ_pts[1:2], Z[1:4])
+        Rg, ϕg, Zg = [2.4, 2.6], [0.0, 0.5, 1.2], [-0.2, 0.3]
+        g = vacuum_field_grid(op, [Φ 2im .* Φ], Rg, ϕg, Zg)
         @test size(g.B_R) == (2, 3, 2, 2) && size(g.region) == (2, 3, 2)
-        pts = vec([(r, p, z) for r in Rg, p in φg, z in Zg])
+        pts = vec([(r, p, z) for r in Rg, p in ϕg, z in Zg])
         gd = vacuum_field(op, [Φ 2im .* Φ], first.(pts), getindex.(pts, 2), last.(pts))
         @test reshape(g.B_R, :, 2) ≈ gd.B_R && reshape(g.B_φ, :, 2) ≈ gd.B_φ && vec(g.region) == gd.region
 
@@ -158,7 +158,7 @@ using StaticArrays: SVector
         fe = vacuum_field(op_both, Φ, Rm, Zm)
         fi = vacuum_field(op_both, Φ, Rm, Zm; interior=true)
         precomputed = [V.closest_point(op_both.plasma, Rm[i], Zm[i]) for i in eachindex(Rm)]
-        fb = vacuum_field(op_both, Φ, Rm, Zm; both=true, targets=precomputed)
+        fb = V._vacuum_field(op_both, Φ, Rm, Zm; both=true, targets=precomputed)
         @test fb.region == fe.region
         @test fb.B_R ≈ fe.B_R .+ fi.B_R && fb.B_Z ≈ fe.B_Z .+ fi.B_Z && fb.χ ≈ fe.χ .+ fi.χ
     end

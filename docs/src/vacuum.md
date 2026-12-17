@@ -80,22 +80,23 @@ close to the surface use normal-line interpolation anchored at the exact one-sid
 
 Two entry points are supported:
 
-- From a no-wall vacuum solve: build a `VacuumFieldOperator(inputs)` and pass normal-flux spectra ``\Phi_m`` (`mpert × k`).
-- From nodal densities: pass a `PlasmaGeometry` together with ``\chi`` and ``\tilde b = R|\partial_\theta\mathbf{x}|\,\mathbf{B}\cdot\hat n`` on its nodes.
+- From a no-wall vacuum solve: build a `VacuumFieldOperator(inputs)` and pass normal-flux spectra ``\Phi_m = A\bar b_m`` (`mpert × k`), the surface area ``A`` times the area-weighted normal field ``\bar b_m`` of the [Conventions Reference](conventions.md).
+- From nodal densities: pass a `PlasmaGeometry` together with surface potential ``\chi`` and normal-flux density ``b = R|\partial_\theta\mathbf{x}|\,\mathbf{B}\cdot\hat n`` on its nodes.
 
 The operator solves without a wall, matching the free-space perturbed-equilibrium model. Passing `(R, Z)` returns
-complex harmonics carrying ``e^{i(m\theta - n\phi)}`` on ``\phi = 0`` (with ``B_\phi = -in\chi/R``); passing
-`(R, φ, Z)` or using `vacuum_field_grid` returns the real cylindrical field. The returned `region` flag is `0` inside
-the plasma and `1` outside, with targets outside the evaluated region set to zero; evaluating the interior field
-(`interior=true`) requires `compute_Iv=true`.
+complex harmonics carrying ``e^{i(m\theta - n\phi)}`` on ``\phi = 0`` (`B_φ` ``= -in\chi/R`` along ``+\phi``); passing
+`(R, ϕ, Z)` or using `vacuum_field_grid` evaluates the real cylindrical field at GPEC's internal toroidal angle ``\phi``
+(laboratory angle ``\phi_\mathrm{lab} = -\mathrm{helicity}\cdot\phi``, toroidal component ``B_{\phi,\mathrm{lab}} = -\mathrm{helicity}\cdot B_\phi``).
+The returned `region` flag is `0` inside the plasma and `1` outside, with targets outside the evaluated region set to
+zero; evaluating the interior field (`interior=true`) requires `compute_Iv=true`.
 
 ```julia
 using GeneralizedPerturbedEquilibrium.Vacuum
 
 op = VacuumFieldOperator(inputs)
-f_2d = vacuum_field(op, Φ, R, Z)          # complex harmonics on φ = 0
-f = vacuum_field(op, Φ, R, φ, Z)          # real cylindrical field at points (R, φ, Z)
-g = vacuum_field_grid(op, Φ, Rs, φs, Zs)  # real cylindrical field on R × φ × Z
+f_2d = vacuum_field(op, Φ, R, Z)          # complex harmonics on ϕ = 0
+f = vacuum_field(op, Φ, R, ϕ, Z)          # real cylindrical field at points (R, ϕ, Z)
+g = vacuum_field_grid(op, Φ, Rs, ϕs, Zs)  # real cylindrical field on R × ϕ × Z
 ```
 
 ## API reference
