@@ -18,6 +18,7 @@ module BootstrapCurrent
 using FastInterpolations
 using ..NeoclassicalResistivity: coulomb_log_e
 using ..TrappedFraction: TrappedFractionMethod, HirshmanSigmar, trapped_fraction
+import ..flux_surface_samples
 
 export redl_coefficients, coulomb_log_i, nu_star_i_koh, nu_star_e_floored, jdotB_bootstrap, surface_moments, bootstrap_current, bootstrap_current_surface
 
@@ -112,31 +113,12 @@ and `q`, `F = R B_φ`, `R_max`, `R_min`, `R_geo = (R_max + R_min)/2`, `eps = (R_
 """
 function surface_moments(equil, psi_N::Real)
     profiles = equil.profiles
-    chi1 = 2π * equil.psio
     psi = Float64(psi_N)
     q = profiles.q_spline(psi)
     F = profiles.F_spline(psi) / 2π
-    ys = equil.rzphi_ys[1:(end-1)]
-    n = length(ys)
-    B = zeros(n)
-    w = zeros(n)
-    R = zeros(n)
-    for (i, theta) in enumerate(ys)
-        rfac = sqrt(equil.rzphi_rsquared((psi, theta)))
-        jac = equil.rzphi_jac((psi, theta))
-        fy1 = FastInterpolations.deriv_view(equil.rzphi_rsquared, (0, 1))((psi, theta))
-        fy2 = FastInterpolations.deriv_view(equil.rzphi_offset, (0, 1))((psi, theta))
-        fy3 = FastInterpolations.deriv_view(equil.rzphi_nu, (0, 1))((psi, theta))
-        eta = 2π * (theta + equil.rzphi_offset((psi, theta)))
-        r = equil.ro + rfac * cos(eta)
-        v21 = fy1 / (2 * rfac * jac)
-        v22 = (1 + fy2) * 2π * rfac / jac
-        v23 = fy3 * r / jac
-        v33 = 2π * r / jac
-        B[i] = chi1 * sqrt(v21^2 + v22^2 + (v23 + q * v33)^2)
-        w[i] = jac
-        R[i] = r
-    end
+    # The distinct θ knots; the sampler's last point repeats the first.
+    s = flux_surface_samples(equil, psi)
+    B, w, R = sqrt.(s.bsq[1:(end-1)]), s.jac[1:(end-1)], s.R[1:(end-1)]
     wsum = sum(w)
     avg(x) = sum(w .* x) / wsum
     R_max, R_min = maximum(R), minimum(R)
@@ -179,6 +161,15 @@ function _check_kinetic(kinetic)
     end
 end
 
+# The ψ_N span of the equilibrium's profile grid, starting at its first interior knot when the grid starts on the axis.
+_surface_range(equil) = (xs = equil.profiles.xs; (xs[1] > 0 ? xs[1] : xs[2], min(xs[end], prevfloat(1.0))))
+
+function _check_surfaces(caller, x, lo, hi)
+    (lo <= minimum(x) && maximum(x) <= hi) ||
+        throw(ArgumentError("$caller: psi_N ∈ [$(minimum(x)), $(maximum(x))] reaches outside the equilibrium's surfaces [$lo, $hi]"))
+    return nothing
+end
+
 # Redl ⟨j_bs·B⟩ on one surface from its geometry `g` (surface_moments), local profiles and their d/dψ.
 function _bootstrap_point(g, ne, ni, Te, Ti, Zeff, dne, dni, dTe, dTi, method, Z_dom)
     f_t = trapped_fraction(g.B, g.weights, method)
@@ -189,23 +180,28 @@ function _bootstrap_point(g, ne, ni, Te, Ti, Zeff, dne, dni, dTe, dTi, method, Z
 end
 
 """
-    bootstrap_current(equil, kinetic=equil.kinetic; psi_N=range(0.05, 0.95; length=91), trapped_fraction_method=HirshmanSigmar(), Z_dom=1) -> NamedTuple
+    bootstrap_current(equil, kinetic=equil.kinetic; psi_N=nothing, trapped_fraction_method=HirshmanSigmar(), Z_dom=1) -> NamedTuple
 
 Bootstrap current profiles on `psi_N` for a `PlasmaEquilibrium` and its `KineticProfileData` (needs `n_e`, `n_i`, `T_e`, `T_i`; `Z_eff` is the
 `zeff` profile, else quasi-neutrality with one impurity of `impurity_charge` and a charge-1 main ion). The kinetic columns are cubic-spline interpolated onto `psi_N` and differentiated by
 second-order finite differences in ψ = psio ψ_N, as TokaMaker does, so a fine `psi_N` grid is needed for smooth gradients.
-`psi_N` must hold at least three strictly increasing points inside (0, 1). `trapped_fraction_method` is a `TrappedFractionMethod`;
+`psi_N` defaults to 91 evenly spaced surfaces spanning the equilibrium's own grid, [psilow, psihigh] (from its first interior knot
+when psilow = 0), so an H-mode pedestal is included; a given `psi_N` must hold at least three strictly increasing points inside
+that grid and inside (0, 1). `trapped_fraction_method` is a `TrappedFractionMethod`;
 `LinLiuMiller()` reproduces TokaMaker. For one surface with spline derivatives use [`bootstrap_current_surface`](@ref).
+The pressure gradient of the L31 term is (n_e T_e + n_i T_i)′ with `n_i` the main-ion density, as in TokaMaker, so it leaves out
+the impurity pressure (about 2 % of p for carbon at Z_eff = 2) that Redl's total pressure includes.
 Returns `psi_N`, `jdotB` (⟨j_bs·B⟩ [T A/m²]), `jphi_bs = ⟨j_bs·B⟩ F⟨1/R⟩/⟨B²⟩` [A/m²], `f_t`, `nu_e_star`, `nu_i_star`, `eps`, `R_geo`, `q`, `F`,
 `avg_B2`, `avg_invR`, `avg_invR2`, `L31`, `L32`, `L34`, `alpha`. `jphi_bs` is the field-aligned part only; TokaMaker's `jphi_bs`
 also adds the pressure-driven term P′(⟨R⟩ − F²⟨1/R⟩/⟨B²⟩).
 """
-function bootstrap_current(equil, kinetic=equil.kinetic; psi_N=range(0.05, 0.95; length=91), trapped_fraction_method::TrappedFractionMethod=HirshmanSigmar(),
+function bootstrap_current(equil, kinetic=equil.kinetic; psi_N=nothing, trapped_fraction_method::TrappedFractionMethod=HirshmanSigmar(),
     Z_dom::Real=1)
     _check_kinetic(kinetic)
-    x = collect(Float64, psi_N)
-    (length(x) >= 3 && all(>(0), diff(x)) && 0 < x[1] && x[end] < 1) ||
-        throw(ArgumentError("bootstrap_current: psi_N needs at least three strictly increasing points inside (0, 1)"))
+    lo, hi = _surface_range(equil)
+    x = psi_N === nothing ? collect(range(lo, hi; length=91)) : collect(Float64, psi_N)
+    (length(x) >= 3 && all(>(0), diff(x))) || throw(ArgumentError("bootstrap_current: psi_N needs at least three strictly increasing points"))
+    _check_surfaces("bootstrap_current", x, lo, hi)
     interp(y) = (itp = cubic_interp(kinetic.psi, y); [itp(xi) for xi in x])
     ne, ni, Te, Ti = interp(kinetic.n_e), interp(kinetic.n_i), interp(kinetic.T_e), interp(kinetic.T_i)
     zeff = _zeff_closure(kinetic)
@@ -228,14 +224,14 @@ end
 """
     bootstrap_current_surface(equil, psi_N, kinetic=equil.kinetic; trapped_fraction_method=HirshmanSigmar(), Z_dom=1) -> NamedTuple
 
-Redl ⟨j_bs·B⟩ on the single surface `psi_N` ∈ (0, 1), as [`bootstrap_current`](@ref) assembles it but with the profile gradients taken
+Redl ⟨j_bs·B⟩ on the single surface `psi_N`, inside the equilibrium's grid, as [`bootstrap_current`](@ref) assembles it but with the profile gradients taken
 from the cubic splines of the kinetic columns, so no grid of neighbouring surfaces is needed. The spline gradient differs from the
 second-order finite difference of `bootstrap_current` by that difference's O(h²) error, largest where the profiles are steep. Returns `jdotB` [T A/m²], `jphi_bs` [A/m²],
 `f_t`, `nu_e_star`, `nu_i_star`, `Z_eff`, `L31`, `L32`, `L34`, `alpha` and the surface geometry `geometry` of [`surface_moments`](@ref).
 """
 function bootstrap_current_surface(equil, psi_N::Real, kinetic=equil.kinetic; trapped_fraction_method::TrappedFractionMethod=HirshmanSigmar(), Z_dom::Real=1)
     _check_kinetic(kinetic)
-    0 < psi_N < 1 || throw(ArgumentError("bootstrap_current_surface: psi_N = $psi_N must lie inside (0, 1)"))
+    _check_surfaces("bootstrap_current_surface", [psi_N], _surface_range(equil)...)
     x = Float64(psi_N)
     val_deriv(y) = (itp = cubic_interp(kinetic.psi, y); (itp(x), itp(x; deriv=DerivOp(1)) / equil.psio))
     (ne, dne), (ni, dni), (Te, dTe), (Ti, dTi) = val_deriv(kinetic.n_e), val_deriv(kinetic.n_i), val_deriv(kinetic.T_e), val_deriv(kinetic.T_i)
