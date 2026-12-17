@@ -4,8 +4,8 @@ equil_numerical_params.jl
 Sweeps numerical parameters to characterize accuracy vs. cost of the EFIT tracer.
 
 Sweeps:
-  - mpsi ∈ {64, 128, 256}              
-  - mtheta ∈ {128, 256, 512}            
+  - mpsi ∈ {64, 128, 256}
+  - mtheta ∈ {128, 256, 512}
 
 Accuracy metric: max roundtrip error over a sparse (ψ, θ) sample grid.
 Performance metric: wall-clock runtime.
