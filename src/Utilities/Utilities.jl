@@ -21,6 +21,15 @@ mathematical utilities.
 """
 module Utilities
 
+"""
+    flux_surface_samples(equil, psi) -> NamedTuple
+
+The geometry of one flux surface at the equilibrium's θ knots. Its method is in `Equilibrium`, which loads after
+`Utilities`, so the neoclassical closures here can sample an equilibrium's surfaces.
+"""
+function flux_surface_samples end
+export flux_surface_samples
+
 include("FourierTransforms.jl")
 include("FourierCoefficients.jl")
 include("PhysicalConstants.jl")
@@ -66,14 +75,5 @@ export trapped_fraction, trapped_fraction_nodes, trapped_fraction_eps
 using .BootstrapCurrent
 export BootstrapCurrent
 export redl_coefficients, jdotB_bootstrap, bootstrap_current, bootstrap_current_surface
-
-"""
-    flux_surface_samples(equil, psi) -> NamedTuple
-
-The geometry of one flux surface at the equilibrium's θ knots. Its method is in `Equilibrium`, which loads after
-`Utilities`, so the neoclassical closures here can sample an equilibrium's surfaces.
-"""
-function flux_surface_samples end
-export flux_surface_samples
 
 end # module Utilities
