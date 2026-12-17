@@ -234,8 +234,9 @@ function equilibrium_solver(input::InverseRunInput; override_psi_nodes::Union{No
             rfac = sqrt(f_rsq)
             r = ro + rfac * cos(twopi * (theta + f_deta))
             jacfac = fx_rsq * (1 + fy_deta) - fy_rsq * fx_deta
-            w11 = (1 + fy_deta) * twopi^2 * rfac / jacfac
-            w12 = -fy_rsq * pi / (rfac * jacfac)
+            # ∇ψ components in (rfac, η); the eqfun formula below with its Jacobian 2π²·r·jacfac substituted
+            w11 = 2 * (1 + fy_deta) * rfac / jacfac
+            w12 = -fy_rsq / (twopi * rfac * jacfac)
             bp = psio * sqrt(w11 * w11 + w12 * w12) / r
             bt = f_sq_in_buf[1] / r
             b = sqrt(bp * bp + bt * bt)
@@ -310,7 +311,6 @@ function equilibrium_solver(input::InverseRunInput; override_psi_nodes::Union{No
     rzphi_nu = cubic_interp(rzphi_grid2d, rzphi_fs[:, :, 3]; itp_opts2d...)
     rzphi_jac = cubic_interp(rzphi_grid2d, rzphi_fs[:, :, 4]; itp_opts2d...)
 
-    v = zeros(Float64, 3, 3)
     for ipsi in 0:mpsi
         f_sq_vec = @view sq.y[ipsi+1, :]
         for itheta in 0:mtheta
@@ -333,27 +333,19 @@ function equilibrium_solver(input::InverseRunInput; override_psi_nodes::Union{No
                 rzphi_nu.nodal_derivs.partials[3, ipsi+1, itheta+1],
                 rzphi_jac.nodal_derivs.partials[3, ipsi+1, itheta+1]
             )
-            rfac = sqrt(f_rzphi[1])
-            eta = twopi * (itheta / mtheta + f_rzphi[2])
-            r = ro + rfac * cos(eta)
+            v = metric_rows(ro, itheta / mtheta, f_rzphi[1], f_rzphi[2]; r2_x=fx_rzphi[1], deta_x=fx_rzphi[2], nu_x=fx_rzphi[3],
+                r2_y=fy_rzphi[1], deta_y=fy_rzphi[2], nu_y=fy_rzphi[3])
+            (; rfac, r) = v
             jacfac = f_rzphi[4]
-
-            fill!(v, 0.0)
-            v[1, 1] = fx_rzphi[1] / (2 * rfac)
-            v[1, 2] = fx_rzphi[2] * twopi * rfac
-            v[1, 3] = fx_rzphi[3] * r
-            v[2, 1] = fy_rzphi[1] / (2 * rfac)
-            v[2, 2] = (1 + fy_rzphi[2]) * twopi * rfac
-            v[2, 3] = fy_rzphi[3] * r
-            v[3, 3] = twopi * r
 
             w11 = (1 + fy_rzphi[2]) * twopi^2 * rfac * r / jacfac
             w12 = -fy_rzphi[1] * pi * r / (rfac * jacfac)
 
             delpsi = sqrt(w11^2 + w12^2)
             eqfun_fs[ipsi+1, itheta+1, 1] = sqrt(((twopi * psio * delpsi)^2 + f_sq_vec[1]^2) / (twopi * r)^2)
-            eqfun_fs[ipsi+1, itheta+1, 2] = (sum(v[1, :] .* v[2, :]) + f_sq_vec[4] * v[3, 3] * v[1, 3]) / (jacfac * eqfun_fs[ipsi+1, itheta+1, 1]^2)
-            eqfun_fs[ipsi+1, itheta+1, 3] = (v[2, 3] * v[3, 3] + f_sq_vec[4] * v[3, 3]^2) / (jacfac * eqfun_fs[ipsi+1, itheta+1, 1]^2)
+            eqfun_fs[ipsi+1, itheta+1, 2] =
+                (v.v11 * v.v21 + v.v12 * v.v22 + v.v13 * v.v23 + f_sq_vec[4] * v.v33 * v.v13) / (jacfac * eqfun_fs[ipsi+1, itheta+1, 1]^2)
+            eqfun_fs[ipsi+1, itheta+1, 3] = (v.v23 * v.v33 + f_sq_vec[4] * v.v33^2) / (jacfac * eqfun_fs[ipsi+1, itheta+1, 1]^2)
         end
     end
     # Create 2D interpolants for physics quantities (eqfun)

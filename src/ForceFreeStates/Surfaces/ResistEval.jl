@@ -85,49 +85,14 @@ function resist_geometry(equil::Equilibrium.PlasmaEquilibrium,
     p1 = profiles.P_deriv(psi_f)
     v1 = profiles.dVdpsi_spline(psi_f)
     v2 = profiles.dVdpsi_deriv(psi_f)
-    q = profiles.q_spline(psi_f)
 
-    # θ-integrands (see file header), |B| and the weights for f_trap, and running extrema of R for ε.
-    ntheta = length(equil.rzphi_ys)
-    ff = zeros(Float64, ntheta, 7)
-    B = zeros(Float64, ntheta)
-    weight = zeros(Float64, ntheta)
-    R_max = -Inf
-    R_min = Inf
-    for itheta in 1:ntheta
-        theta = equil.rzphi_ys[itheta]
-        f1 = equil.rzphi_rsquared((psi_f, theta))
-        f2 = equil.rzphi_offset((psi_f, theta))
-        jac = equil.rzphi_jac((psi_f, theta))
-        fy1 = FastInterpolations.deriv_view(equil.rzphi_rsquared, (0, 1))((psi_f, theta))
-        fy2 = FastInterpolations.deriv_view(equil.rzphi_offset, (0, 1))((psi_f, theta))
-        fy3 = FastInterpolations.deriv_view(equil.rzphi_nu, (0, 1))((psi_f, theta))
+    # θ-integrands (see file header) on the surface samples, |B| and the weights for f_trap, and the extrema of R for ε.
+    (; R, jac, bsq, dpsisq) = Equilibrium.flux_surface_samples(equil, psi_f)
+    B = sqrt.(bsq)
+    weight = jac ./ v1
+    ff = hcat(bsq ./ dpsisq, 1.0 ./ dpsisq, 1.0 ./ bsq, 1.0 ./ (bsq .* dpsisq), bsq, dpsisq ./ bsq, dpsisq) .* weight
+    R_min, R_max = extrema(R)
 
-        rfac = sqrt(f1)
-        eta = twopi * (theta + f2)
-        r = equil.ro + rfac * cos(eta)
-
-        v21 = fy1 / (2 * rfac * jac)
-        v22 = (1 + fy2) * twopi * rfac / jac
-        v23 = fy3 * r / jac
-        v33 = twopi * r / jac
-        bsq = chi1^2 * (v21^2 + v22^2 + (v23 + q * v33)^2)
-        dpsisq = (twopi * r)^2 * (v21^2 + v22^2)
-
-        R_max = max(R_max, r)
-        R_min = min(R_min, r)
-
-        ff[itheta, 1] = bsq / dpsisq
-        ff[itheta, 2] = 1.0 / dpsisq
-        ff[itheta, 3] = 1.0 / bsq
-        ff[itheta, 4] = 1.0 / (bsq * dpsisq)
-        ff[itheta, 5] = bsq
-        ff[itheta, 6] = dpsisq / bsq
-        ff[itheta, 7] = dpsisq
-        B[itheta] = sqrt(bsq)
-        weight[itheta] = jac / v1
-    end
-    ff .*= weight
     # Snap the repeated endpoint exactly equal to the start
     @views ff[end, :] .= ff[1, :]
 

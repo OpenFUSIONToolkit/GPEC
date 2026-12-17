@@ -121,5 +121,12 @@ using GeneralizedPerturbedEquilibrium
         @test_throws ArgumentError BC.bootstrap_current(equil; psi_N=[0.2, 0.5])
         @test_throws ArgumentError BC.bootstrap_current(equil; psi_N=[0.5, 0.3, 0.7])
         @test_throws ArgumentError BC.bootstrap_current(equil; psi_N=[0.0, 0.5, 0.9])
+        # The default spans the equilibrium's own surfaces, so it reaches the pedestal; psi_N past them is refused.
+        lo, hi = prof.xs[1] > 0 ? prof.xs[1] : prof.xs[2], prof.xs[end]
+        rd = BC.bootstrap_current(equil)
+        @test (rd.psi_N[1], rd.psi_N[end], length(rd.psi_N)) == (lo, hi, 91)
+        @test argmax(abs.(rd.jdotB)) > argmin(abs.(rd.psi_N .- 0.95))
+        @test_throws r"outside the equilibrium's surfaces" BC.bootstrap_current(equil; psi_N=[0.5, 0.9, (hi + 1) / 2])
+        @test_throws r"outside the equilibrium's surfaces" BC.bootstrap_current_surface(equil, lo / 2)
     end
 end

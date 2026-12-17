@@ -92,14 +92,7 @@ function resistive_interchange_h(flux_surface_index::Int, plasma_eq::Equilibrium
         fy2 = plasma_eq.rzphi_offset.nodal_derivs.partials[3, flux_surface_index, itheta]
         fy3 = plasma_eq.rzphi_nu.nodal_derivs.partials[3, flux_surface_index, itheta]
 
-        rfac = sqrt(f1)
-        eta = 2π * (theta + f2)
-        r = plasma_eq.ro + rfac * cos(eta)
-
-        v21 = fy1 / (2.0 * rfac * jac)
-        v22 = (1.0 + fy2) * 2π * rfac / jac
-        v23 = fy3 * r / jac
-        v33 = 2π * r / jac
+        (; r, v21, v22, v23, v33) = Equilibrium.metric_rows(plasma_eq.ro, theta, f1, f2; r2_y=fy1, deta_y=fy2, nu_y=fy3, jac=jac)
         bsq = chi1^2 * (v21^2 + v22^2 + (v23 + q * v33)^2)
         dpsisq = (2π * r)^2 * (v21^2 + v22^2)
 
@@ -201,14 +194,8 @@ function _collect_surface_response_background(
             rho * seta * eta_psi * eta_theta +
             rho * ceta * eta_psitheta
 
-        v = zeros(3, 3)
-        v[1, 1] = fx[1] / (2 * rho * jac)
-        v[1, 2] = fx[2] * 2pi * rho / jac
-        v[1, 3] = fx[3] * r / jac
-        v[2, 1] = fy[1] / (2 * rho * jac)
-        v[2, 2] = (1 + fy[2]) * 2pi * rho / jac
-        v[2, 3] = fy[3] * r / jac
-        v[3, 3] = 2pi * r / jac
+        m = Equilibrium.metric_rows(plasma_eq.ro, theta, f[1], f[2]; r2_x=fx[1], deta_x=fx[2], nu_x=fx[3], r2_y=fy[1], deta_y=fy[2], nu_y=fy[3], jac=jac)
+        v = [m.v11 m.v12 m.v13; m.v21 m.v22 m.v23; 0.0 0.0 m.v33]
 
         w = zeros(3, 3)
         w[1, 1] = (1 + fy[2]) * (2pi)^2 * rho * r / jac
