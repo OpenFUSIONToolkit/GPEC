@@ -930,7 +930,7 @@ include("display_check.jl")
                 @test ben.D_B ≈ api.D_B rtol = 1e-12
                 # The surface ⟨j_bs·B⟩ is the shared Redl utility's, called on that surface
                 k2 = findfirst(==(2), api.m)
-                bc = GeneralizedPerturbedEquilibrium.Utilities.bootstrap_current_surface(reference.ffs.equil, api.rational_psi[k2]; Z_dom=1)
+                bc = GeneralizedPerturbedEquilibrium.Equilibrium.bootstrap_current_surface(reference.ffs.equil, api.rational_psi[k2]; Z_dom=1)
                 @test api.jdotB_bs[k2] ≈ bc.jdotB rtol = 1e-10
                 # A TearingResult saved after the MRE keeps Tearing/ModifiedRutherford and its recorded sub-table.
                 h5open(joinpath(dir, "reversed.h5"), "w") do f

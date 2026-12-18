@@ -52,7 +52,7 @@ units (Callen 2016's w_pol, Δ_RMP and Δ_c), so its roots are the full widths o
   - `delta_prime_factor`, `D_nc_factor`, `D_B_factor`, `rho_theta_factor` - Multipliers on Δ′_mn, D_nc, D_B and the poloidal
     ion Larmor radius ρ_θi (which also sets w_ib), for scans.
   - `bootstrap_model` - `:fitzpatrick` (default; Fitzpatrick 2023 Eqs. 14.196-14.197 with the Urso et al. 2010 cut-offs,
-    [`fitzpatrick_bootstrap_term`](@ref)), whose ⟨j_bs·B⟩ is the Redl closure of `Utilities.BootstrapCurrent` at the
+    [`fitzpatrick_bootstrap_term`](@ref)), whose ⟨j_bs·B⟩ is the Redl closure of `Equilibrium.bootstrap_current_surface` at the
     surface with its exact trapped fraction and whose transport width is the curvature term's `W_d_layer`; or `:hegna`
     (Benjamin Eq. 11 with the Hegna 1999 D_nc, [`bootstrap_term`](@ref), for comparison with the tearing-physics suite).
   - `curvature_model` - `:lutjens` (default; Lütjens et al. 2001, [`lutjens_curvature_term`](@ref), whose small-w limit is
@@ -138,7 +138,7 @@ surface × width.
   - `D_nc`, `f_trap`, `mu_ratio`, `zeff` - Bootstrap coefficient of `bootstrap_model = :hegna`, trapped fraction (exact, as for the
     resistivity), μ_e/(ν_e + μ_e), Z_eff.
   - `nu_star_e` - Electron collisionality ν*_e (Sauter et al. 1999 Eq. 18b, on the geometric centre `R0`); `D_nc` is its banana
-    limit. The Redl ⟨j_bs·B⟩ of `D_B` takes its own ν*_e and ν*_i from `Utilities.BootstrapCurrent` and is valid at any ν*.
+    limit. The Redl ⟨j_bs·B⟩ of `D_B` takes its own ν*_e and ν*_i from `Equilibrium.bootstrap_current_surface` and is valid at any ν*.
   - `D_B`, `jdotB_bs` - Bootstrap coefficient of Fitzpatrick 2023 Eq. 14.197 (after `D_B_factor`) and the Redl ⟨j_bs·B⟩
     [T A/m²] it is built from, computed whatever the `bootstrap_model`. `D_B` uses the magnetic-axis major radius, not the
     geometric centre `R0`. `jdotB_bs` carries the sign of the equilibrium F; `D_B` does not depend on it.
