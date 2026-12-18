@@ -10,6 +10,7 @@ using StaticArrays: SVector
 import CommonSolve
 
 import ..Equilibrium
+import ..Utilities
 
 include("Ballooning.jl")
 include("Problem.jl")

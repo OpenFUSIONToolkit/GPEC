@@ -21,8 +21,10 @@ const CANVAS_SCALE = 1 / 1.35
 _px(length) = round(Int, length * CANVAS_SCALE)
 _figure(size; kwargs...) = Figure(; size=_px.(size), kwargs...)
 
-# Build a figure under the GPEC theme without changing the session's global theme.
-themed(f) = with_theme(f, GPEC_THEME)
+const _MAKIE_LOCK = ReentrantLock()
+
+# Build a figure under the GPEC theme without changing the session's global theme concurrently.
+themed(f) = @lock _MAKIE_LOCK with_theme(f, GPEC_THEME)
 
 const SUPERSCRIPTS = Dict(zip("-0123456789", "⁻⁰¹²³⁴⁵⁶⁷⁸⁹"))
 _sup(n::Integer) = join(SUPERSCRIPTS[c] for c in string(n))

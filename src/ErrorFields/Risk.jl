@@ -141,7 +141,7 @@ function ScenarioParameters(equil::Equilibrium.PlasmaEquilibrium; n_e::Real, b_t
 end
 
 function ScenarioParameters(h5path::AbstractString; n_e::Real, kwargs...)
-    vals = h5open(h5path, "r") do f
+    vals = Utilities.hdf5_open(h5path, "r") do f
         (b_t0=read(f["Equilibrium/B_T_axis"]), r_0=read(f["Equilibrium/R_axis"]), beta_n=read(f["Equilibrium/beta_N"]), l_i=read(f["Equilibrium/l_i_1"]),
             i_p=haskey(f, "Equilibrium/I_p") ? read(f["Equilibrium/I_p"]) : NaN)
     end
@@ -335,7 +335,7 @@ The toroidal mode number whose ITPA threshold scaling applies to a run; errors o
 (see [`single_toroidal_mode`](@ref)).
 """
 function scaling_toroidal_mode(h5path::AbstractString)
-    return h5open(h5path, "r") do f
+    return Utilities.hdf5_open(h5path, "r") do f
         single_toroidal_mode(Int(read(f["Info/nlow"])), Int(read(f["Info/nhigh"])); where=h5path)
     end
 end

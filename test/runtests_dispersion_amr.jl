@@ -5,9 +5,9 @@
     using StaticArrays
 
     @testset "amr_scan: basic structure and hash-caching" begin
-        eval_count = Ref(0)
+        eval_count = Threads.Atomic{Int}(0)
         function counting_f(Q)
-            eval_count[] += 1
+            Threads.atomic_add!(eval_count, 1)
             return ComplexF64(Q)^2 - 1
         end
 

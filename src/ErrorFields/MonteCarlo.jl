@@ -219,7 +219,7 @@ function run_monte_carlo(table::SensitivityTable, ts::ToleranceSet, coil_sets::V
     sums_efc = zeros(ctrl.nbatch)
     clamped = zeros(Int, ctrl.nbatch)
 
-    Threads.@threads for b in 1:ctrl.nbatch
+    Utilities.@gpec_threads for b in 1:ctrl.nbatch
         rng = Xoshiro(hash((ctrl.seed, b)))
         cnt = view(counts, :, b)
         cnt_efc = view(counts_efc, :, b)
@@ -272,7 +272,7 @@ end
 The coil geometry a run used, with its shifts, tilts and n-fold distortions applied, from `Input/RawInputs/Coils`.
 """
 function coil_snapshot(h5path::AbstractString)
-    return h5open(h5path, "r") do f
+    return Utilities.hdf5_open(h5path, "r") do f
         haskey(f, "Input/RawInputs/Coils") || throw(ArgumentError("$h5path has no Input/RawInputs/Coils snapshot"))
         sets = CoilSet[]
         ForcingTerms.load_coils_from_h5_group!(sets, f["Input/RawInputs/Coils"])
