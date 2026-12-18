@@ -27,8 +27,11 @@ const CUBIC_DERIV_ERR_CONST = 24.0
 # grids the floor grows as NODE_NOISE_REL/h⁴, since divided differences amplify nodal noise as h⁻⁴.
 const D4_NOISE_FLOOR = 1e3
 const NODE_NOISE_REL = 1e-8
-# Floor on a channel's value-scale, so an all-zero profile/geometry channel cannot divide by zero
-const F_SCALE_FLOOR = 1e-12
+# Relative span below which a channel is constant/roundoff noise and skipped by curvature refinement
+const CHANNEL_FLAT_REL = 1e-12
+# Smooth-equilibrium ψ spacing ceiling (~100 intervals at τ = 1e-3 when d⁴/dρ⁴ is small), floored at 2/REFINED_N_CAP
+const SMOOTH_H_MAX_REF = 0.01
+const SMOOTH_TAU_REF = 1e-3
 # Per-quantity target spacing clamp (ψ_N units)
 const H_TARGET_MIN = 1e-4
 const H_TARGET_MAX = 0.2
@@ -116,8 +119,23 @@ end
 # A knot inside the stencil makes the cubic 3rd derivative jump mid-stencil and Δ′ non-convergent;
 # > 1 leaves margin for the pass-1 → pass-2 shift of ψ_s.
 const BRACKET_COEF = 4.0
-# Global minimum knot spacing for every grid; below it cubic high derivatives are integration noise.
+# Global minimum knot spacing ceiling in the interior (0.005 ≤ ψ ≤ 0.995); tapers toward axis and separatrix.
 const MIN_KNOT_SPACING = 1.0e-4
+const MIN_KNOT_SPACING_EDGE = 1.0e-7
+# ~8× below the τ = 1e-3 core/edge log-model spacing dlog = (4τ)^(1/3) ≈ 0.16, joining 1e-4 at min(ψ, 1−ψ) = 0.005.
+const MIN_KNOT_SPACING_EDGE_FRAC = 0.02
+
+"""
+    min_knot_spacing(psi::Real, hmin::Real=MIN_KNOT_SPACING) -> Float64
+
+Minimum knot spacing at normalized flux `psi`: `hmin` in the interior (`0.005 ≤ psi ≤ 0.995`),
+tapering linearly with `hmin` as `(hmin / 0.005)·min(psi, 1 - psi)` near the axis and separatrix (floored at `1e-7`).
+"""
+function min_knot_spacing(psi::Real, hmin::Real=MIN_KNOT_SPACING)
+    h = Float64(hmin)
+    return min(h, max(MIN_KNOT_SPACING_EDGE, ((h / MIN_KNOT_SPACING) * MIN_KNOT_SPACING_EDGE_FRAC) * min(Float64(psi), 1.0 - Float64(psi))))
+end
+
 # Fixed (τ-independent) knot spacing within RATIONAL_RES_RADIUS of each rational surface, so Δ′ gets the
 # local resolution it needs at any accuracy target.
 const RATIONAL_RES_SPACING = 5.0e-4
@@ -188,7 +206,7 @@ when `xs` is given the floor grows as `NODE_NOISE_REL`/h_local⁴ on tightly pac
 grids, where divided differences amplify nodal noise.
 """
 function _density_from_curvature!(rho::Vector{Float64}, d4::Vector{Float64}, f_scale::Float64, tau::Float64;
-    xs::Union{Nothing,Vector{Float64}}=nothing)
+    xs::Union{Nothing,Vector{Float64}}=nothing, psi_xs::Union{Nothing,Vector{Float64}}=nothing)
     n = length(rho)
     @inbounds for i in 1:n
         noise_floor = D4_NOISE_FLOOR
@@ -198,10 +216,33 @@ function _density_from_curvature!(rho::Vector{Float64}, d4::Vector{Float64}, f_s
         end
         d4n = d4[i] / f_scale
         d4n < noise_floor && continue
-        h = clamp((CUBIC_DERIV_ERR_CONST * tau / d4n)^(1 / 3), H_TARGET_MIN, H_TARGET_MAX)
+        # The spacing clamps are ψ_N spacings; with `psi_xs` given, `xs` is ρ = √ψ_N and dψ = 2ρ dρ.
+        psi_xs !== nothing && psi_xs[i] <= 0.0 && continue
+        jac = psi_xs === nothing ? 1.0 : 2.0 * sqrt(psi_xs[i])
+        h_lo = (psi_xs === nothing ? H_TARGET_MIN : min_knot_spacing(psi_xs[i], H_TARGET_MIN)) / jac
+        h = clamp((CUBIC_DERIV_ERR_CONST * tau / d4n)^(1 / 3), h_lo, H_TARGET_MAX / jac)
         rho[i] = max(rho[i], 1.0 / h)
     end
     return rho
+end
+
+# Scale a channel for normalized curvature, returning 0.0 to skip exact-zero or flat/roundoff channels.
+function _channel_scale(vals; kind::Symbol=:general, b_ref2::Float64=0.0)
+    lo, hi = extrema(vals)
+    raw = max(abs(lo), abs(hi))
+    span = hi - lo
+    if kind === :angle
+        # Skip roundoff/constant angles (e.g. PEST ν) without diluting real O(0.08)-turn shaping to 1.0
+        (raw == 0.0 || span <= CHANNEL_FLAT_REL * max(raw, 1.0)) && return 0.0
+        return raw
+    elseif kind === :pressure
+        scale = max(raw, 1e-6 * b_ref2)
+        span <= CHANNEL_FLAT_REL * scale && return 0.0
+        return scale
+    else
+        (raw == 0.0 || span <= CHANNEL_FLAT_REL * raw) && return 0.0
+        return raw
+    end
 end
 
 """
@@ -210,7 +251,7 @@ end
 Knot density ρ(ψ) (knots per unit ψ_N) at the pass-1 nodes `equil.profiles.xs`: the max of the
 measured curvature density of the 1D profiles (F, P, dV/dψ, q), the four rzphi geometry channels
 (every `THETA_STRIDE`-th θ-line), and the kinetic profiles when `kin` is given, smoothed by a running
-max over ±1 node, then the core and edge model regions and a global minimum density.
+max over ±1 node, then the core and edge model regions and a τ-scaled background floor.
 """
 function _knot_density(equil::PlasmaEquilibrium; tau::Float64, kin::Union{Nothing,KineticProfileSplines}=nothing)
     xs = equil.profiles.xs
@@ -218,20 +259,25 @@ function _knot_density(equil::PlasmaEquilibrium; tau::Float64, kin::Union{Nothin
     # Curvature is measured against ρ = √ψ (regular at the axis) and converted to a ψ density at the end.
     rs = sqrt.(xs)
     rho_r = zeros(Float64, n)
+    b_ref2 = (maximum(abs, equil.profiles.F_spline.y) / (2π * max(equil.ro, 1e-6)))^2
 
     # 1D profiles
-    for spl in (equil.profiles.F_spline, equil.profiles.P_spline, equil.profiles.dVdpsi_spline, equil.profiles.q_spline)
+    for (spl, kind) in ((equil.profiles.F_spline, :general), (equil.profiles.P_spline, :pressure),
+        (equil.profiles.dVdpsi_spline, :general), (equil.profiles.q_spline, :general))
         vals = spl.y
-        f_scale = max(maximum(abs, vals), F_SCALE_FLOOR)
-        _density_from_curvature!(rho_r, _fourth_derivative_nodes(rs, vals), f_scale, tau; xs=rs)
+        f_scale = _channel_scale(vals; kind, b_ref2)
+        f_scale == 0.0 && continue
+        _density_from_curvature!(rho_r, _fourth_derivative_nodes(rs, vals), f_scale, tau; xs=rs, psi_xs=xs)
     end
 
     # 2D geometry channels: per-θ-line curvature along ρ, max over θ, plane-wide scale
-    for interp in (equil.rzphi_rsquared, equil.rzphi_offset, equil.rzphi_nu, equil.rzphi_jac)
+    for (interp, kind) in ((equil.rzphi_rsquared, :general), (equil.rzphi_offset, :angle),
+        (equil.rzphi_nu, :angle), (equil.rzphi_jac, :general))
         vals2d = @view interp.nodal_derivs.partials[1, :, :]
-        f_scale = max(maximum(abs, vals2d), F_SCALE_FLOOR)
+        f_scale = _channel_scale(vals2d; kind, b_ref2)
+        f_scale == 0.0 && continue
         for itheta in 1:THETA_STRIDE:size(vals2d, 2)
-            _density_from_curvature!(rho_r, _fourth_derivative_nodes(rs, @view(vals2d[:, itheta])), f_scale, tau; xs=rs)
+            _density_from_curvature!(rho_r, _fourth_derivative_nodes(rs, @view(vals2d[:, itheta])), f_scale, tau; xs=rs, psi_xs=xs)
         end
     end
 
@@ -241,8 +287,9 @@ function _knot_density(equil::PlasmaEquilibrium; tau::Float64, kin::Union{Nothin
         rho_kin = zeros(Float64, length(kin.xs))
         for spl in (kin.ni_spline, kin.ne_spline, kin.Ti_spline, kin.Te_spline, kin.omegaE_spline)
             vals = spl.y
-            f_scale = max(maximum(abs, vals), F_SCALE_FLOOR)
-            _density_from_curvature!(rho_kin, _fourth_derivative_nodes(rs_kin, vals), f_scale, tau; xs=rs_kin)
+            f_scale = _channel_scale(vals)
+            f_scale == 0.0 && continue
+            _density_from_curvature!(rho_kin, _fourth_derivative_nodes(rs_kin, vals), f_scale, tau; xs=rs_kin, psi_xs=kin.xs)
         end
         kin_itp = cubic_interp(rs_kin, rho_kin; extrap=ExtendExtrap())
         @inbounds for i in 1:n
@@ -263,6 +310,7 @@ function _knot_density(equil::PlasmaEquilibrium; tau::Float64, kin::Union{Nothin
 
     # Model regions: geometric core (replaces measurement) and geometric edge floor.
     dlog = (4.0 * tau)^(1 / 3)
+    h_max = clamp(SMOOTH_H_MAX_REF * (tau / SMOOTH_TAU_REF)^(1 / 3), 2.0 / REFINED_N_CAP, H_TARGET_MAX)
     # The edge floor assumes a diverging edge q, so it applies only when the edge law fits.
     edge_diverges = edge_q_law(equil) !== nothing
     @inbounds for i in 1:n
@@ -271,7 +319,7 @@ function _knot_density(equil::PlasmaEquilibrium; tau::Float64, kin::Union{Nothin
         elseif edge_diverges && xs[i] >= EDGE_MODEL_PSI_MIN
             rho_s[i] = max(rho_s[i], 1.0 / (dlog * (1.0 - xs[i])))
         end
-        rho_s[i] = max(rho_s[i], 1.0 / H_TARGET_MAX)
+        rho_s[i] = max(rho_s[i], 1.0 / h_max)
     end
 
     return rho_s
@@ -347,20 +395,25 @@ function merge_mandatory_nodes(grid::Vector{Float64}, mandatory::Vector{Float64}
 end
 
 """
-    enforce_min_spacing(grid, hmin) -> Vector{Float64}
+    enforce_min_spacing(grid, hmin=MIN_KNOT_SPACING) -> Vector{Float64}
 
-Drop interior nodes so no two kept nodes are closer than `hmin`, preserving both endpoints. Guards
-against noise-level packing, e.g. the edge of a `core_edge_packed`/`pow1` grid at high mpsi.
+Drop interior nodes closer than `min_knot_spacing(ψ, hmin)` (interior ceiling `hmin`, tapering
+near axis and separatrix), preserving both endpoints. Guards against noise-level packing, e.g.
+the edge of a `core_edge_packed`/`pow1` grid at high mpsi.
 """
-function enforce_min_spacing(grid::Vector{Float64}, hmin::Float64)
+function enforce_min_spacing(grid::Vector{Float64}, hmin::Float64=MIN_KNOT_SPACING)
     n = length(grid)
     (n < 3 || hmin <= 0) && return copy(grid)
     kept = Float64[grid[1]]
     for i in 2:(n-1)
-        grid[i] - kept[end] >= hmin && push!(kept, grid[i])
+        h_loc = min_knot_spacing(0.5 * (grid[i] + kept[end]), hmin)
+        grid[i] - kept[end] >= h_loc && push!(kept, grid[i])
     end
     # Keep the far endpoint; if the last retained interior node crowds it, drop that node instead.
-    length(kept) > 1 && grid[n] - kept[end] < hmin && pop!(kept)
+    if length(kept) > 1
+        h_end = min_knot_spacing(0.5 * (grid[n] + kept[end]), hmin)
+        grid[n] - kept[end] < h_end && pop!(kept)
+    end
     push!(kept, grid[n])
     return kept
 end
@@ -373,8 +426,8 @@ straddling it with a symmetric pair at `centers[i] ± w`, so the cubic 3rd deriv
 extraction samples does not jump mid-stencil. `w` is the larger of `min_half_widths[i]` (the
 Δ′-stencil floor) and half the local grid spacing, capped at half the distance to neighboring centers
 (and, for the stencil part, to the nearer domain edge). Knots within `w` of the center or within
-`min_spacing` of a new bracket knot are dropped; endpoints always win. Warns when a cap cuts a bracket
-below its stencil floor, since Δ′ there is less accurate.
+`min_knot_spacing(c, min_spacing)` of a new bracket knot are dropped; endpoints always win. Warns
+when a cap cuts a bracket below its stencil floor, since Δ′ there is less accurate.
 """
 function bracket_mandatory_nodes(grid::Vector{Float64}, centers::Vector{Float64}, min_half_widths::Vector{Float64}, min_spacing::Float64; collapse_atol::Float64=1e-7)
     isempty(centers) && return copy(grid)
@@ -399,10 +452,11 @@ function bracket_mandatory_nodes(grid::Vector{Float64}, centers::Vector{Float64}
         w = max(min(hws[i], cap_nb, cap_edge), min(0.5 * (grid[k+1] - grid[k]), cap_nb))
         w < hws[i] && push!(capped, (c, w, hws[i]))
         left, right = c - w, c + w
+        ms_c = min_knot_spacing(c, min_spacing)
         # Drop non-bracket, non-endpoint knots inside the zone or crowding a new bracket knot.
         filter!(kept) do t
             t[2] || t[1] == lo || t[1] == hi ||
-                !(left < t[1] < right || abs(t[1] - left) < min_spacing || abs(t[1] - right) < min_spacing)
+                !(left < t[1] < right || abs(t[1] - left) < ms_c || abs(t[1] - right) < ms_c)
         end
         left > lo && push!(kept, (left, true))
         right < hi && push!(kept, (right, true))
@@ -434,7 +488,7 @@ Build the refined pass-2 ψ grid from a formed pass-1 equilibrium: knot density,
   - `mandatory` - rational-surface ψ values to bracket (never knotted on)
   - `pinned` - ψ values inserted as plain knots without a cleared zone
   - `singfac_min`, `n_min` - set each surface's half-stencil `dpsi = singfac_min/(n_min·|q′|)`; the
-    bracket half-width is `bracket_coef·dpsi`, floored at `min_spacing`
+    bracket half-width is `bracket_coef·dpsi`, floored at `min_knot_spacing(m, min_spacing)`
 """
 function refined_psi_grid(equil::PlasmaEquilibrium;
     tau::Float64,
@@ -450,9 +504,11 @@ function refined_psi_grid(equil::PlasmaEquilibrium;
     rho = _knot_density(equil; tau, kin)
     # Fixed fine patch around each rational surface (see RATIONAL_RES_SPACING).
     if !isempty(mandatory)
-        h_rat = max(RATIONAL_RES_SPACING, min_spacing)
-        @inbounds for m in mandatory, i in eachindex(xs)
-            abs(xs[i] - m) <= RATIONAL_RES_RADIUS && (rho[i] = max(rho[i], 1.0 / h_rat))
+        @inbounds for m in mandatory
+            h_rat = max(RATIONAL_RES_SPACING, min_knot_spacing(m, min_spacing))
+            for i in eachindex(xs)
+                abs(xs[i] - m) <= RATIONAL_RES_RADIUS && (rho[i] = max(rho[i], 1.0 / h_rat))
+            end
         end
     end
     M_total = sum(0.5 * (rho[i] + rho[i-1]) * (xs[i] - xs[i-1]) for i in 2:length(xs))
@@ -463,7 +519,7 @@ function refined_psi_grid(equil::PlasmaEquilibrium;
     # Pinned knots go in before bracketing so a rational's bracket wins where the two overlap.
     grid = isempty(pinned) ? grid : merge_mandatory_nodes(grid, pinned)
     isempty(mandatory) && return grid
-    min_half_widths = [max(bracket_coef * singfac_min / (n_min * abs(equil.profiles.q_deriv(m))), min_spacing) for m in mandatory]
+    min_half_widths = [max(bracket_coef * singfac_min / (n_min * abs(equil.profiles.q_deriv(m))), min_knot_spacing(m, min_spacing)) for m in mandatory]
     return bracket_mandatory_nodes(grid, mandatory, min_half_widths, min_spacing)
 end
 

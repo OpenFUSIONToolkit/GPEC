@@ -58,7 +58,7 @@ conform operator under `PerturbedEquilibrium/ResponseMatrices/`, and the column 
 """
 function ResonantCoupling(h5path::AbstractString; matrix::Symbol=:resonant_area_weighted_field)
     _check_field_coupling(matrix)
-    h5open(h5path, "r") do f
+    Utilities.hdf5_open(h5path, "r") do f
         haskey(f, "PerturbedEquilibrium/SingularCoupling/C_$matrix") ||
             throw(ArgumentError("$h5path has no singular-coupling matrix C_$matrix"))
         haskey(f, "PerturbedEquilibrium/ResponseMatrices/rootarea_to_area_weight_operator") ||

@@ -12,7 +12,7 @@ its handle after saving. An open target remains owned by the caller.
 function save_to_hdf5 end
 
 function save_to_hdf5(path::AbstractString, result; kwargs...)
-    return h5open(path, "cw") do target
+    return hdf5_open(path, "cw") do target
         save_to_hdf5(target, result; kwargs...)
     end
 end

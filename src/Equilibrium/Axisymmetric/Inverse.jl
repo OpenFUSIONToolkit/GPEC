@@ -205,10 +205,11 @@ function equilibrium_solver(input::InverseRunInput; override_psi_nodes::Union{No
     spl_fs = zeros(Float64, mtheta + 1, 5)
     spl_post_buf = Vector{Float64}(undef, 5)   # scratch for post-SFL spline evaluation
 
-    # q: i-files use the field-line integral, as Fortran `inverse_run`; a tabulated q splined in ψ is
-    # inaccurate where edge surfaces are coarse (q ~ log(1-ψ)). Other inputs keep their input q (the
-    # field-line q is inaccurate in cylindrical LAR geometry).
-    q_from_geometry = config.eq_type == "ifile"
+    # q: i-files (from a file or an IMAS inverse grid) use the field-line integral, as Fortran `inverse_run`; a tabulated q
+    # splined in ψ is inaccurate where edge surfaces are coarse (q ~ log(1-ψ)). Other inputs keep their input
+    # q (the field-line q is inaccurate in cylindrical LAR geometry).
+    q_from_geometry = config.eq_type in ("ifile", "imas")
+    is_pest = config.jac_type == "pest"
     f_sq_in_buf = Vector{Float64}(undef, size(sq_in.y, 2))
     sq_in_hint = Ref(1)
     hint2d = (Ref(1), Ref(1))
@@ -260,7 +261,11 @@ function equilibrium_solver(input::InverseRunInput; override_psi_nodes::Union{No
         end
         @views spl_fs[:, 2] .+= rzphi_ys .- spl_xs
         @views spl_fs[:, 4] .= (spl_fs[:, 3] ./ spl_fsi[mtheta+1, 3]) ./ (spl_fs[:, 5] ./ spl_fsi[mtheta+1, 5]) .* (spl_fsi[mtheta+1, 3] * twopi * pi)
-        @views spl_fs[:, 3] .= (f_sq_in_buf[1] * pi / psio) .* (spl_fsi[:, 4] .- spl_fsi[mtheta+1, 4] .* spl_xs)
+        if is_pest
+            @views spl_fs[:, 3] .= 0.0
+        else
+            @views spl_fs[:, 3] .= (f_sq_in_buf[1] * pi / psio) .* (spl_fsi[:, 4] .- spl_fsi[mtheta+1, 4] .* spl_xs)
+        end
 
         # Re-spline on the SFL angles spl_xs and evaluate at the uniform rzphi_ys (spl.y holds pre-transform values).
         spl_post = cubic_interp(spl_xs, Series(spl_fs); bc=PeriodicBC())
@@ -379,7 +384,7 @@ function equilibrium_solver(input::InverseRunInput; override_psi_nodes::Union{No
 
     return PlasmaEquilibrium(
         input.config,
-        EquilibriumParameters(; psihigh_resolved=psihigh),
+        EquilibriumParameters(; psihigh_resolved=psihigh, bt_sign=input.bt_sign, ip_sign=input.ip_sign),
         profiles,
         geometry,
         rzphi_xs, rzphi_ys,
