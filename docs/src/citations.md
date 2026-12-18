@@ -222,6 +222,22 @@ The toroidal (Eq. 59) and large-aspect-ratio (Eq. 61) critical-Δ offsets from f
 
 ---
 
+> Z. Chang and J. D. Callen, "Global energy confinement degradation due to macroscopic phenomena in tokamaks,"
+> *Nuclear Fusion* **30**, 219 (1990).
+> DOI: [10.1088/0029-5515/30/2/003](https://doi.org/10.1088/0029-5515/30/2/003)
+
+The belt model behind `Tearing.IslandFlattening`: the pressure is flattened across an annulus about each rational surface, ignoring the island's helical structure; their thin-island analysis (Appendix, Eq. A.32) gives the same core drop as a belt of width w/√2.
+
+---
+
+> R. Fitzpatrick, "Helical temperature perturbations associated with tearing modes in tokamak plasmas,"
+> *Physics of Plasmas* **2**, 825 (1995).
+> DOI: [10.1063/1.871434](https://doi.org/10.1063/1.871434)
+
+The critical island width below which perpendicular transport keeps the temperature from flattening across an island, the limit of validity of `Tearing.IslandFlattening`.
+
+---
+
 ## ErrorFields
 
 > N. C. Logan et al., "Robustness of the tokamak error field correction tolerance scaling,"
