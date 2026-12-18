@@ -10,7 +10,7 @@ using JLD2
 using FastInterpolations
 using AdaptiveArrayPools
 using Roots
-using FastGaussQuadrature: gausslobatto
+using FastGaussQuadrature: gausslobatto, gausslegendre
 using QuadGK: quadgk, quadgk!
 import CommonSolve
 
@@ -32,6 +32,7 @@ include("Riccati/Types.jl")
 include("Fourfit.jl")
 include("Matching/DeltaPrime.jl")
 
+include("AxisStart.jl")
 include("EulerLagrange.jl")
 
 # Singular-surface machinery: finding/filtering, Frobenius asymptotics, GGJ coefficients

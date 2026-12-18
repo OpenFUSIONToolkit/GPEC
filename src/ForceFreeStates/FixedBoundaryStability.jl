@@ -78,7 +78,9 @@ smallest magnitude. Also flags whether W⁻¹ was non-Hermitian beyond tolerance
     @. tmp_mat1 = 0.5 * (wp_inverse + adjoint_wp_inverse)
     @. tmp_mat2 = 0.5 * (wp_inverse - adjoint_wp_inverse)
 
-    nonherm_error = norm(tmp_mat2) / norm(tmp_mat1)
+    n1 = norm(tmp_mat1)
+    n2 = norm(tmp_mat2)
+    nonherm_error = iszero(n2) ? 0.0 : (n1 > 0 ? n2 / n1 : Inf)
     nonherm = nonherm_error > 1e-3
 
     hermitianpart!(wp_inverse)

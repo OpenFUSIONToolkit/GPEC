@@ -173,7 +173,7 @@ returning a new `MatrixSplines` carrying them alongside the ideal matrices of `m
 """
 build_kinetic_matrix_splines(mats::MatrixSplines, equil::Equilibrium.PlasmaEquilibrium, intr::ForceFreeStatesInternal, metric::MetricData,
     km::KineticMatrices, kinetic_factor::Real) =
-    _compute_fkg_matrices(mats, equil, intr, metric, km.kw .* kinetic_factor, km.kt .* kinetic_factor; xs=km.psi)
+    _compute_fkg_matrices(mats, equil, intr, metric, km.kw .* kinetic_factor, km.kt .* kinetic_factor; xs=km.psi, axis_psi_c=km.axis_psi_c)
 
 """
     check_kinetic_matrices(km::KineticMatrices, intr, metric)
@@ -205,7 +205,8 @@ function _compute_fkg_matrices(
     metric::MetricData,
     kw_flat::Array{ComplexF64,3},
     kt_flat::Array{ComplexF64,3};
-    xs::Vector{Float64}=metric.xs
+    xs::Vector{Float64}=metric.xs,
+    axis_psi_c::Float64=0.0
 )
     mpsi = length(xs)
     np = intr.numpert_total
@@ -371,7 +372,8 @@ function _compute_fkg_matrices(
         R1_spline=cubic_interp(xs, Series(r1_flat); itp_opts...),
         R2_spline=cubic_interp(xs, Series(r2_flat); itp_opts...),
         R3_spline=cubic_interp(xs, Series(r3_flat); itp_opts...),
-        G_spline_adj=cubic_interp(xs, Series(ga_flat); itp_opts...))
+        G_spline_adj=cubic_interp(xs, Series(ga_flat); itp_opts...),
+        axis_psi_c=axis_psi_c)
 
     return MatrixSplines(mats.ideal, kinetic, mats._hint)
 end
