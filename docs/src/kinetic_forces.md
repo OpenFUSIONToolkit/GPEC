@@ -51,7 +51,9 @@ As the orbit width goes to zero it reproduces `fgar`.
 It returns the scalar torque and its ψ profile by launch surface, and its resolution is set by `orbit_nlambda`, `orbit_nenergy`, `orbit_energy_tol` and `orbit_umax`.
 
 An orbit that reaches the last surface of the ideal response ψ_lim is followed again in cylindrical coordinates in the equilibrium field to the wall, taken as the g-file limiter when it encloses the plasma and otherwise the `[Wall]` contour of the vacuum calculation (see [`orbit_wall`](@ref GeneralizedPerturbedEquilibrium.KineticForces.orbit_wall)).
+The wall and the exterior path need no deck key.
 Without a wall the orbit is lost at ψ_lim and carries no torque.
+With a wall but a fixed-boundary response, an orbit that returns is kept with no drive outside ψ_lim.
 With a wall and a free-boundary response, an orbit that returns is kept and driven outside ψ_lim by the perturbed field of the response and the coils (see [`exterior_drive`](@ref GeneralizedPerturbedEquilibrium.KineticForces.exterior_drive)), with these limits:
 
 - the drive switches from the Lagrangian to the Eulerian form ``\mu\,\mathbf{b}\cdot\delta\mathbf{B} - Ze\,\mathbf{v}_{gc}\cdot\delta\mathbf{A} + Ze\,\delta\Phi`` on a switch surface just inside ψ_lim (`orbit_switch_surface`): ``2\times10^{-3}`` in ψ_N inside it (`ORBIT_SWITCH_MARGIN`), or, when a rational surface lies in that band, half way between the outermost such surface and ψ_lim, because the gauge function below has no single value across a regularized rational layer; the perturbed potential ``\delta\Phi`` is zero beyond the switch;
@@ -116,8 +118,8 @@ The default is 0; set it, typically to 0.05, only for the torque of an ideal sol
 | `KineticForces/<method>/dTdpsi`, `T` | the complex torque density and its cumulative integral in ψ, ``T = T_\phi + 2in\,\delta W_k`` | N·m |
 | `KineticForces/<method>/dTdpsi_ell` | the torque density resolved by bounce harmonic on the `ell` scale | N·m |
 | `KineticForces/forb/lost_fraction` | share of the launch phase space on orbits that reach ψ_lim | |
-| `KineticForces/forb/exterior_fraction` | of those, the shares that return, strike the wall or leave the ψ grid (with a wall) | |
-| `KineticForces/forb/exterior_psi_max`, `wall_strikes` | the farthest ψ_N a returning orbit reaches, and sampled strike points with their weights | |
+| `KineticForces/forb/exterior_fraction` | of those, the shares that return, strike the wall or leave the ψ grid (with a wall), in columns (return, wall, box) | |
+| `KineticForces/forb/exterior_psi_max`, `wall_strikes` | the farthest ψ_N a returning orbit reaches, and sampled strike points in columns (ψ_N of launch, R, Z, share of that surface's launch phase space) | m (R, Z) |
 | `KineticForces/<method>/KineticMatrices/` | the kinetic energy and torque matrices of the matrix methods | |
 | `KineticForces/PerSpecies/<label>/<method>/` | the same layout per species in a multi-ion run | |
 
