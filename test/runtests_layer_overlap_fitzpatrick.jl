@@ -418,8 +418,15 @@ end
     formed_edge = auto.equil.profiles.xs[end]
     @test auto.layer_overlap.stand_in == 2 && auto.layer_overlap.psihigh !== nothing
     @test auto.psilim < formed_edge < auto_eq.params.psihigh_resolved
-    @test auto.equil.profiles.q_spline(formed_edge) ≈ auto.qlim + GPEC.ForceFreeStates.AUTO_EDGE_MARGIN rtol = 1e-3
-    @test abs(auto.qlim - round(auto.qlim)) ≈ 0.2 atol = 1e-6
+    # A diverted single-n run ends at the δW peak of the last rational interval: an interior maximum of the edge scan,
+    # inside the searched band, with the equilibrium formed a fixed margin past the band.
+    FFS = GPEC.ForceFreeStates
+    q_last = auto.surfaces[end].q
+    @test q_last + FFS.AUTO_PEAK_BAND_START < auto.qlim < q_last + FFS.AUTO_PEAK_BAND_END
+    @test auto.equil.profiles.q_spline(formed_edge) ≈ q_last + FFS.AUTO_PEAK_BAND_END + FFS.AUTO_PEAK_MARGIN rtol = 1e-3
+    scan = auto.diagnostics.edge_scan
+    in_band = scan.q .>= q_last + FFS.AUTO_PEAK_BAND_START
+    @test auto.qlim < maximum(scan.q) && real(scan.total_eigenvalue[findfirst(>=(auto.qlim - 1e-9), scan.q)]) ≈ maximum(real, scan.total_eigenvalue[in_band])
     @test auto_eq.profiles.xs[end] == 1 - GPEC.Equilibrium.AUTO_EDGE_GAP
 
     # No 2D flux, no X-point: an analytic equilibrium is not extrapolated.

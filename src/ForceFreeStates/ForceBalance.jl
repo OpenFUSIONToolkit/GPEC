@@ -214,6 +214,11 @@ end
 # Distance past the domain end the equilibrium is formed to, in units of the rational spacing 1/n in q of the highest n.
 # Results on the domain do not change measurably when the equilibrium is formed further out.
 const AUTO_EDGE_MARGIN = 0.4
+# Automatic edge of a diverted single-n run: the δW peak is searched from AUTO_PEAK_BAND_START to AUTO_PEAK_BAND_END of a
+# rational spacing past the last rational surface, and the equilibrium is formed AUTO_PEAK_MARGIN past the band.
+const AUTO_PEAK_BAND_START = 0.02
+const AUTO_PEAK_BAND_END = 0.6
+const AUTO_PEAK_MARGIN = 0.2
 
 """
     overlap_model(ctrl, equil) -> Union{Nothing,InnerLayer.SLAYERModel}
@@ -257,14 +262,26 @@ function auto_edge!(intr::ForceFreeStatesInternal, ctrl::ForceFreeStatesControl,
         return 1.0
     end
     q = equil.profiles.q_spline
-    q_target = trial.qlim + AUTO_EDGE_MARGIN / abs(intr.nhigh)
-    intr.qlim_cap = trial.qlim
+    # Single-n diverted run: integrate past the offset point, through most of the last rational interval, so the domain
+    # can end at the δW peak of that interval instead of at a fixed fraction of it.
+    n = abs(intr.nlow)
+    q_domain, margin = trial.qlim, AUTO_EDGE_MARGIN
+    if !limited && intr.nlow == intr.nhigh && ctrl.truncate_at_rational_offset && !ctrl.truncate_at_dW_peak && !(ctrl.algorithm isa Galerkin)
+        m_last = floor(n * trial.qlim + 1e-9)
+        q_band_end = min((m_last + AUTO_PEAK_BAND_END) / n, q(psi_formed), ctrl.qhigh)
+        if m_last / n > equil.params.qmin && q_band_end > trial.qlim
+            intr.peak_search = true
+            q_domain, margin = q_band_end, AUTO_PEAK_MARGIN
+        end
+    end
+    q_target = q_domain + margin / abs(intr.nhigh)
+    intr.qlim_cap = q_domain
     psi_edge = psi_formed
     if trial.psilim < psi_formed && (q(trial.psilim) - q_target) * (q(psi_formed) - q_target) < 0
         psi_edge = find_zero(psi -> q(psi) - q_target, (trial.psilim, psi_formed), Roots.Brent())
     end
-    reason = psi_edge < psi_formed ? "$(AUTO_EDGE_MARGIN) of a rational spacing past the domain end" : "the closest approach to the separatrix"
-    @info "Automatic edge: domain ends at ψ = $(@sprintf("%.6f", min(trial.psilim, psi_edge))) (q = $(@sprintf("%.3f", trial.qlim))); " *
+    reason = psi_edge < psi_formed ? "$(margin) of a rational spacing past it" : "the closest approach to the separatrix"
+    @info "Automatic edge: " * (intr.peak_search ? "δW peak searched out to" : "domain ends at") * " q = $(@sprintf("%.3f", q_domain)); " *
           "equilibrium formed to ψ = $(@sprintf("%.6f", psi_edge)) ($reason)"
     return psi_edge
 end

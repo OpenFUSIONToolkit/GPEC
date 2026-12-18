@@ -875,12 +875,15 @@ end
     findmax_dW_edge!(odet::OdeState, ctrl::ForceFreeStatesControl, equil::Equilibrium.PlasmaEquilibrium, mats::MatrixSplines, intr::ForceFreeStatesInternal)
 
 Fill `odet.edge_scan` with the total dW at every stored step in [`ctrl.dW_edge_scan_start`, `intr.psilim`]
-and return the stored-step index of the peak total eigenvalue (NaN steps ignored).
+and return the stored-step index of the peak total eigenvalue (NaN steps ignored). With `peak_from`, the scan
+starts no later than it and the peak is taken only over the steps at or beyond it.
 """
-function findmax_dW_edge!(odet::OdeState, ctrl::ForceFreeStatesControl, equil::Equilibrium.PlasmaEquilibrium, mats::MatrixSplines, intr::ForceFreeStatesInternal)
+function findmax_dW_edge!(odet::OdeState, ctrl::ForceFreeStatesControl, equil::Equilibrium.PlasmaEquilibrium, mats::MatrixSplines, intr::ForceFreeStatesInternal;
+    peak_from::Float64=-Inf)
 
-    # Stored steps from dW_edge_scan_start on are contiguous
-    edge_start = findfirst(i -> odet.psi_store[i] >= ctrl.dW_edge_scan_start, 1:odet.step)
+    # Stored steps from the scan start on are contiguous
+    scan_from = isfinite(peak_from) ? min(ctrl.dW_edge_scan_start, peak_from) : ctrl.dW_edge_scan_start
+    edge_start = findfirst(i -> odet.psi_store[i] >= scan_from, 1:odet.step)
     N_edge = odet.step - edge_start + 1
 
     odet.edge_scan = EdgeScanState(intr.numpert_total, N_edge)
@@ -907,7 +910,7 @@ function findmax_dW_edge!(odet::OdeState, ctrl::ForceFreeStatesControl, equil::E
         end
     end
 
-    peak_j = argmax(j -> isnan(real(es.total_eigenvalue[j])) ? typemin(Float64) : real(es.total_eigenvalue[j]), 1:N_edge)
+    peak_j = argmax(j -> isnan(real(es.total_eigenvalue[j])) || es.psi[j] < peak_from ? typemin(Float64) : real(es.total_eigenvalue[j]), 1:N_edge)
     return edge_start + peak_j - 1
 end
 
@@ -916,23 +919,47 @@ end
 
 Record the edge-dW scan over [dW_edge_scan_start, psilim] on `odet.edge_scan`. With `truncate_at_dW_peak`, the
 scan's peak becomes the plasma edge via `truncate_integration!`; otherwise the integration is left
-untouched. Returns whether it truncated.
+untouched. Under the automatic edge of a diverted plasma (`intr.peak_search`) the peak is taken over the last
+rational interval only and always becomes the edge. Returns whether it truncated.
 """
 function scan_edge_dW!(odet::OdeState, ctrl::ForceFreeStatesControl, equil::Equilibrium.PlasmaEquilibrium,
     mats::MatrixSplines, intr::ForceFreeStatesInternal; verbose::Bool=intr.verbose)
-    ctrl.dW_edge_scan_start < intr.psilim || return false
+    search = intr.peak_search && intr.msing > 0
+    peak_from, first_step = -Inf, nothing
+    if search
+        q_start = intr.sing[end].q + AUTO_PEAK_BAND_START / abs(intr.nlow)
+        first_step = findfirst(i -> odet.psi_store[i] > intr.sing[end].psifac && odet.q_store[i] >= q_start, 1:odet.step)
+        first_step === nothing ? (search = false) : (peak_from = odet.psi_store[first_step])
+    end
+    search || ctrl.dW_edge_scan_start < intr.psilim || return false
     saved_psifac, saved_u = odet.psifac, copy(odet.u)
-    peak_step = findmax_dW_edge!(odet, ctrl, equil, mats, intr)
+    last_step = odet.step
+    peak_step = findmax_dW_edge!(odet, ctrl, equil, mats, intr; peak_from)
+    at_peak = true
+    if search && (peak_step <= first_step || peak_step >= last_step)
+        at_peak = false
+        # δW is monotonic over the interval: there is no maximum to end at, so the rational offset is used instead.
+        q_offset = intr.sing[end].q + mod(ctrl.rational_offset_fraction, 1.0) / abs(intr.nlow)
+        @warn "δW has no maximum in the last rational interval (it " * (peak_step <= first_step ? "falls" : "rises") * " throughout): " *
+              "the domain ends $(ctrl.rational_offset_fraction) of a rational spacing past the last surface instead"
+        peak_step = something(findfirst(i -> odet.q_store[i] >= q_offset, first_step:last_step), last_step - first_step + 1) + first_step - 1
+    end
     psi_peak, q_peak = odet.psi_store[peak_step], odet.q_store[peak_step]
-    if ctrl.truncate_at_dW_peak
+    truncate = search || ctrl.truncate_at_dW_peak
+    if truncate
         truncate_integration!(odet, intr, equil, peak_step)
     else
         odet.psifac = saved_psifac
         odet.u .= saved_u
     end
-    verbose && @info "Edge-dW peak at ψ = $(@sprintf("%.4f", psi_peak)), q = $(@sprintf("%.3f", q_peak)); " *
-          (ctrl.truncate_at_dW_peak ? "adopted as the plasma edge" : "integration domain unchanged")
-    return ctrl.truncate_at_dW_peak
+    if search
+        @info "Automatic edge: domain ends at " * (at_peak ? "the δW peak of the last rational interval" : "the rational offset") *
+              ", ψ = $(@sprintf("%.6f", psi_peak)) (q = $(@sprintf("%.3f", q_peak)))"
+    else
+        verbose && @info "Edge-dW peak at ψ = $(@sprintf("%.4f", psi_peak)), q = $(@sprintf("%.3f", q_peak)); " *
+              (truncate ? "adopted as the plasma edge" : "integration domain unchanged")
+    end
+    return truncate
 end
 
 """

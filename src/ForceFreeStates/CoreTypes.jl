@@ -61,6 +61,8 @@ Solve-time scratch state for a force-balance solve: the resolved mode space, sin
   - `layer_overlap` - The resistive-layer overlap scan of the automatic edge, taken on the first-pass equilibrium; `nothing` otherwise
   - `qlim_cap::Float64` - Upper bound on `qlim` located on the automatic edge's first pass, which `sing_lim!` then honours on the re-formed equilibrium; `Inf` otherwise
   - `domain_to_boundary::Bool` - The automatic edge found a limited plasma: unless the layer-overlap cap binds, the domain ends at the plasma boundary ψ = 1 and `sing_lim!` skips the rational-offset rule
+  - `peak_search::Bool` - The automatic edge of a diverted plasma: the integration runs past the last rational surface inside the layer-overlap point and the domain
+    then ends at the δW peak of that last rational interval (`scan_edge_dW!`); `sing_lim!` skips the rational-offset rule
   - `verbose::Bool` - Log solve progress; set from the `verbose` keyword of `solve`
 """
 @kwdef mutable struct ForceFreeStatesInternal <: ModeSpace
@@ -86,6 +88,7 @@ Solve-time scratch state for a force-balance solve: the resolved mode space, sin
     layer_overlap::Any = nothing
     qlim_cap::Float64 = Inf
     domain_to_boundary::Bool = false
+    peak_search::Bool = false
     verbose::Bool = false
 end
 

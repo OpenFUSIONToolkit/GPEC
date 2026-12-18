@@ -132,7 +132,11 @@ With `psihigh` left at its default of 1, an `"efit"` equilibrium on the two-pass
 Pass 1 is formed to ``1 - 10^{-5}`` and the plasma is classed from it: limited when its nearest X-point lies more than 5% in normalized flux beyond ψ = 1, diverted otherwise.
 A limited plasma has a finite edge q and its boundary is its real interface with the vacuum, so its edge is ψ = 1 and the first pass is carried there; a diverted plasma's edge is the first pass's.
 The overlap scan is then run out to that edge, the same way for both.
-Where it caps the domain, the `rational_offset_fraction` step gives the domain end and pass 2 is formed only 0.4 of a rational spacing in q past it, so nothing is resolved beyond.
+For a single toroidal mode number the domain of a diverted plasma then ends at the peak of δW(ψ) in the last rational interval inside the overlap point.
+A truncated ideal model puts vacuum where the outer plasma was, so a cut just inside a rational surface drives that surface's external kink with an edge current a separatrix plasma does not have; δW against the cut position rises just past each rational surface and falls toward the next, and its maximum is the cut with the least of that spurious drive and the least sensitivity to where exactly it lands.
+The integration runs to 0.6 of a rational spacing past the last surface, the edge scan is taken over that interval from 0.02 of a spacing on, its peak becomes the domain end, and pass 2 is formed 0.2 of a spacing past the interval, so nothing is resolved beyond.
+No scan start or offset fraction is set by the user. Where δW has no maximum in the interval (it rises or falls throughout), the domain ends `rational_offset_fraction` past the last surface and a warning says so.
+With `truncate_at_rational_offset = false`, with `truncate_at_dW_peak = true`, or with the Galerkin solver, the search is not made and the `rational_offset_fraction` and `dW_edge_scan_start` settings act as they do with `psihigh` set.
 For several toroidal mode numbers, where the single-n offset does not apply, a binding overlap cap ends the domain the same fraction past the last rational surface of any n inside it, so the domain never ends on a rational surface.
 Where no layers overlap, a limited plasma's domain ends at ψ = 1, whatever `truncate_at_rational_offset` is set to, and a diverted plasma's at the last rational surface inside ``1 - 10^{-5}``.
 The overlap cap is always applied under the automatic edge, whatever `psilim_from_layer_overlap` is set to, with the `[SLAYER]` closures only when that key is `true`.

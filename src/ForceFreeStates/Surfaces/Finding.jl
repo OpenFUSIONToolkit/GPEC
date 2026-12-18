@@ -162,6 +162,8 @@ function sing_lim!(intr::ForceFreeStatesInternal, ctrl::ForceFreeStatesControl, 
     # Rational-offset cutoff needs the resolved single-n range on `intr`; multi-n falls back to qhigh / psihigh.
     if intr.domain_to_boundary && !cap_binds
         @info "Limited plasma: the domain ends at the plasma boundary; the rational-offset rule is not applied"
+    elseif intr.peak_search
+        @info "Automatic edge: integrating to q = $(@sprintf("%.3f", intr.qlim)); the domain will end at the δW peak past the last rational surface"
     elseif ctrl.truncate_at_rational_offset && intr.nlow <= 0
         error(
             "sing_lim!: truncate_at_rational_offset = true requires a resolved toroidal range, but got intr.nlow=$(intr.nlow). " *
