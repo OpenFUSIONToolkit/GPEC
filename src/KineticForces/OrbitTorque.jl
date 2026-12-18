@@ -11,7 +11,7 @@ const ORBIT_U_MAX = 6.5
 # Lowest sampled √x; a segment's values are held below its first node.
 const ORBIT_U_MIN = 0.02
 # Uniform time samples per orbit period for δJ_ℓ (the integrand is periodic, so the trapezoid is spectral).
-const ORBIT_NSAMPLE = 256
+const ORBIT_NSAMPLE = 2048
 # Class-scan points in √x per pitch and sign, the class-edge bisection width as a fraction of umax, and the node cap per segment.
 const ORBIT_NSCAN = 24
 const ORBIT_EDGE_TOL = 1e-3
