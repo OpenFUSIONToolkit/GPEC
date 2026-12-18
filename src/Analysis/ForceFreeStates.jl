@@ -9,7 +9,7 @@ module ForceFreeStates
 
 using HDF5
 
-using ..Analysis: register!, _require, _can, _missing, _entry, _why, capabilities, _draw
+using ..Analysis: register!, _require, _can, _missing, _entry, _why, capabilities, _draw, hdf5_open
 import ...ForceFreeStates: ForceFreeStatesResult
 import ...LocalStability: LocalStabilityResult
 
@@ -30,7 +30,7 @@ _matched(fid::HDF5.File) = haskey(fid, "SingularSurfaces/Match")
 # The rational surfaces as (ψ_N, "m/n" labels).
 _rationals(r::ForceFreeStatesResult) = (; psi=[s.psifac for s in r.surfaces], labels=["$(s.m[1])/$(s.n[1])" for s in r.surfaces])
 function _rationals(h5path::AbstractString)
-    h5open(h5path, "r") do fid
+    hdf5_open(h5path, "r") do fid
         haskey(fid, "SingularSurfaces/rational_psi") || return (; psi=Float64[], labels=String[])
         m, n = vec(read(fid["SingularSurfaces/rational_m"])), vec(read(fid["SingularSurfaces/rational_n"]))
         (; psi=vec(read(fid["SingularSurfaces/rational_psi"])), labels=["$mi/$ni" for (mi, ni) in zip(m, n)])
@@ -59,7 +59,7 @@ function _mode_displacement_data(r::ForceFreeStatesResult)
 end
 
 function _mode_displacement_data(h5path::AbstractString)
-    h5open(h5path, "r") do fid
+    hdf5_open(h5path, "r") do fid
         # An ODE integrator stores its profiles in ForwardIntegration, a Galerkin solve in GalerkinIntegration, a matched solution in Match.
         group = !isempty(fid["$_FWD/xi_psi"]) ? _FWD : haskey(fid, "$_MATCH/xi_psi") ? _MATCH : _GAL
         psi = read(fid["$group/psi"])
@@ -71,15 +71,15 @@ function _mode_displacement_data(h5path::AbstractString)
 end
 
 _criterion_data(r::ForceFreeStatesResult) = (; psi=r.diagnostics.psi_store, crit=r.diagnostics.crit_store)
-_criterion_data(h5path::AbstractString) = h5open(fid -> (; psi=read(fid["$_FWD/psi"]), crit=read(fid["$_FWD/crit"])), h5path, "r")
+_criterion_data(h5path::AbstractString) = hdf5_open(fid -> (; psi=read(fid["$_FWD/psi"]), crit=read(fid["$_FWD/crit"])), h5path, "r")
 
 _energy_eigenvector_data(r::ForceFreeStatesResult) = (; wt=r.free_boundary.wt, mlow=r.mlow, matched=_matched(r))
 _energy_eigenvector_data(h5path::AbstractString) =
-    h5open(fid -> (; wt=read(fid["$_FBS/W_freeboundary_eigenmodes"]), mlow=read(fid["Info/mlow"]), matched=_matched(fid)), h5path, "r")
+    hdf5_open(fid -> (; wt=read(fid["$_FBS/W_freeboundary_eigenmodes"]), mlow=read(fid["Info/mlow"]), matched=_matched(fid)), h5path, "r")
 
 _energy_data(r::ForceFreeStatesResult) = (; et=r.free_boundary.et, ep=r.free_boundary.ep, ev=r.free_boundary.ev, matched=_matched(r))
 function _energy_data(h5path::AbstractString)
-    h5open(h5path, "r") do fid
+    hdf5_open(h5path, "r") do fid
         (; et=read(fid["$_FBS/eigenmode_energies"]), ep=read(fid["$_FBS/eigenmode_plasma_energies"]), ev=read(fid["$_FBS/eigenmode_vacuum_energies"]),
             matched=_matched(fid))
     end
@@ -91,7 +91,7 @@ function _edge_scan_data(r::ForceFreeStatesResult)
 end
 
 function _edge_scan_data(h5path::AbstractString)
-    h5open(h5path, "r") do fid
+    hdf5_open(h5path, "r") do fid
         (; q=read(fid["ForceFreeStates/EdgeScan/q"]), et=read(fid["ForceFreeStates/EdgeScan/total_energy"]),
             ep=read(fid["ForceFreeStates/EdgeScan/plasma_energy"]), ev=read(fid["ForceFreeStates/EdgeScan/vacuum_energy"]), qlim=read(fid["Info/qlim"]))
     end
@@ -110,7 +110,7 @@ function _delta_prime_data(r::ForceFreeStatesResult)
 end
 
 function _delta_prime_data(h5path::AbstractString)
-    h5open(h5path, "r") do fid
+    hdf5_open(h5path, "r") do fid
         suffix = haskey(fid, "SingularSurfaces/Delta_prime_matrix") ? "" : "_fixedboundary"
         matrix = read(fid["SingularSurfaces/Delta_prime_matrix$suffix"])
         k = size(matrix, 1)
@@ -123,8 +123,11 @@ function _delta_prime_data(h5path::AbstractString)
 end
 
 _ballooning_data(r::LocalStabilityResult) = (; psi=r.ballooning_psi, alpha=r.alpha, alpha_crit=r.alpha_critical)
-_ballooning_data(h5path::AbstractString) =
-    h5open(fid -> (; psi=read(fid["LocalStability/ballooning_psi"]), alpha=read(fid["LocalStability/alpha"]), alpha_crit=read(fid["LocalStability/alpha_critical"])), h5path, "r")
+function _ballooning_data(h5path::AbstractString)
+    hdf5_open(h5path, "r") do fid
+        return (; psi=read(fid["LocalStability/ballooning_psi"]), alpha=read(fid["LocalStability/alpha"]), alpha_crit=read(fid["LocalStability/alpha_critical"]))
+    end
+end
 
 function _cond_fbar_data(r::ForceFreeStatesResult)
     k = r.kinetic
@@ -132,7 +135,7 @@ function _cond_fbar_data(r::ForceFreeStatesResult)
 end
 
 function _cond_fbar_data(h5path::AbstractString)
-    h5open(h5path, "r") do fid
+    hdf5_open(h5path, "r") do fid
         kg = fid["SingularSurfaces/Kinetic"]
         (; scan_psi=read(kg["scan_psi"]), scan_cond=read(kg["scan_cond"]), thr=read(kg["scan_threshold"]), k_psi=read(kg["rational_psi"]),
             kmsing=read(kg["rational_count"]))

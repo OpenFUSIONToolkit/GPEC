@@ -557,6 +557,8 @@ Direct equilibrium driver: locates the axis, traces each flux surface with `fiel
     ff_val = zeros!(pool, Float64, 4)
     ff_deriv_val = zeros!(pool, Float64, 4)
 
+    is_pest = equil_params.power_bp == 0 && equil_params.power_b == 0 && equil_params.power_r == 2 && equil_params.power_rc == 0
+
     for ipsi in (mpsi+1):-1:1  # outermost to innermost
         # Every tracer returns the surface sampled at theta_nodes, so all surfaces share SFL abscissae.
         y_out, bfield = fieldline_int(psi_nodes[ipsi], raw_profile, ro, zo, rs2, theta_nodes)
@@ -565,7 +567,11 @@ Direct equilibrium driver: locates the axis, traces each flux surface with `fiel
         ff_fs_nodes = acquire!(pool, Float64, mtheta + 1, 4)
         @. ff_fs_nodes[:, 1] = @view(y_out[:, 3])^2
         @. ff_fs_nodes[:, 2] = @view(y_out[:, 1]) / (2π) - ff_x_nodes
-        @. ff_fs_nodes[:, 3] = bfield.f * (@view(y_out[:, 4]) - ff_x_nodes * y_out[end, 4])
+        if is_pest
+            @views ff_fs_nodes[:, 3] .= 0.0
+        else
+            @. ff_fs_nodes[:, 3] = bfield.f * (@view(y_out[:, 4]) - ff_x_nodes * y_out[end, 4])
+        end
         @. ff_fs_nodes[:, 4] = @view(y_out[:, 2]) / y_out[end, 2] - ff_x_nodes
 
         ff_fs_nodes[end, :] .= ff_fs_nodes[1, :]  # enforce periodic endpoint

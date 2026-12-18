@@ -9,6 +9,7 @@ module PerturbedEquilibriumModes
 using HDF5
 using FastInterpolations
 using ...Utilities.FourierTransforms: FourierTransform, inverse
+import ...Utilities: hdf5_open
 
 """
     modes_to_theta(h5_file, variable; mtheta=nothing, keep_sfl_phi=true)
@@ -45,7 +46,7 @@ the HDF5 file.
 function modes_to_theta(h5_file::String, variable::String;
     mtheta::Union{Int,Nothing}=nothing,
     keep_sfl_phi::Bool=true)
-    h5open(h5_file, "r") do f
+    hdf5_open(h5_file, "r") do f
         modes = read(f, variable)  # (npsi, numpert_total)
         npsi, numpert_total = size(modes)
 
