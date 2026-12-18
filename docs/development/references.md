@@ -134,6 +134,14 @@ The KineticForces module (formerly PENTRC) implements neoclassical toroidal visc
   - Published: PhD Thesis, Princeton University (2015)
   - Describes: Complete NTV theory and implementation. **Chapter 7** details the hybrid drift-kinetic MHD eigenfunction calculation: 6 kinetic matrices Ak,Bk,Ck,Dk,Ek,Hk (Eqs 7.30-7.35) as energy-space integrals of perturbed action operators WX,WY,WZ; hybrid Euler-Lagrange equations; resonance splitting/suppression where Fh=(Q-P†)F̄(Q-P)+... shifts singularities away from rational surfaces (Eq 7.46); convergence to ideal limit. **Appendix C** derives the DCON matrix form of the perturbed action (Eqs C.1-C.11) used to compute the kinetic coefficient matrices. **Appendix D** details numerical treatment of integrable singularities in bounce averages.
 
+## Utilities: BootstrapCurrent
+
+- **Redl et al. (2021)**: "A new set of analytical formulae for the computation of the bootstrap current and the neoclassical conductivity in tokamaks"
+  - Location: `docs/resources/2021-Redl-A new set of analytical formulae for the computation of the bootstrap current and the neoclassical conductivity in tokamaks.pdf` (the authors' manuscript of 13 February 2021, public on MPG.PuRe)
+  - Published: Physics of Plasmas **28**, 022502 (2021)
+  - Link: https://doi.org/10.1063/5.0012664
+  - Describes: The bootstrap coefficients L31, L32 and α (Eqs. 10-21) that `Utilities.BootstrapCurrent` transcribes; `Equilibrium.bootstrap_current` assembles them on the equilibrium's surfaces as OpenFUSIONToolkit TokaMaker does
+
 ## Additional References
 
 - **Park et al. (2009)**: "Nonambipolar Transport by Trapped Particles in Tokamaks"

@@ -81,6 +81,20 @@ eq = PlasmaEquilibrium(Equilibrium.LargeAspectRatioConfig(; r0=10.0, a=1.0, beta
 Relative paths in the deck are resolved against the deck directory.
 A `PlasmaEquilibrium` built with `mpsi = 0` keeps the coarse first-pass grid until a `solve` re-forms it; `Equilibrium.reform` with the nodes of `refined_psi_grid` does the same by hand.
 
+## Bootstrap current
+
+`Equilibrium.bootstrap_current` gives the flux-surface-averaged bootstrap current ``\langle j_{bs}\cdot B\rangle`` on a grid of surfaces from the equilibrium's geometry and its attached kinetic profiles, with the Redl et al. (2021) closure of [Utilities](utilities.md#Bootstrap-current) assembled as OpenFUSIONToolkit TokaMaker assembles it.
+The profile gradients are second-order finite differences on that grid, as in TokaMaker; `psi_N` defaults to 91 surfaces spanning the equilibrium's own grid, pedestal included.
+`Equilibrium.bootstrap_current_surface` evaluates one surface with the gradients of the profile splines instead, which agree with the grid result to within the finite-difference error.
+The trapped fraction is the exact pitch-angle integral by default, or `trapped_fraction_method = LinLiuMiller()` for TokaMaker's own form.
+It is a scripting call with no deck section; the modified Rutherford equation of [Tearing](inner_layer.md) takes its bootstrap drive from it.
+
+```julia
+eq = PlasmaEquilibrium("examples/DIIID-like_ideal_example/TkMkr_D3Dlike_Hmode.geqdsk"; kinetic_file="examples/DIIID-like_ideal_example/TkMkr_D3Dlike_Hmode_kinetic.h5")
+bs = Equilibrium.bootstrap_current(eq)                  # bs.psi_N, bs.jdotB [T A/m²], bs.jphi_bs [A/m²], bs.f_t, bs.nu_e_star, …
+s = Equilibrium.bootstrap_current_surface(eq, 0.5)      # one surface, spline gradients
+```
+
 ## Outputs
 
 The group is written once `[ForceFreeStates]` has run, on the grid of the solve.

@@ -32,6 +32,17 @@ closure: the exact pitch-angle integral by default, or the Lin-Liu & Miller form
 Modules = [GeneralizedPerturbedEquilibrium.Utilities.TrappedFraction]
 ```
 
+## Bootstrap current
+
+The Redl et al. (2021) closure for the flux-surface-averaged bootstrap current ``\langle j_{bs}\cdot B\rangle``, as OpenFUSIONToolkit TokaMaker evaluates it: exact Redl coefficients with ``L_{34}=L_{31}``, the Koh ion collisionality and NRL Coulomb logarithms floored at 10.
+These functions take local values: the trapped fraction (from [Trapped fraction](#Trapped-fraction)), densities in m⁻³, temperatures in eV and their gradients in ψ, the poloidal flux per radian increasing outward; ``I(\psi)=RB_\phi`` is signed and the result is co-directed with the equilibrium ``\langle j\cdot B\rangle`` of the same convention.
+`Equilibrium.bootstrap_current` and `Equilibrium.bootstrap_current_surface` supply them from an equilibrium's surfaces and its kinetic profiles; see [Equilibrium](equilibrium.md#Bootstrap-current).
+See Redl et al., Phys. Plasmas **28**, 022502 (2021).
+
+```@autodocs
+Modules = [GeneralizedPerturbedEquilibrium.Utilities.BootstrapCurrent]
+```
+
 ## HDF5 annotations
 
 Self-describing metadata for `gpec.h5` (long_name/units/dims attributes and HDF5
