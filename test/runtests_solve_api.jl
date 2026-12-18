@@ -287,6 +287,25 @@ include("display_check.jl")
             @test reg.regularization_width == 0.05
             @test reg.forcing_b == pe.forcing_b
             @test !(reg.xi_modes.clebsch_alpha ≈ pe.xi_modes.clebsch_alpha)
+
+            # Laboratory-frame orientation of ξ (−ip_sign) and toroidal projections (t33 = −helicity / 2πR) across all (bt_sign, ip_sign) quadrants.
+            sB0, sI0, ipsi = equil.params.bt_sign, equil.params.ip_sign, length(reg.psi_grid) ÷ 2
+            R_out = equil.ro + sqrt(equil.rzphi_rsquared((reg.psi_grid[ipsi], 0.0))) * cos(2π * equil.rzphi_offset((reg.psi_grid[ipsi], 0.0)))
+            singfac = resp.m_modes' .- resp.n_modes' .* equil.profiles.q_spline.(reg.psi_grid)
+            try
+                for sB in (1, -1), sI in (1, -1)
+                    h, equil.params.bt_sign, equil.params.ip_sign = sB * sI, sB, sI
+                    qpe = perturbed_equilibrium(resp, RMPField(forcing); regularization_width=0.05, pe_kw...)
+                    @test qpe.xi_n_modes == (sI * sI0) .* reg.xi_n_modes && qpe.b_n_modes == reg.b_n_modes
+                    @test all(getfield(qpe.xi_modes, f) == (f === :phi ? sB * sB0 : sI * sI0) .* getfield(reg.xi_modes, f) for f in keys(qpe.xi_modes))
+                    @test all(getfield(qpe.b_modes, f) == (f === :phi ? h * sB0 * sI0 : 1) .* getfield(reg.b_modes, f) for f in keys(qpe.b_modes))
+                    @test qpe.b_modes.psi ≈ (-sI * 4π^2 * equil.psio * im) .* singfac .* qpe.xi_modes.psi rtol = 1e-12
+                    @test (-2π * h * R_out) * sum(qpe.xi_modes.phi[ipsi, :]) ≈ sum(qpe.xi_modes.cova_zeta[ipsi, :]) rtol = 5e-3
+                    @test (-2π * h * R_out) * sum(qpe.b_modes.phi[ipsi, :]) ≈ sum(qpe.b_modes.cova_zeta[ipsi, :]) rtol = 5e-3
+                end
+            finally
+                equil.params.bt_sign, equil.params.ip_sign = sB0, sI0
+            end
         end
     end
 
@@ -929,5 +948,68 @@ include("display_check.jl")
                 @test minimum(raised.kinetic.total.method_results["fgar"].psi_grid) >= raised.pe.psi_grid[1]
             end
         end
+    end
+
+    @testset "AxisShiftResult rigid-shift readout and coil transform" begin
+        PE = GPEC.PerturbedEquilibrium
+        FT = GPEC.ForcingTerms
+        m_n1 = collect(-4:8)
+        psi_test = 1e-2
+        g_R = PE.rigid_shift_modes(equil, m_n1, psi_test; dir=:R, n=1)
+        g_T = PE.rigid_shift_modes(equil, m_n1, psi_test; dir=:tilt, n=1)
+        h = equil.params.bt_sign * equil.params.ip_sign
+        dX_true, dY_true, dtx_true, dty_true = 1.2e-2, -4.5e-3, 3.0e-3, -2.0e-3
+        c_R_true = complex(dX_true, -h * dY_true)
+        c_T_true = complex(-equil.ro * dty_true, -h * equil.ro * dtx_true)
+        xi_synth = c_R_true .* g_R .+ c_T_true .* g_T
+        rec = PE._project_shift(xi_synth, qr(hcat(g_R, g_T)), g_R, g_T, equil, psi_test)
+        @test rec.dX ≈ dX_true atol = 1e-14
+        @test rec.dY ≈ dY_true atol = 1e-14
+        @test rec.dtheta_x ≈ dtx_true atol = 1e-14
+        @test rec.dtheta_y ≈ dty_true atol = 1e-14
+        @test rec.residual < 1e-14
+        _check_display(rec)
+
+        # Forward and inverse rigid coil-set transforms are exact inverses.
+        cs = FT.CoilSet(
+            "test", 1, 1, 1.0, 4,
+            reshape([1.0, 1.5, 1.5, 1.0], 1, 1, 4),
+            reshape([0.0, 0.2, 0.2, 0.0], 1, 1, 4),
+            reshape([-0.3, -0.3, 0.3, 0.3], 1, 1, 4),
+            [1e3]
+        )
+        shifted = transform_coil_sets([cs], rec; inverse=true)
+        restored = transform_coil_sets(shifted, rec; inverse=false)
+        @test restored[1].x ≈ cs.x rtol = 1e-14
+        @test restored[1].y ≈ cs.y rtol = 1e-14
+        @test restored[1].z ≈ cs.z rtol = 1e-14
+
+        # Live compute_axis_shift on a free-axis perturbed equilibrium response; pinned start rejects auto_center_frame.
+        ffs_ax = solve(equil, forward; nn=1, ffs_kwargs...)
+        resp_ax = plasma_response(ffs_ax; compute_singular_coupling=false, verbose=false)
+        pe_ax = perturbed_equilibrium(resp_ax, RMPField([FT.ForcingMode(; n=1, m=1, amplitude=1e-3 + 0.0im)]); verbose=false)
+        shift_ax = compute_axis_shift(pe_ax)
+        @test shift_ax isa AxisShiftResult
+        @test isfinite(shift_ax.dX) && isfinite(shift_ax.dY) && hypot(shift_ax.dX, shift_ax.dY) > 0.0
+        @test 0.0 <= shift_ax.residual <= 1.0
+        _check_display(shift_ax)
+
+        # auto_center_frame's internal readout matches compute_axis_shift of its own pe in every (bt_sign, ip_sign) quadrant.
+        sB0, sI0 = equil.params.bt_sign, equil.params.ip_sign
+        try
+            for sB in (1, -1), sI in (1, -1)
+                equil.params.bt_sign, equil.params.ip_sign = sB, sI
+                res = auto_center_frame(resp_ax, [cs]; tol_m=Inf, tol_rad=Inf)
+                ref = compute_axis_shift(res.pe; psi_eval=res.residual_shift.psi_eval)
+                @test res.iterations == 0
+                @test [res.residual_shift.dX, res.residual_shift.dY] ≈ [ref.dX, ref.dY] rtol = 1e-8
+                @test [res.residual_shift.dtheta_x, res.residual_shift.dtheta_y] ≈ [ref.dtheta_x, ref.dtheta_y] rtol = 1e-8
+            end
+        finally
+            equil.params.bt_sign, equil.params.ip_sign = sB0, sI0
+        end
+
+        resp_unit = plasma_response(solve(equil, forward; nn=1, ffs_kwargs..., axis_init="unit"); compute_singular_coupling=false, verbose=false)
+        @test_throws ArgumentError auto_center_frame(resp_unit, [cs])
     end
 end

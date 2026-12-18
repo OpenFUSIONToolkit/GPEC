@@ -7,7 +7,7 @@
 # Included directly into the GeneralizedPerturbedEquilibrium module, after every submodule.
 
 using .ForceFreeStates: SolutionProfiles, FreeBoundaryResult, DeltaPrimeData, GalerkinResult, MatchResult, SingType, OdeState
-using .PerturbedEquilibrium: PerturbedEquilibriumState
+using .PerturbedEquilibrium: PerturbedEquilibriumState, AxisShiftResult
 using .KineticForces: MethodResult, KineticForcesState
 using .ErrorFields: MonteCarloResult, RiskResult, EFCCoupling
 using .Tearing: GrowthRateResult
@@ -355,6 +355,18 @@ function Base.show(io::IO, ::MIME"text/plain", s::PerturbedEquilibriumState)
     s.torque_response === nothing || _row(io, "Torque resp.", "computed")
     iszero(s.regularization_width) || _row(io, "Regularized", "width $(_fmt(s.regularization_width))")
     _plots_row(io, s)
+    return nothing
+end
+
+function Base.show(io::IO, r::AxisShiftResult)
+    return print(io, "AxisShiftResult(ΔX = ", _fmt(1e3 * r.dX), " mm, ΔY = ", _fmt(1e3 * r.dY), " mm, ψ = ", _fmt(r.psi_eval), ", residual = ", _fmt(r.residual), ")")
+end
+
+function Base.show(io::IO, ::MIME"text/plain", r::AxisShiftResult)
+    print(io, "AxisShiftResult  evaluated at ψ_N = ", _fmt(r.psi_eval))
+    _row(io, "Translation", "ΔX = $(_fmt(1e3 * r.dX)) mm, ΔY = $(_fmt(1e3 * r.dY)) mm")
+    _row(io, "Tilt", "Δθ_x = $(_fmt(1e3 * r.dtheta_x)) mrad, Δθ_y = $(_fmt(1e3 * r.dtheta_y)) mrad")
+    _row(io, "Residual", "$(_fmt(100 * r.residual)) % non-rigid")
     return nothing
 end
 

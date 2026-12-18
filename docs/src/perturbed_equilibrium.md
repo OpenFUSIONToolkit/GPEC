@@ -154,6 +154,11 @@ with the `RMPField` built from coils or a file as on the [Scripting API](api.md)
 The `Analysis` module plots these; see [Analysis](analysis.md).
 `SingularCoupling/` quantities are indexed by rational-surface index, since with several n one q value can host several resonances; `rational_psi` and `rational_q` are attached to that axis as HDF5 dimension scales, so plotting against either is direct (`read(g["rational_q"])` in Julia, `dset.dims[0]["q_rational"]` through `h5py`).
 
+## Magnetic-axis shift and frame centering
+
+With the variational core cap (`[ForceFreeStates] axis_init = "variational"`), the `n = 1` interior displacement carries the linear rigid translation and tilt of the magnetic axis rather than pinning ``\xi(\psi_0) = 0``.
+`compute_axis_shift(pe)` projects `pe.xi_modes.psi` near the core onto the exact axisymmetric-torus rigid shift and tilt Fourier modes (`rigid_shift_modes`) and returns an `AxisShiftResult` with Cartesian translations `(dX, dY)` and tilts `(dtheta_x, dtheta_y)` about the machine origin; `transform_coil_sets` and `auto_center_frame` shift the 3D coil geometry into the plasma-centered frame without recomputing `PlasmaResponse`.
+
 ## Numerical notes
 
 With several toroidal modes (`nn = [1, 2, ...]`) every `mode` axis in `PerturbedEquilibrium/` runs over the full `numpert_total = mpert·npert` space, m fastest and one block of `mpert` entries per n, labelled by `mode_m` and `mode_n`.
@@ -190,4 +195,12 @@ GeneralizedPerturbedEquilibrium.PerturbedEquilibrium.torque_profile
 GeneralizedPerturbedEquilibrium.PerturbedEquilibrium.coil_flux_spectra
 GeneralizedPerturbedEquilibrium.PerturbedEquilibrium.build_torque_response!
 GeneralizedPerturbedEquilibrium.PerturbedEquilibrium.apply_torque_response!
+```
+
+```@docs
+GeneralizedPerturbedEquilibrium.PerturbedEquilibrium.AxisShiftResult
+GeneralizedPerturbedEquilibrium.PerturbedEquilibrium.rigid_shift_modes
+GeneralizedPerturbedEquilibrium.PerturbedEquilibrium.compute_axis_shift
+GeneralizedPerturbedEquilibrium.PerturbedEquilibrium.transform_coil_sets
+GeneralizedPerturbedEquilibrium.PerturbedEquilibrium.auto_center_frame
 ```

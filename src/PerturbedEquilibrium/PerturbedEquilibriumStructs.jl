@@ -51,7 +51,7 @@ spectra.
   - `unit_edge_basis::Bool` - The solution is a Galerkin or `MatchProblem` one (`basis = :unit_edge`); the singular coupling
     then takes Ξ′ from its `du_store`.
   - `compute_singular_coupling::Bool`, `compute_torque_response::Bool` - The [`plasma_response`](@ref) options it was built with.
-  - `flux_matrix::Matrix{ComplexF64}` - Control-surface flux of the free-boundary eigenmodes [mode × eigenmode].
+  - `flux_matrix::Matrix{ComplexF64}` - Control-surface flux of the free-boundary eigenmodes [mode × eigenmode], with the eigenmodes in the internal orientation (−ip_sign times the physical displacement).
   - `plasma_inductance_flux`, `surface_inductance_flux`, `permeability_flux` - Λ, L and P = Λ·L⁻¹ acting
     on the physical control-surface flux Φ_x; the applied quantities and energies are evaluated with these.
 
