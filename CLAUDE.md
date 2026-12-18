@@ -66,6 +66,7 @@ A fresh Julia process spends ~12 s loading GPEC and tens of seconds compiling it
 - Build the image once before submitting (`Pkg.precompile()`), with a `JULIA_CPU_TARGET` covering every node type when login and compute CPUs differ.
 - Run scans from a worktree pinned to a commit and do not edit it while jobs run; keep edit-test loops in one warm Julia session with Revise.
 - Keep threads, build mode and commit fixed across compared points, and log load/first-case time separately from compute.
+- If you thread an outer loop instead, wrap each GPEC call in `with_threading(false)` (or call `set_threading!(false)` once) and set `OPENBLAS_NUM_THREADS=1`; see `running-scans.md`.
 
 Measurements, a scan script, a warm-worker pattern for agents, and the state-isolation rules are in **[`docs/development/running-scans.md`](docs/development/running-scans.md)**.
 
@@ -123,6 +124,7 @@ Roster, the recommended review pipeline (architecture → physics fidelity → r
 - **Keep code comments concise** - A comment should be one line where possible. Do not write multi-line block comments explaining the current session's investigation, what was tried, what was wrong before, or why a specific file/path behaves differently. State what the code does and why at a general level. Example of too much detail: a 6-line block explaining that efit_by_inversion uses psilow>0 while CHEASE starts at 0, that the old code was removed, and that spline spikes result. Preferred: `# Replicate Fortran inverse.f: overwrite deta at axis (r²=0) by extrapolating from innermost surfaces.`
 - **No PR/issue references in source** - Do not cite specific GitHub PR or issue numbers (e.g. `#171`, `#202`) in source or test comments/docstrings. During dynamic development these references quickly go stale and pollute the code. Just concisely state the objective or what the code does; the git history and PR threads track the provenance.
 - **Document struct fields in the docstring, not inline** - When adding a field to a struct, put its description in the struct's `## Fields` docstring rather than (or in addition to) a trailing inline comment, and document any non-obvious contract (e.g. which keys a `Dict`/ingest carries per variant). Do not annotate outer constructors with positional-argument counts ("passes 11 positional args") — those rot when a field is added; describe the intent instead.
+- **Threading in `src`** - Write parallel loops with `@gpec_threads` or `parallel_for_workspace`. Never use `:static`, `Threads.threadid()`-indexed workspaces or bare `BLAS.set_num_threads`. Open HDF5 files with `hdf5_open`, never `h5open`.
 
 ### Architecture conventions
 Many authors extend this code quickly, most with AI assistants. A feature that works but sits in the wrong place makes the code harder for everyone after it, so a pull request is reviewed on its structure first (`architecture-reviewer` in `.claude/agents/`). Before writing a new capability, check the design against these rules and against [`docs/src/api.md`](docs/src/api.md) and [`docs/development/architecture.md`](docs/development/architecture.md):

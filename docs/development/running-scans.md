@@ -117,6 +117,10 @@ end
 The first case a process runs includes compilation, so its time is not the cost of the physics;
 the load time and that first case are printed separately for that reason. A case that fails is
 logged and the loop moves on; rerunning the script redoes only the cases without a `DONE` marker.
+`redirect_stdio` swaps the process-wide stdout and stderr, so under `Threads.@threads` one case's
+output can land in another case's log. To thread `run_case`, remove the `redirect_stdio` wrapper from
+it, keep the task-local `with_logger` (GPEC's log messages still go to each case's `run.log`), and
+wrap the GPEC call in `with_threading(false)`.
 
 **Reuse upstream stages.** `main` solves every stage of the deck for every case. When the scanned
 parameter only affects a later stage, the [scripting API](../src/api.md) can build the
@@ -147,9 +151,12 @@ difference being worker start-up), and all workers live and die with one job. Se
 Use it when the cases must share one allocation or results must be gathered in memory.
 
 **Threads within one case** pay off for large cases (high `mpsi`, many toroidal modes, kinetic
-runs); measure a few thread counts on one representative case before choosing. Results can
-differ in the last bits between thread counts, and the parallel Riccati integrator's chunking
-follows the thread count, so use one thread count for every point you compare.
+runs); measure a few thread counts on one representative case before choosing. For outer-threaded
+scans across Julia tasks, disable GPEC's internal threading per task with `with_threading(false)`
+(or globally via `set_threading!(false)`, both of which also pin BLAS to 1 thread by default) and
+set `OPENBLAS_NUM_THREADS=1`.
+Results can differ in the last bits across thread counts due to floating-point reduction order,
+while Riccati chunking is set by the singular surfaces and `nchunks` rather than thread count.
 
 ## Build the package image once
 

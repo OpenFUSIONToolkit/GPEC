@@ -5,13 +5,17 @@ Once one plasma solve exists the resonant drive is linear in each coil's motion,
 
 ## What it computes
 
-1. **Coil sensitivities** (`[ErrorFields]`, `ErrorFields/CoilSensitivities/`): the resonant spectrum of each coil set as built and its derivatives with respect to rigid shifts and tilts.
+1. **Coil sensitivities** (`[ErrorFields]`, `ErrorFields/CoilSensitivities/`): the resonant spectrum of each coil set as built and its derivatives with respect to shifts and tilts (rigid at n = 1, the n-fold elongation and saddle at n ≥ 2).
 2. **Tolerances** (`tolerance_file`): the manufacturing tolerances of each coil set, in their own TOML file.
 3. **Monte Carlo** (`[ErrorFields.MonteCarlo]`, `ErrorFields/MonteCarlo/`): the distribution of the dominant-mode overlap ``|\delta|`` over sampled misalignments, intrinsic and with error-field correction.
 4. **Locking risk** (`[ErrorFields.scenario]`, `[ErrorFields.Risk]`, `ErrorFields/Risk/`): the overlap distribution against the empirical penetration-threshold scaling, giving the locking probability and its scan against tolerance scale, from which the allowable tolerance follows.
 5. **Correction limits** (`[ErrorFields.NTV]`, `ErrorFields/NTV/`): how much correction current each array may carry before the NTV torque of its non-resonant field spends the rotation budget, and how much it needs.
 
-For every named coil set of a coil-forced run the stage evaluates the root-area-weighted control-surface spectrum ``\tilde b`` of the set as built and its central-difference derivatives with respect to the six rigid-body degrees of freedom, the shifts ``(\Delta x, \Delta y, \Delta z)`` in metres and the rotations ``(\theta_x, \theta_y, \theta_z)`` about the machine axes in degrees, placed on the run's (m, n) ordering so that they are exactly the vectors the resonant coupling matrix and its singular vectors act on (see [Dominant resonant-coupling mode](perturbed_equilibrium.md#Dominant-resonant-coupling-mode)).
+For every named coil set of a coil-forced run the stage evaluates the root-area-weighted control-surface spectrum ``\tilde b`` of the set as built and its central-difference derivatives with respect to six placement degrees of freedom, the shifts ``(\Delta x, \Delta y, \Delta z)`` in metres and the rotations ``(\theta_x, \theta_y, \theta_z)`` about the machine axes in degrees, placed on the run's (m, n) ordering so that they are exactly the vectors the resonant coupling matrix and its singular vectors act on (see [Dominant resonant-coupling mode](perturbed_equilibrium.md#Dominant-resonant-coupling-mode)).
+When the run's lowest toroidal mode n is 1 these are rigid motions.
+When it is 2 or more, a rigid motion of a coil around the machine axis drives harmonic n only at second order, so a set whose conductors together wind around the axis is displaced in the n-fold shapes of [Coils](forcing_terms.md#Coils) instead, centred on the machine axis: the x and y shifts are the two phases of an n-fold elongation, ``\delta R = \Delta x \cos n\phi + \Delta y \sin n\phi``, the x and y tilts the two phases of an n-fold saddle, ``\delta z = R(\theta_y \cos n\phi + \theta_x \sin n\phi)``, and the z shift and z tilt stay rigid.
+A tolerance at n ≥ 2 is therefore the peak displacement of each shape: `shift_tol_mm` bounds the elongation amplitude and `tilt_tol` (in metres, the rim displacement) the saddle amplitude.
+This takes in single and tilted hoops and rings built of arcs alike; sets beside the axis, such as window-pane arrays, keep rigid taps (their rigid motion drives harmonic n at first order), and `ErrorFields/CoilSensitivities/distortion_harmonic` records the harmonic each set used.
 The stored primitive is the linearization of the spectrum, not a scalar, so the resonant surfaces retained, the singular mode and the normalization are post-hoc choices, and every later step can be re-evaluated from `gpec.h5` without a new plasma solve.
 In the snippets below `EF` is `GeneralizedPerturbedEquilibrium.ErrorFields` and `AEF` is `GeneralizedPerturbedEquilibrium.Analysis.ErrorFields`.
 
@@ -23,7 +27,7 @@ The overlap of a coil set with singular mode ``k`` of the coupling matrix, norma
 \delta = \frac{V_k^{\mathrm{H}}\,\tilde{b}}{B_{T0}},
 ```
 
-and because the projection is linear, a rigid shift ``(\Delta x, \Delta y)`` moves it by ``S_x \Delta x + S_y \Delta y`` with the complex sensitivities ``S_x = \partial\delta/\partial\Delta x``, ``S_y = \partial\delta/\partial\Delta y``, exact for any coil shape; for an axisymmetric coil ``S_y = \pm i S_x`` and the response reduces to one magnitude with a free phase.
+and because the projection is linear, a shift ``(\Delta x, \Delta y)`` moves it by ``S_x \Delta x + S_y \Delta y`` with the complex sensitivities ``S_x = \partial\delta/\partial\Delta x``, ``S_y = \partial\delta/\partial\Delta y``, exact for any coil shape; for an axisymmetric coil ``S_y = \pm i S_x`` and the response reduces to one magnitude with a free phase.
 Over sampled misalignments the overlap of the machine is the coherent sum over coil sets of ``S\,(\Delta + u) + T\,(\theta + v)`` for each coil's draw ``(\Delta, \theta)`` and placement uncertainty ``(u, v)``, plus one shared draw per coherent group and a random-direction unattributed budget; no field is recomputed, so a million samples take about a second.
 
 An overlap distribution becomes a locking risk through the empirical ITPA penetration-threshold scalings of [Logan et al. (2020)](citations.md#ErrorFields) for n = 1 and n = 2 and [Bursch et al. (2026)](citations.md#ErrorFields) for n = 1,
@@ -52,8 +56,8 @@ From its deck:
 
 ```toml
 [ErrorFields]
-fd_step_shift_m = 1e-3          # central-difference step of the rigid shifts [m]
-fd_step_tilt_deg = 0.1          # central-difference step of the rigid tilts [degrees]
+fd_step_shift_m = 1e-3          # central-difference step of the shifts [m]
+fd_step_tilt_deg = 0.1          # central-difference step of the tilts [degrees]
 rotation_center = "conductor"   # tilt pivot: each conductor's own centre, or "set" for the whole set's
 exclude_coils = []              # coil sets that are not error-field sources (the NTV efc_coils are excluded automatically)
 tolerance_file = "tolerances.toml"   # manufacturing tolerances, relative to the deck directory
@@ -129,7 +133,7 @@ sigma = 0.0
 radial_shape = "ring"
 ```
 
-A coherent group's tilt is a rigid rotation of its members about the pivot, so a member at height ``z`` also shifts by ``(z - z_\mathrm{pivot})\,\theta``; coil sets without a tolerance block contribute their as-designed overlap only; a coil's `current_factor` scales its overlap and sensitivities together, the knob for a risk against the current in an uncorrectable coil.
+A coherent group's tilt is a rigid rotation of its members about the pivot (at n ≥ 2, the same rotation of each cross-section with the n-fold phase), so a member at height ``z`` also shifts by ``(z - z_\mathrm{pivot})\,\theta``; coil sets without a tolerance block contribute their as-designed overlap only; a coil's `current_factor` scales its overlap and sensitivities together, the knob for a risk against the current in an uncorrectable coil.
 
 From a script the stage is one call on the plasma response and the coil sets, and every product is re-evaluated post hoc from the file for any surface window, mode, fit, tolerance scale or coil subset:
 
@@ -154,7 +158,7 @@ AEF.plot_error_field_summary("gpec.h5"; save_path="error_field_summary.png")
 
 | Dataset | Meaning |
 |---|---|
-| `ErrorFields/CoilSensitivities/field_as_designed`, `shift_sensitivity_per_m`, `tilt_sensitivity_per_deg` | the control-surface spectrum of each coil set as built and its derivatives with respect to the rigid shifts and tilts, with the current pattern they were evaluated at and the finite-difference linearity residual per tap |
+| `ErrorFields/CoilSensitivities/field_as_designed`, `shift_sensitivity_per_m`, `tilt_sensitivity_per_deg` | the control-surface spectrum of each coil set as built and its derivatives with respect to the shifts and tilts (`distortion_harmonic`: 1 for rigid motion, n for the n-fold shapes), with the current pattern they were evaluated at and the finite-difference linearity residual per tap |
 | `ErrorFields/CoilSensitivities/DominantMode/delta_as_designed`, … | the overlaps and sensitivities projected onto the run's full-window dominant mode, their direction-averaged in-plane magnitudes, and the shift and tilt that would cancel the as-designed overlap |
 | `ErrorFields/MonteCarlo/abs_delta_pdf`, `abs_delta_efc_pdf`, `abs_delta_bin_edges` | the intrinsic and corrected ``\lvert\delta\rvert`` histograms over the sampled tolerances, per batch and averaged |
 | `ErrorFields/MonteCarlo/abs_delta_total_as_designed`, `abs_delta_worst_case` | the overlap of the design as built and the worst-case bound with every term at its tolerance edge and in phase |
@@ -170,7 +174,9 @@ Every dataset name follows one grammar, `<quantity>[_<instance>][_efc][_<statist
 - The sensitivities assume the overlap is linear in the misalignments out to the tolerance edge; the run checks it only at the finite-difference step, and `linearity_check` displaces each coil set by `±scale × tolerance` and recomputes its overlap to report the relative error of the linear model at the largest scale a tolerance scan will use (one Biot–Savart pass per row).
 - Monte Carlo batches are seeded individually, so results are bit-identical for any thread count; `risk_convergence` repeats the Monte Carlo over sample and bin counts, and the batch spread must fall as ``1/\sqrt{n_\mathrm{sample}}`` while the value must not move with the bin count by more than the spread.
 - A threshold scaling is fitted for one toroidal mode number, so the risk refuses a run that spans several; project onto one n's coupling first.
-- A coil set whose field at the run's toroidal mode is round-off (an axisymmetric hoop at n = 1) has no resonant fraction and reports `NaN` rather than the ratio of two noise vectors.
+- A coil set whose field at the run's toroidal mode is round-off (an axisymmetric hoop) has no resonant fraction and reports `NaN` rather than the ratio of two noise vectors.
+- The cylinder tolerance model describes a rigid lean of a coil's axis line and is refused for coil sets with n-fold sensitivities.
+- The n-fold shapes use the run's lowest toroidal mode, so in a multi-n run the n-fold sensitivities are those of that n; give each n its own run.
 - The NTV torques are stored with their sign and the limits consume the budget with their magnitude; the torque budget is the plasma's intrinsic torque and an analysis choice.
 
 ## API reference
