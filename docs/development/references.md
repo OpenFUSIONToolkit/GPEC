@@ -140,7 +140,7 @@ The KineticForces module (formerly PENTRC) implements neoclassical toroidal visc
   - Location: `docs/resources/2021-Redl-A new set of analytical formulae for the computation of the bootstrap current and the neoclassical conductivity in tokamaks.pdf` (the authors' manuscript of 13 February 2021, public on MPG.PuRe)
   - Published: Physics of Plasmas **28**, 022502 (2021)
   - Link: https://doi.org/10.1063/5.0012664
-  - Describes: The bootstrap coefficients L31, L32 and α (Eqs. 10-21) that `BootstrapCurrent` transcribes, assembled as OpenFUSIONToolkit TokaMaker does
+  - Describes: The bootstrap coefficients L31, L32 and α (Eqs. 10-21) that `Utilities.BootstrapCurrent` transcribes; `Equilibrium.bootstrap_current` assembles them on the equilibrium's surfaces as OpenFUSIONToolkit TokaMaker does
 
 ## Tearing: ModifiedRutherford
 

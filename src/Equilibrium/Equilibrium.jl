@@ -29,7 +29,6 @@ using FastInterpolations
 using AdaptiveArrayPools
 import StaticArrays: @MMatrix, SVector
 import ..Utilities
-import ..Utilities: flux_surface_samples
 import IMASdd
 
 # --- Constants ---
@@ -61,6 +60,7 @@ include("Derived/GeometryProfiles.jl")
 include("KineticProfiles.jl")
 include("Construction.jl")
 include("Derived/GlobalParameters.jl")
+include("Derived/BootstrapCurrent.jl")
 include("Axisymmetric/GradShafranovResidual.jl")
 
 # --- Expose types and functions to the user ---
@@ -69,6 +69,7 @@ export reform, EquilibriumConfig, PlasmaEquilibrium, EquilibriumParameters, Anal
     KineticProfileSplines, kinetic_profile_splines, shift_exb_rotation,
     KineticProfileData, IonSpecies, read_kinetic_file, write_kinetic_h5, attach_kinetic_profiles!
 export flux_surface_metric, flux_surface_area, flux_surface_samples
+export bootstrap_current, bootstrap_current_surface
 export wants_two_pass, refined_psi_grid, merge_mandatory_nodes, bracket_mandatory_nodes, enforce_min_spacing, implied_knot_count
 export compute_jac_delpsi, compute_sqrt_jac_delpsi, compute_sqrtamat, rootarea_to_area_weight, area_to_rootarea_weight
 

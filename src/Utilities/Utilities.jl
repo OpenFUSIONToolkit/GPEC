@@ -14,21 +14,12 @@ mathematical utilities.
   - `NeoclassicalResistivity`: Spitzer/Sauter/Redl resistivity closures shared by
     the GGJ and SLAYER inner-layer models
   - `TrappedFraction`: the flux-surface trapped-particle fraction shared by the neoclassical closures
-  - `BootstrapCurrent`: Redl bootstrap current ⟨j_bs·B⟩ as OpenFUSIONToolkit TokaMaker computes it
+  - `BootstrapCurrent`: the Redl closure for the bootstrap current ⟨j_bs·B⟩ as OpenFUSIONToolkit TokaMaker evaluates it
   - `HDF5Annotations`: self-describing metadata (long_name/units/dims attributes and
     HDF5 Dimension Scales) for the gpec.h5 output
   - `HermiteFEM`: the Hermite-cubic basis and packed grid shared by the Galerkin solvers
 """
 module Utilities
-
-"""
-    flux_surface_samples(equil, psi) -> NamedTuple
-
-The geometry of one flux surface at the equilibrium's θ knots. Its method is in `Equilibrium`, which loads after
-`Utilities`, so the neoclassical closures here can sample an equilibrium's surfaces.
-"""
-function flux_surface_samples end
-export flux_surface_samples
 
 include("FourierTransforms.jl")
 include("FourierCoefficients.jl")
@@ -75,6 +66,6 @@ export trapped_fraction, trapped_fraction_nodes, trapped_fraction_eps
 
 using .BootstrapCurrent
 export BootstrapCurrent
-export redl_coefficients, jdotB_bootstrap, bootstrap_current, bootstrap_current_surface
+export redl_coefficients, jdotB_bootstrap
 
 end # module Utilities
