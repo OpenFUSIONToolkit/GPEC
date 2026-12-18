@@ -17,6 +17,21 @@ function make_optimal_psi_grid(psilow, psihigh, N_core, N_mid, N_edge;
     return vcat(core_pts, mid_pts, edge_pts)
 end
 
+# Three-region log-asymptotic ψ grid; caps pass-1 core knots (replaced by axis model in pass 2) so 256 intervals resolve mid/edge.
+function _auto_psi_grid(psilow, psihigh, mpsi; is_pass1::Bool=false)
+    psihigh > 0.98 ||
+        @warn "grid_type = \"auto\" needs psihigh > 0.98 (its grid has a fixed edge region on [0.98, psihigh]); " *
+              "psihigh = $psihigh gives a non-monotonic ψ grid and the equilibrium will fail. Use grid_type = \"core_edge_packed\" instead."
+    log_core = log(0.03 / psilow)
+    log_mid = log(0.98 / 0.03)
+    log_edge = log((1.0 - 0.98) / (1.0 - psihigh))
+    log_total = log_core + log_mid + log_edge
+    N_edge = clamp(round(Int, mpsi * log_edge / log_total), 2, mpsi ÷ 2)
+    N_core = is_pass1 ? clamp(round(Int, 4 * log_core), 16, min(32, mpsi ÷ 4)) : round(Int, mpsi * log_core / log_total)
+    N_mid = mpsi - N_edge - N_core
+    return make_optimal_psi_grid(psilow, psihigh, N_core, N_mid, N_edge)
+end
+
 """
     _build_psi_grid(equil_params, psilow, psihigh)
 
@@ -25,8 +40,8 @@ this is the coarse pass-1 layout of the two-pass refinement (see `refined_psi_gr
 """
 function _build_psi_grid(equil_params, psilow, psihigh)
     mpsi = equil_params.mpsi
-    if equil_params.grid_type == "auto" && mpsi == 0 && equil_params.psi_accuracy > 0
-        # Pass-1 layout of the two-pass auto grid.
+    is_pass1 = equil_params.grid_type == "auto" && mpsi == 0 && equil_params.psi_accuracy > 0
+    if is_pass1
         mpsi = PASS1_INTERVALS
         @info "Auto psi grid: forming pass-1 equilibrium on $(mpsi)-interval log_asymptotic grid pending curvature-based refinement"
     elseif mpsi == 0
@@ -34,18 +49,7 @@ function _build_psi_grid(equil_params, psilow, psihigh)
     end
 
     psi_nodes = if equil_params.grid_type == "auto"
-        psihigh > 0.98 ||
-            @warn "grid_type = \"$(equil_params.grid_type)\" needs psihigh > 0.98 (its grid has a fixed edge region on [0.98, psihigh]); " *
-                  "psihigh = $psihigh gives a non-monotonic ψ grid and the equilibrium will fail. Use grid_type = \"core_edge_packed\" instead."
-        # Distribute mpsi across the three regions by log-weights
-        log_core = log(0.03 / psilow)
-        log_mid = log(0.98 / 0.03)
-        log_edge = log((1.0 - 0.98) / (1.0 - psihigh))
-        log_total = log_core + log_mid + log_edge
-        N_edge = clamp(round(Int, mpsi * log_edge / log_total), 2, mpsi ÷ 2)
-        N_core = round(Int, mpsi * log_core / log_total)
-        N_mid = mpsi - N_edge - N_core
-        make_optimal_psi_grid(psilow, psihigh, N_core, N_mid, N_edge)
+        _auto_psi_grid(psilow, psihigh, mpsi; is_pass1)
     elseif equil_params.grid_type == "core_edge_packed"
         [psilow + (psihigh - psilow) * sin((ipsi / mpsi) * (π / 2))^2 for ipsi in 0:mpsi]
     elseif equil_params.grid_type == "pow1"
