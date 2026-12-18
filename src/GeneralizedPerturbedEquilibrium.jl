@@ -78,7 +78,10 @@ using .Tearing: TearingProblem, TearingConfig, TearingResult, CriticalResonantFi
 using .LocalStability: LocalStabilityProblem, Ballooning, LocalStabilityResult
 using .Equilibrium: PlasmaEquilibrium, KineticProfileData, IonSpecies, attach_kinetic_profiles!
 using .ForcingTerms: RMPField
-using .PerturbedEquilibrium: plasma_response, perturbed_equilibrium, PlasmaResponse
+using .PerturbedEquilibrium: plasma_response, perturbed_equilibrium, PlasmaResponse, PerturbedEquilibriumState, PerturbedField,
+    MagneticField, FieldTargets, perturbed_field, resonant_fields, equilibrium_field, harmonics, field_grid, field_points,
+    read_perturbed_field
+import DelimitedFiles: readdlm, writedlm
 using .KineticForces: kinetic_torque, KineticForcesControl, KineticForcesResult
 using .ErrorFields: error_fields, ErrorFieldsResult
 # The plots and `available_plots`, so one `using` reaches every figure.
@@ -146,7 +149,7 @@ equilibrium and writes nothing. The raw forcing file contents are captured in
 `Input/RawInputs/ForcingTerms/`, and `preloaded_coil_sets` lets the rerun path inject the coil
 geometry stored in `Input/RawInputs/Coils/`.
 
-Returns `(; equil, local_stability, ffs, match, resp, pe, kinetic, error_fields, tearing)`, each
+Returns `(; equil, local_stability, ffs, match, resp, pe, perturbed_field, kinetic, error_fields, tearing)`, each
 `nothing` when its section is absent. `equil` is the equilibrium the stages used (the solve's, on
 the two-pass grid), `ffs` the result the later stages read (the matched one when the deck has
 `[Match]`), and `match` its `MatchResult`.
@@ -164,7 +167,7 @@ function main_from_inputs(
     runtimes = Vector{Pair{String,Float64}}()
     deck = parse_deck(inputs, path)
     (; output_file, verbose) = deck.run
-    local_stability = ffs = match = resp = pe = kinetic = error_fields = tearing = nothing
+    local_stability = ffs = match = resp = pe = perturbed_field = kinetic = error_fields = tearing = nothing
 
     equil = _timed_stage(runtimes, "equilibrium", "Equilibrium") do
         Equilibrium.PlasmaEquilibrium(eq_config, additional_input)
@@ -207,6 +210,16 @@ function main_from_inputs(
         save_to_hdf5(output_file, pe)
     end
 
+    if deck.perturbed_fields !== nothing
+        pf = deck.perturbed_fields
+        perturbed_field = _timed_stage(runtimes, "perturbed_fields", "Perturbed Fields") do
+            δB = PerturbedEquilibrium.perturbed_field(pe; singular_surfaces=pf.singular_surfaces, pf.operators...)
+            points = pf.points === nothing ? nothing : field_points(pf.points...)
+            save_to_hdf5(output_file, δB; grid=field_grid(δB; pf.grid...), points, pf.parts, singular_surfaces=pf.singular_surfaces)
+            δB
+        end
+    end
+
     # Without [PerturbedEquilibrium], [KineticForces] only sets the kinetic source of the force-free-states solve.
     if deck.kinetic_forces !== nothing && pe !== nothing
         kinetic = _timed_stage(runtimes, "kinetic_forces", "KineticForces") do
@@ -237,7 +250,7 @@ function main_from_inputs(
     ffs === nothing || _write_runtimes!(output_file, runtimes)
     @info "\n$_BANNER\n  GPEC completed successfully in $(@sprintf("%.3f", total_dt)) s\n$_BANNER"
 
-    return (; equil, local_stability, ffs, match, resp, pe, kinetic, error_fields, tearing)
+    return (; equil, local_stability, ffs, match, resp, pe, perturbed_field, kinetic, error_fields, tearing)
 end
 
 """
@@ -417,9 +430,11 @@ function _write_imas_torque!(dd, equil, kinetic)
 end
 
 export main, write_imas
-export solve, plasma_response, perturbed_equilibrium, kinetic_torque, error_fields
+export solve, plasma_response, perturbed_equilibrium, perturbed_field, resonant_fields, equilibrium_field, harmonics,
+    field_grid, field_points, read_perturbed_field, kinetic_torque, error_fields
 export KineticProfileData, IonSpecies, attach_kinetic_profiles!
-export PlasmaEquilibrium, ForceBalanceProblem, Forward, Riccati, Galerkin, TestKineticMatrices, KineticMatrices, kinetic_matrices, ForceFreeStatesResult, RMPField, PlasmaResponse
+export PlasmaEquilibrium, ForceBalanceProblem, Forward, Riccati, Galerkin, TestKineticMatrices, KineticMatrices, kinetic_matrices,
+    ForceFreeStatesResult, RMPField, PlasmaResponse, PerturbedEquilibriumState, PerturbedField, MagneticField, FieldTargets
 export MatchProblem, TearingProblem, TearingConfig, TearingResult, GGJModel, CCCModel, SLAYERModel
 export LocalStabilityProblem, Ballooning, LocalStabilityResult
 export KineticForcesControl, KineticForcesResult, ErrorFieldsResult

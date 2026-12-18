@@ -11,6 +11,7 @@ suitable for the perturbed equilibrium pipeline.
 - `project_normal_flux!` — compute flux Φ_x = 2π×R×(B_R ∂Z/∂θ − B_Z ∂R/∂θ)
 - `fourier_decompose_bn` — 2D Fourier decompose to get bmn amplitudes
 - `coil_forcing_modes` — Biot-Savart → projection → decomposition for any coil set(s) on a `CoilForcingGrid`
+- `coil_field_harmonic` — toroidal harmonic of the coil field at arbitrary (R, Z) points
 - `compute_coil_forcing_modes!` — top-level entry point combining all steps for a whole assembly
 """
 
@@ -277,6 +278,17 @@ function CoilForcingGrid(equil::Equilibrium.PlasmaEquilibrium, cfg::CoilConfig, 
     return CoilForcingGrid(grid, obs_R, obs_phi, obs_Z)
 end
 
+function _coil_bn(coil_sets::Vector{CoilSet}, forcing_grid::CoilForcingGrid; verbose::Bool=false)
+    nobs = length(forcing_grid.obs_R)
+    B_R, B_phi, B_Z = zeros(nobs), zeros(nobs), zeros(nobs)
+    compute_biot_savart_boundary!(B_R, B_phi, B_Z, forcing_grid.obs_R, forcing_grid.obs_phi, forcing_grid.obs_Z, coil_sets)
+    verbose && @info "  Max |B_R| = $(maximum(abs, B_R)) T, Max |B_Z| = $(maximum(abs, B_Z)) T"
+    bn = zeros(forcing_grid.grid.mtheta, forcing_grid.grid.nzeta)
+    project_normal_flux!(bn, B_R, B_Z, forcing_grid.grid)
+    verbose && @info "  Max |bn| = $(maximum(abs, bn)) T·m²"
+    return bn
+end
+
 """
     coil_forcing_modes(coil_sets, forcing_grid::CoilForcingGrid, n, m_low, m_high; verbose=false) -> Vector{ForcingMode}
 
@@ -287,31 +299,87 @@ normal, then the 2D decomposition for toroidal mode `n` and `m_low:m_high`. The 
 linear in the coils, so evaluating sets one at a time on the same grid gives each set's own
 spectrum, and the sum of those is the spectrum of the assembly.
 """
-function coil_forcing_modes(
-    coil_sets::Vector{CoilSet},
-    forcing_grid::CoilForcingGrid,
-    n::Int,
-    m_low::Int,
-    m_high::Int;
-    verbose::Bool=false
-)
-    nobs = length(forcing_grid.obs_R)
-    B_R = zeros(nobs)
-    B_phi = zeros(nobs)
-    B_Z = zeros(nobs)
-    compute_biot_savart_boundary!(B_R, B_phi, B_Z, forcing_grid.obs_R, forcing_grid.obs_phi, forcing_grid.obs_Z, coil_sets)
-
-    verbose && @info "  Max |B_R| = $(maximum(abs, B_R)) T, Max |B_Z| = $(maximum(abs, B_Z)) T"
-
-    bn = zeros(forcing_grid.grid.mtheta, forcing_grid.grid.nzeta)
-    project_normal_flux!(bn, B_R, B_Z, forcing_grid.grid)
-
-    verbose && @info "  Max |bn| = $(maximum(abs, bn)) T·m²"
-
-    return fourier_decompose_bn(bn, forcing_grid.grid, n, m_low, m_high)
-end
+coil_forcing_modes(coil_sets::Vector{CoilSet}, forcing_grid::CoilForcingGrid, n::Int, m_low::Int, m_high::Int; verbose::Bool=false) =
+    fourier_decompose_bn(_coil_bn(coil_sets, forcing_grid; verbose), forcing_grid.grid, n, m_low, m_high)
 
 coil_forcing_modes(coil_set::CoilSet, forcing_grid::CoilForcingGrid, args...; kwargs...) = coil_forcing_modes([coil_set], forcing_grid, args...; kwargs...)
+
+"""
+    coil_field_harmonic(coil_sets, equil, cfg, n, R, Z; wires=_wire_samples(coil_sets)) -> (; B_R, B_Z, B_φ)
+
+Toroidal harmonic `n ≥ 1` of the free-space coil field at `(R, Z)`: `B = Re[X e^{−inϕ}]` on internal angle
+`ϕ = −helicity·φ` with `B_φ` along `ϕ` and the `2/nzeta` convention of [`fourier_decompose_bn`](@ref). Raises toroidal
+sampling to `16R/d` (up to `4096`) near wires of distance `d`, returning `NaN` inside `d < R/256`.
+"""
+function coil_field_harmonic(coil_sets::Vector{CoilSet}, equil::Equilibrium.PlasmaEquilibrium, cfg::CoilConfig, n::Int,
+    R::AbstractVector{<:Real}, Z::AbstractVector{<:Real}; wires=_wire_samples(coil_sets))
+    length(R) == length(Z) || throw(DimensionMismatch("R and Z differ in length"))
+    n >= 1 || throw(ArgumentError("coil_field_harmonic requires n ≥ 1, got n = $n"))
+    all(>(0), R) || throw(ArgumentError("all evaluation points must have R > 0"))
+    h = equil.params.bt_sign * equil.params.ip_sign
+    nzeta_min = max(NZETA_POINTS_PER_PERIOD * n, cfg.nzeta_coil)
+    segs = PrecomputedSegments[precompute_segments(cs, j, k, cs.currents[j] * cs.nw)
+                               for cs in coil_sets for j in 1:cs.ncoil if !iszero(cs.currents[j] * cs.nw) for k in 1:cs.s]
+    tables = Dict(N => [(cos(-h * φ), sin(-h * φ), (2.0 / N) * cis(n * φ)) for φ in 2π .* (0:(N-1)) ./ N]
+                  for N in unique!(Int[nzeta_min; [2^k for k in 0:12 if 2^k >= nzeta_min]]))
+    B_R, B_Z, B_φ = (Vector{ComplexF64}(undef, length(R)) for _ in 1:3)
+    Threads.@threads for i in eachindex(R)
+        @inbounds begin
+            r, z = Float64(R[i]), Float64(Z[i])
+            qi = 0.0
+            for (rw, zw) in wires
+                qi = max(qi, max(r, rw) / hypot(rw - r, zw - z))
+            end
+            if !(qi <= 256.0) # within R/256 of a wire (or on NaN) the filament field is unphysical
+                B_R[i] = B_Z[i] = B_φ[i] = complex(NaN, NaN)
+            else
+                acc_R = acc_Z = acc_φ = zero(ComplexF64)
+                for (cp, sp, wm) in tables[max(nzeta_min, Int(nextpow(2, clamp(16.0 * qi, 1.0, 4096.0))))]
+                    bx = by = bz = 0.0
+                    for seg in segs
+                        dbx, dby, dbz = _accumulate_precomputed(r * cp, r * sp, z, seg)
+                        bx += dbx
+                        by += dby
+                        bz += dbz
+                    end
+                    acc_R += (bx * cp + by * sp) * wm
+                    acc_φ += (-bx * sp + by * cp) * wm
+                    acc_Z += bz * wm
+                end
+                B_R[i], B_Z[i], B_φ[i] = acc_R, acc_Z, -h * acc_φ
+            end
+        end
+    end
+    return (; B_R, B_Z, B_φ)
+end
+
+# Deduplicated (R, Z) wire samples spaced ≤ R/256 along each active filament segment
+function _wire_samples(coil_sets::Vector{CoilSet})
+    wires = Tuple{Float64,Float64}[]
+    for cs in coil_sets, j in 1:cs.ncoil, k in 1:cs.s, i in 1:(cs.nsec-1)
+        iszero(cs.currents[j] * cs.nw) && continue
+        a, b = (cs.x[j, k, i], cs.y[j, k, i], cs.z[j, k, i]), (cs.x[j, k, i+1], cs.y[j, k, i+1], cs.z[j, k, i+1])
+        ns = max(1, ceil(Int, 256 * hypot((b .- a)...) / max(min(hypot(a[1], a[2]), hypot(b[1], b[2])), 1e-6)))
+        append!(wires, (p = a .+ (s / ns) .* (b .- a); (hypot(p[1], p[2]), p[3])) for s in 0:ns)
+    end
+    return unique!(rz -> round.(rz; digits=6), wires)
+end
+
+# Warn when > 5% (L2) of a non-noise (share > 1e-3) toroidal-n coil B·n̂ falls outside m_low:m_high
+function _warn_coil_truncation(bn::Matrix{Float64}, grid::BoundaryGrid, n::Int, m_low::Int, m_high::Int)
+    M, N = grid.mtheta, grid.nzeta
+    area = [2π * grid.R[i] * hypot(grid.dR_dtheta[i], grid.dZ_dtheta[i]) for i in 1:M]
+    bn_n = bn * (cis.(n .* (2π .* (0:(N-1)) ./ N)) .* (2 / N))
+    total = norm(bn_n ./ area)
+    (iszero(total) || total * sqrt(N / 2) / norm(bn ./ area) <= 1e-3) && return nothing
+    spec = fft(bn_n)
+    part(keep) = norm(ifft([keep(k <= M ÷ 2 ? k : k - M) ? spec[k+1] : zero(ComplexF64) for k in 0:(M-1)]) ./ area) / total
+    out = part(m -> !(m_low <= m <= m_high))
+    out > 0.05 || return nothing
+    side, knob = part(<(m_low)) >= part(>(m_high)) ? ("below m = $m_low", "delta_mlow") : ("above m = $m_high", "delta_mhigh")
+    @warn "Truncating n = $n coil forcing to m = $m_low:$m_high leaves a $(round(100out; digits=1))% B·n̂ residual on the boundary " *
+          "(mostly $side); raise $knob in [ForceFreeStates]."
+end
 
 """
     compute_coil_forcing_modes!(forcing_modes, coil_sets, equil, cfg, n, m_low, m_high; psi, verbose)
@@ -321,7 +389,7 @@ coil sets on the plasma boundary — a [`CoilForcingGrid`](@ref) at `psi` follow
 [`coil_forcing_modes`](@ref) over the whole assembly in one Biot-Savart pass.
 
 Output amplitudes are in unit-norm convention (= Fortran `Phi_x`) and drive a plasma response
-directly. `forcing_modes` is overwritten with the result.
+directly. `forcing_modes` is overwritten with the result; warns when > 5% of `B·n̂` lies outside `m_low:m_high`.
 """
 function compute_coil_forcing_modes!(
     forcing_modes::Vector{ForcingMode},
@@ -337,7 +405,9 @@ function compute_coil_forcing_modes!(
     forcing_grid = CoilForcingGrid(equil, cfg, n; psi)
     verbose && @info "Computing coil forcing modes: mtheta=$(forcing_grid.grid.mtheta), nzeta=$(forcing_grid.grid.nzeta), n=$n, m=$m_low:$m_high, psi=$psi"
 
-    modes = coil_forcing_modes(coil_sets, forcing_grid, n, m_low, m_high; verbose)
+    bn = _coil_bn(coil_sets, forcing_grid; verbose)
+    modes = fourier_decompose_bn(bn, forcing_grid.grid, n, m_low, m_high)
+    _warn_coil_truncation(bn, forcing_grid.grid, n, m_low, m_high)
 
     empty!(forcing_modes)
     append!(forcing_modes, modes)
@@ -437,6 +507,6 @@ end
 
 export BoundaryGrid, sample_boundary_grid
 export project_normal_flux!, fourier_decompose_bn
-export CoilForcingGrid, coil_forcing_modes
+export CoilForcingGrid, coil_forcing_modes, coil_field_harmonic
 export compute_coil_forcing_modes!
 export convert_forcing_normalization

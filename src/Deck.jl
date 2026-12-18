@@ -88,7 +88,7 @@ const _TOROIDAL_LAYER_TOKENS = first.(TOROIDAL_LAYER_MODELS)
 
 # Every section a deck may hold, besides the analytic-equilibrium sections.
 const _DECK_SECTIONS = ("Run", "Equilibrium", "Wall", "LocalStability", "Ballooning", "ForceFreeStates", "Forward", "Riccati",
-    "Galerkin", "Match", _TOROIDAL_LAYER_TOKENS..., "Tearing", "SLAYER", "ForcingTerms", "PerturbedEquilibrium", "KineticForces", "ErrorFields")
+    "Galerkin", "Match", _TOROIDAL_LAYER_TOKENS..., "Tearing", "SLAYER", "ForcingTerms", "PerturbedEquilibrium", "PerturbedFields", "KineticForces", "ErrorFields")
 const _INTEGRATORS = ("Forward" => Forward, "Riccati" => Riccati, "Galerkin" => Galerkin)
 
 # Stop the run when a parsed gpec.toml section sets keys that no longer exist, so the deck is updated.
@@ -406,6 +406,38 @@ function perturbed_equilibrium_from_deck(inputs::AbstractDict)
 end
 
 """
+    perturbed_fields_from_deck(inputs, path) -> Union{Nothing,NamedTuple}
+
+`(; operators, grid, points, points_file, parts, singular_surfaces)`: the `perturbed_field`, `field_grid`, and
+`save_to_hdf5` inputs of `[PerturbedFields]`. `nothing` without that section.
+"""
+function perturbed_fields_from_deck(inputs::AbstractDict, path::AbstractString,
+    forcing::ForcingTerms.ForcingTermsControl=forcing_terms_control(inputs, path))
+    haskey(inputs, "PerturbedFields") || return nothing
+    fields = Dict{Symbol,Any}(:mtheta => Int, :nR => Int, :nZ => Int, :R_range => Vector{Float64}, :Z_range => Vector{Float64},
+        :points_file => String, :parts => Vector{Symbol}, :singular_surfaces => Bool)
+    kwargs = section_keywords(_deck_paths(inputs["PerturbedFields"], path, ("points_file",)), "PerturbedFields", fields)
+    get(kwargs, :mtheta, 1) > 0 || throw(ArgumentError("[PerturbedFields] mtheta must be > 0"))
+    file, coil = pop!(kwargs, :points_file, nothing), forcing.forcing_data_format == "coil"
+    parts = PerturbedEquilibrium._check_parts(pop!(kwargs, :parts, coil ? [:plasma, :coil, :total] : [:plasma]))
+    singular_surfaces = pop!(kwargs, :singular_surfaces, false)
+    operators, grid = filter(p -> p.first == :mtheta, kwargs), filter(p -> p.first != :mtheta, kwargs)
+    PerturbedEquilibrium._check_grid_kwargs(; prefix="[PerturbedFields] ", grid...)
+    points = if file !== nothing
+        isfile(file) || error("[PerturbedFields] points_file not found: $file")
+        pts = readdlm(file, Float64; comments=true)
+        (size(pts, 2) == 2 && all(>(0), @view(pts[:, 1]))) || throw(ArgumentError("[PerturbedFields] points_file must have two R > 0, Z columns"))
+        (pts[:, 1], pts[:, 2])
+    end
+    :coil in parts && !coil && error("[PerturbedFields] part \"coil\" needs [ForcingTerms] forcing_data_format = \"coil\"")
+    singular_surfaces && !get(get(inputs, "PerturbedEquilibrium", Dict{String,Any}()), "compute_singular_coupling", true) &&
+        error("[PerturbedFields] singular_surfaces needs [PerturbedEquilibrium] compute_singular_coupling = true")
+    singular_surfaces && haskey(inputs, "Match") &&
+        error("[PerturbedFields] singular_surfaces requires an unmatched ideal solve (remove [Match] or set singular_surfaces = false)")
+    return (; operators, grid, points, points_file=file, parts, singular_surfaces)
+end
+
+"""
     forcing_terms_control(inputs, path) -> ForcingTermsControl
 
 The `[ForcingTerms]` section of a parsed deck as a control struct, defaults when absent, with its
@@ -462,7 +494,7 @@ function parse_deck(inputs::AbstractDict, path::AbstractString)
     has_ffs = haskey(inputs, "ForceFreeStates")
     if !has_ffs
         for section in ("Wall", "Forward", "Riccati", "Galerkin", "Match", _TOROIDAL_LAYER_TOKENS..., "Tearing", "SLAYER", "LocalStability", "Ballooning",
-            "ForcingTerms", "PerturbedEquilibrium", "KineticForces", "ErrorFields")
+            "ForcingTerms", "PerturbedEquilibrium", "PerturbedFields", "KineticForces", "ErrorFields")
             haskey(inputs, section) && error("[$section] is set but there is no [ForceFreeStates] section, so the run stops after the equilibrium")
         end
     end
@@ -491,6 +523,7 @@ function parse_deck(inputs::AbstractDict, path::AbstractString)
     tearing = tearing_from_deck(inputs)
     perturbed_equilibrium = perturbed_equilibrium_from_deck(inputs)
     forcing = forcing_terms_control(inputs, path)
+    haskey(inputs, "PerturbedFields") && perturbed_equilibrium === nothing && error("[PerturbedFields] needs a [PerturbedEquilibrium] section")
     if haskey(inputs, "ErrorFields")
         perturbed_equilibrium === nothing && error("[ErrorFields] needs a [PerturbedEquilibrium] section")
         forcing.forcing_data_format == "coil" ||
@@ -505,7 +538,8 @@ function parse_deck(inputs::AbstractDict, path::AbstractString)
     haskey(inputs, "SLAYER") && tearing_model != "SLAYER" && !(has_ffs && get(inputs["ForceFreeStates"], "psilim_from_layer_overlap", false) === true) &&
         error("[SLAYER] is set but neither [Tearing] inner_model = \"SLAYER\" nor [ForceFreeStates] psilim_from_layer_overlap = true uses it")
     return (; run=run_settings(inputs, path), force_balance, local_stability=local_stability_from_deck(inputs), match, tearing,
-        kinetic_forces=haskey(inputs, "KineticForces") ? kinetic_forces_control(inputs) : nothing, perturbed_equilibrium, forcing,
+        kinetic_forces=haskey(inputs, "KineticForces") ? kinetic_forces_control(inputs) : nothing, perturbed_equilibrium,
+        perturbed_fields=perturbed_fields_from_deck(inputs, path, forcing), forcing,
         error_fields=error_fields_from_deck(inputs, path))
 end
 
@@ -604,6 +638,8 @@ function deck_inputs(deck::NamedTuple, config::Equilibrium.EquilibriumConfig, an
     pe = deck.perturbed_equilibrium
     pe === nothing || (inputs["PerturbedEquilibrium"] = _deck_table(merge(pe.response, pe.drive)))
     (pe !== nothing || deck.error_fields !== nothing) && (inputs["ForcingTerms"] = _forcing_table(deck.forcing))
+    pf = deck.perturbed_fields
+    pf === nothing || (inputs["PerturbedFields"] = _perturbed_fields_table(pf))
     ef = deck.error_fields
     ef === nothing || merge!(inputs, _error_fields_sections(ef, ef.tolerance_file))
     return inputs
@@ -625,6 +661,13 @@ function _forcing_table(ctrl::ForcingTerms.ForcingTermsControl)
     return table
 end
 
+# [PerturbedFields] of a parsed section: the keywords it states, its parts, points file and singular_surfaces.
+function _perturbed_fields_table(pf::NamedTuple)
+    t = merge(_deck_table(pf.operators), _deck_table(pf.grid), Dict{String,Any}("parts" => _deck_out(pf.parts), "singular_surfaces" => pf.singular_surfaces))
+    pf.points_file === nothing || (t["points_file"] = pf.points_file)
+    return t
+end
+
 # [ErrorFields] with its sub-tables, from the settings an error-field assessment takes.
 function _error_fields_sections(settings, tolerance_file::AbstractString)
     table = _deck_table(settings.ctrl)
@@ -638,10 +681,12 @@ end
 # Every saved result records the deck sections stating its inputs (`Utilities.record_inputs!`), so a script run and a
 # deck run of the same workflow record the same deck, and either replays from its gpec.h5.
 
-# Where a replay finds what a deck cannot state by path: the recorded forcing modes and tolerance file.
+# Where a replay finds what a deck cannot state by path: the recorded forcing modes, tolerance file and field points.
 const _RECORDED_FORCING = "Input/RawInputs/ForcingTerms"
 const _RECORDED_TOLERANCES = "Input/RawInputs/ErrorFields/tolerance_toml_raw"
+const _RECORDED_POINTS = "Input/RawInputs/PerturbedFields"
 
+deck_sections(d::Dict{String,Any}) = d
 deck_sections(equil::Equilibrium.PlasmaEquilibrium) = deck_sections(equil.config, equil.analytic)
 deck_sections(ls::LocalStabilityResult) = Dict{String,Any}("LocalStability" => _deck_table(ls.problem, (:equil,)), "Ballooning" => _deck_table(ls.algorithm))
 deck_sections(m::ForceFreeStates.MatchResult) =

@@ -7,7 +7,7 @@
 # Included directly into the GeneralizedPerturbedEquilibrium module, after every submodule.
 
 using .ForceFreeStates: SolutionProfiles, FreeBoundaryResult, DeltaPrimeData, GalerkinResult, MatchResult, SingType, OdeState
-using .PerturbedEquilibrium: PerturbedEquilibriumState
+using .PerturbedEquilibrium: PerturbedEquilibriumState, PerturbedField, MagneticField, FieldTargets
 using .KineticForces: MethodResult, KineticForcesState
 using .ErrorFields: MonteCarloResult, RiskResult, EFCCoupling
 using .Tearing: GrowthRateResult
@@ -356,6 +356,37 @@ function Base.show(io::IO, ::MIME"text/plain", s::PerturbedEquilibriumState)
     iszero(s.regularization_width) || _row(io, "Regularized", "width $(_fmt(s.regularization_width))")
     _plots_row(io, s)
     return nothing
+end
+
+# PerturbedFields
+Base.show(io::IO, t::FieldTargets) = print(io, "FieldTargets(",
+    t.axes === nothing ? _plural(length(t.R), "point") : "$(length(t.axes[1]))×$(length(t.φ))×$(length(t.axes[2])) grid",
+    ", R ∈ ", _span(t.R), " m, Z ∈ ", _span(t.Z), " m)")
+function Base.show(io::IO, ::MIME"text/plain", t::FieldTargets)
+    print(io, "FieldTargets  ", t.axes === nothing ? _plural(length(t.R), "point") : "$(length(t.axes[1]))×$(length(t.φ))×$(length(t.axes[2])) grid")
+    foreach(((k, v),) -> _row(io, k, _span(v)), (("R [m]", t.R), ("Z [m]", t.Z), ("φ [rad]", t.φ)))
+end
+
+_field_tag(f::MagneticField) =
+    haskey(f.label, :row) ? "resonant m/n = $(f.label.m)/$(f.label.n) @ ψ = $(_fmt(f.label.psi))" : String(get(f.label, :part, _plural(length(f.sources), "term")))
+Base.show(io::IO, f::MagneticField) = print(io, "MagneticField(", _field_tag(f), ", n = ", _irange(f.n_modes), ", mtheta = ", f.mtheta, ")")
+function Base.show(io::IO, ::MIME"text/plain", f::MagneticField)
+    print(io, "MagneticField  ", _field_tag(f))
+    _row(io, "Modes", "n = $(_irange(f.n_modes)), helicity = $(f.helicity > 0 ? "+1" : "-1")")
+    _row(io, "Surface", "$(f.mtheta) θ nodes, R ∈ $(_span(f.surface.x)) m, Z ∈ $(_span(f.surface.z)) m")
+    haskey(f.label, :current) && _row(io, "Sheet current", "$(_fmt(abs(f.label.current))) A")
+    _plots_row(io, f)
+end
+
+Base.show(io::IO, f::PerturbedField) = print(io, "PerturbedField([",
+    f.coil === nothing ? "plasma, total, equilibrium" : "plasma, coil, total, equilibrium",
+    "], n = ", _irange(f.plasma.n_modes), ", ", _plural(length(f.resonant), "resonant sheet"), ")")
+function Base.show(io::IO, ::MIME"text/plain", f::PerturbedField)
+    print(io, "PerturbedField  n = ", _irange(f.plasma.n_modes), ", mtheta = ", f.plasma.mtheta)
+    _row(io, "Parts", f.coil === nothing ? "plasma, total, equilibrium (no coil geometry)" : "plasma, coil, total, equilibrium")
+    _row(io, "Control surface", "R ∈ $(_span(f.plasma.surface.x)) m, Z ∈ $(_span(f.plasma.surface.z)) m, helicity = $(f.plasma.helicity > 0 ? "+1" : "-1")")
+    _row(io, "Resonant sheets", isempty(f.resonant) ? "none" : _list(["$(r.label.m)/$(r.label.n) @ ψ = $(_fmt(r.label.psi))" for r in f.resonant]))
+    _plots_row(io, f)
 end
 
 # KineticForces
