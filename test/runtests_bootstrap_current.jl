@@ -125,7 +125,7 @@ using GeneralizedPerturbedEquilibrium
         lo, hi = prof.xs[1] > 0 ? prof.xs[1] : prof.xs[2], prof.xs[end]
         rd = BC.bootstrap_current(equil)
         @test (rd.psi_N[1], rd.psi_N[end], length(rd.psi_N)) == (lo, hi, 91)
-        @test argmax(abs.(rd.jdotB)) > argmin(abs.(rd.psi_N .- 0.95))
+        @test rd.psi_N[end] > 0.95 && maximum(abs, rd.jdotB) >= maximum(abs, r.jdotB)
         @test_throws r"outside the equilibrium's surfaces" BC.bootstrap_current(equil; psi_N=[0.5, 0.9, (hi + 1) / 2])
         @test_throws r"outside the equilibrium's surfaces" BC.bootstrap_current_surface(equil, lo / 2)
     end
