@@ -507,7 +507,8 @@ end
 
 function ForcingField(ctrl::ForcingTermsControl; scale::Number=1.0)
     ctrl.forcing_data_format in ("ascii", "hdf5") ||
-        throw(ArgumentError("ForcingField: forcing_data_format \"$(ctrl.forcing_data_format)\" is not \"ascii\" or \"hdf5\""))
+        throw(ArgumentError("ForcingField: forcing_data_format \"$(ctrl.forcing_data_format)\" is not \"ascii\" or \"hdf5\"" *
+            (ctrl.forcing_data_format == "coil" ? "; remove it, since [ForcingTerms] now sums its coil sets with every other source it holds" : "")))
     sources = ForcingField[]
     isempty(ctrl.coil_sets_raw) || push!(sources, ForcingField(CoilConfig(ctrl)))
     isempty(ctrl.forcing_data_file) || push!(sources, ForcingField(ctrl.forcing_data_file; format=ctrl.forcing_data_format))

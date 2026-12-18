@@ -189,6 +189,7 @@ using TOML
             Dict{String,Any}("moment" => "pressure", "save_records" => false, "fgar_flag" => true), GPEC._DEPRECATED_KF_KEYS, "KineticForces")
         @test_throws r"\[PerturbedEquilibrium\] sets `fixed_boundary`, which is no longer a key" GPEC._stop_on_deprecated_keys(
             Dict{String,Any}("fixed_boundary" => false, "compute_singular_coupling" => false), GPEC._DEPRECATED_PE_KEYS, "PerturbedEquilibrium")
+        @test_throws r"\[ErrorFields\] sets `fd_step_shift_m`" GPEC._stop_on_deprecated_deck_keys(Dict{String,Any}("ErrorFields" => Dict{String,Any}("fd_step_shift_m" => 1e-3)))
         @test GPEC._stop_on_deprecated_keys(Dict{String,Any}("nn_low" => 1), GPEC._DEPRECATED_FFS_KEYS, "ForceFreeStates") === nothing
         # The stop runs through main, before any equilibrium work.
         mktempdir() do deck_dir
