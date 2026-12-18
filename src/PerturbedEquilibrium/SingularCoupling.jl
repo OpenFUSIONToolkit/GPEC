@@ -634,7 +634,7 @@ function vacuum_resonant_field(pe::PerturbedEquilibriumState)
     for row in eachindex(resp.rational_psi)
         s = resp.rational_surface_idx[row]
         surf = ffs.surfaces[s]
-        modes = get!(() -> first(materialize_forcing_modes(ffs, pe.forcing; preloaded_coil_sets=pe.coil_sets, psi=surf.psifac)), by_surface, s)
+        modes = get!(() -> _total_forcing(first(materialize_forcing_modes(ffs, pe.forcing; preloaded_coil_sets=pe.coil_sets, psi=surf.psifac))), by_surface, s)
         m, n = resp.rational_m_res[row], resp.rational_n[row]
         k = findfirst(mode -> mode.m == m && mode.n == n, modes)
         flux = k === nothing ? zero(ComplexF64) : modes[k].amplitude

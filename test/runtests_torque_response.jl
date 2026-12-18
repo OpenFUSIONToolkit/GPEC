@@ -174,7 +174,9 @@ compute_torque_response = true          # Build the ψ-resolved torque response 
             leaf(k) = FT.ForcingField(FT.ForcingTermsControl(; ft_ctrl.machine, ft_ctrl.dat_dir, ft_ctrl.mtheta_coil, ft_ctrl.nzeta_coil,
                 coil_sets_raw=[ft_ctrl.coil_sets_raw[k]]))
             A, B = leaf(1), leaf(2)
-            vacuum(f) = _PE_TR.vacuum_resonant_field(perturbed_equilibrium(resp, f; verbose=false)).field
+            # The fixture skips singular coupling, which leaves no rational rows to compare.
+            resp_sc = plasma_response(resp.ffs; verbose=false)
+            vacuum(f) = _PE_TR.vacuum_resonant_field(perturbed_equilibrium(resp_sc, f; verbose=false)).field
             vA, vB = vacuum(A), vacuum(B)
             @test !isempty(vA) && maximum(abs, vB) > 0
             @test vacuum(A + B) ≈ vA .+ vB rtol = 1e-10
