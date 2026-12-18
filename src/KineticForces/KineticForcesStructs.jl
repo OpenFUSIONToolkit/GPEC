@@ -78,7 +78,7 @@ Immutable: vary a field by building a new control.
   - `orbit_potential::Bool` - Include the electrostatic potential built from the kinetic `omega_E` in the orbit
     Hamiltonian (dΦ/dψ_N = −psio·ω_E), so the E×B drift is part of the orbit. Default `true`.
   - `forb_flag::Bool` - Run the `forb` method: the full GAR torque with ω_b, the toroidal precession and |δJ_ℓ|²
-    taken along guiding-center orbits started on each ψ (see [`orbit_surface_table`](@ref)). Scalar torque only.
+    taken along guiding-center orbits started on each ψ (see [`orbit_surface_table`](@ref)), with its ψ profile.
     Default `false`.
   - `orbit_nlambda::Int` - Pitch nodes of the per-surface orbit table of `forb`.
   - `orbit_nenergy::Int` - Starting √x nodes on each orbit-class segment of a `forb` pitch node and sign of v∥.
