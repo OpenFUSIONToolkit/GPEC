@@ -29,7 +29,7 @@
             m = Equilibrium.flux_surface_metric(equil, psi, s.theta[i])
             @test s.R[i] ≈ m.r && s.jac[i] ≈ m.jac
         end
-        @test (s.R[end], s.Z[end], s.bsq[end]) .≈ (s.R[1], s.Z[1], s.bsq[1]) |> all
+        @test all((s.R[end], s.Z[end], s.bsq[end]) .≈ (s.R[1], s.Z[1], s.bsq[1]))
         @test all(s.bsq .> s.bpolsq .> 0) && all(s.rfac .> 0)
         # (R, Z) lie on a circle about the magnetic axis of radius rfac.
         @test hypot.(s.R .- equil.ro, s.Z .- equil.zo) ≈ s.rfac
