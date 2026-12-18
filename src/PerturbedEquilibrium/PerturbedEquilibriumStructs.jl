@@ -178,6 +178,7 @@ The perturbed equilibrium driven by one external field: the forcing materialized
     `normalization`: `"coils"` for a coil set at unit weight, rebuilt from its stored geometry (`modes` is its Φ_x);
     `"file"` for a source of a forcing file at unit weight, the file's modes and normalization; `"modes"` otherwise,
     its Φ_x with normalization `"unit_flux"`.
+  - `source_leaf::Vector{Int}` - Index of the leaf of `forcing` (its terms, in order) each source came from `[nsource]`.
   - `coil_sets::Vector{CoilSet}` - Coil geometry used (coil-format forcing); captured for the gpec.h5 rerun snapshot.
   - `regularization_width::Float64` - Width the profiles were reconstructed with (Fortran `reg_spot`): 0, no
     regularization (Fortran `reg_flag = f`). Set it, typically to 0.05, only to drive KineticForces with an
@@ -243,6 +244,7 @@ Torque response (kinetic forward solves with `compute_torque_response`):
     source_modes::Vector{Vector{ForcingMode}} = Vector{ForcingMode}[]
     source_replay::Vector{@NamedTuple{kind::String, modes::Vector{ForcingMode}, normalization::String}} =
         @NamedTuple{kind::String, modes::Vector{ForcingMode}, normalization::String}[]
+    source_leaf::Vector{Int} = Int[]
     coil_sets::Vector{CoilSet} = CoilSet[]
     regularization_width::Float64 = 0.0
 

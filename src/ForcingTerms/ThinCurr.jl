@@ -155,8 +155,9 @@ function compute_thincurr_field!(
     @assert length(obs_phi) == nobs && length(obs_Z) == nobs
     @assert length(B_R) == nobs && length(B_phi) == nobs && length(B_Z) == nobs
     V, T = currents.vertices, currents.triangles
-    faces = [_TriangleFace(view(V, :, T[1, c]), view(V, :, T[2, c]), view(V, :, T[3, c])) for c in axes(T, 2)]
-    K = [sign * SVector{3,Float64}(view(currents.current_density, :, c)) for c in axes(T, 2)]
+    cells = [c for c in axes(T, 2) if !_degenerate_triangle(view(V, :, T[1, c]), view(V, :, T[2, c]), view(V, :, T[3, c]))]
+    faces = [_TriangleFace(view(V, :, T[1, c]), view(V, :, T[2, c]), view(V, :, T[3, c])) for c in cells]
+    K = [sign * SVector{3,Float64}(view(currents.current_density, :, c)) for c in cells]
     Threads.@threads for i in 1:nobs
         sp, cp = sincos(obs_phi[i])
         r = SVector(obs_R[i] * cp, obs_R[i] * sp, obs_Z[i])

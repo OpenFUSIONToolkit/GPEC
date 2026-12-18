@@ -724,8 +724,8 @@ function deck_sections(ffs::ForceFreeStatesResult)
     return sections
 end
 
-# Coil sets at unit weight are stated by their blocks, so a replay rebuilds them from their stored geometry; a single
-# unweighted forcing file by its path; every other source replays from what its save records.
+# A lone coil source at unit weight is stated by its blocks, so a replay rebuilds it from the stored geometry (which holds
+# every coil source's sets); a single unweighted forcing file by its path; every other source replays from what its save records.
 function deck_sections(pe::PerturbedEquilibrium.PerturbedEquilibriumState)
     resp, forcing = pe.response, pe.forcing
     table = Dict{String,Any}("compute_singular_coupling" => resp.compute_singular_coupling,
@@ -733,8 +733,8 @@ function deck_sections(pe::PerturbedEquilibrium.PerturbedEquilibriumState)
     sections = Dict{String,Any}("PerturbedEquilibrium" => table)
     forcing === nothing && return sections
     terms = ForcingTerms._field_terms(forcing)
-    unit_coils = [t for t in terms if t isa ForcingTerms.ForcingCoils && t.scale == 1]
-    coils = length(unit_coils) == 1 ? only(unit_coils) : nothing
+    coil_leaves = [t for t in terms if t isa ForcingTerms.ForcingCoils]
+    coils = length(coil_leaves) == 1 && only(coil_leaves).scale == 1 ? only(coil_leaves) : nothing
     rest = [t for t in terms if t !== coils]
     table = coils === nothing ? Dict{String,Any}() : _forcing_table(coils)
     if length(rest) == 1 && only(rest) isa ForcingTerms.ForcingFile && only(rest).scale == 1

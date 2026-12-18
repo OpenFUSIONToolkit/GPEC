@@ -169,6 +169,31 @@ compute_torque_response = true          # Build the ψ-resolved torque response 
             @test ts.T_source[1, 1, :] ≈ vec(sum(tr.T_source; dims=(1, 2))) rtol = 1e-10
         end
 
+        @testset "coil leaves of a sum keep their own coil sets" begin
+            FT = _GPE_TR.ForcingTerms
+            leaf(k) = FT.ForcingField(FT.ForcingTermsControl(; ft_ctrl.machine, ft_ctrl.dat_dir, ft_ctrl.mtheta_coil, ft_ctrl.nzeta_coil,
+                coil_sets_raw=[ft_ctrl.coil_sets_raw[k]]))
+            A, B = leaf(1), leaf(2)
+            vacuum(f) = _PE_TR.vacuum_resonant_field(perturbed_equilibrium(resp, f; verbose=false)).field
+            vA, vB = vacuum(A), vacuum(B)
+            @test !isempty(vA) && maximum(abs, vB) > 0
+            @test vacuum(A + B) ≈ vA .+ vB rtol = 1e-10
+            @test vacuum(A - B) ≈ vA .- vB rtol = 1e-10
+
+            # A replay of A + 2B rebuilds no coil set from the stored geometry, which holds both leaves' sets: every
+            # source replays from its recorded spectrum.
+            p = perturbed_equilibrium(resp, A + 2B; verbose=false)
+            @test p.source_leaf == [1, 2]
+            sections = _GPE_TR.deck_sections(p)
+            @test !haskey(sections["ForcingTerms"], "coil_set")
+            inputs = Dict{String,Any}("ForcingTerms" => sections["ForcingTerms"])
+            recorded = [(; name, r.kind, r.modes, r.normalization) for (name, r) in zip(p.source_names, p.source_replay)]
+            @test _GPE_TR._replay_forcing!(inputs, recorded, p.coil_sets, dir, "gpec_rerun.h5") === nothing
+            replayed = perturbed_equilibrium(resp, FT.ForcingField(joinpath(dir, inputs["ForcingTerms"]["forcing_data_file"]); format="hdf5"); verbose=false)
+            @test replayed.source_names == p.source_names
+            @test replayed.source_b_rootarea ≈ p.source_b_rootarea rtol = 1e-10
+        end
+
         @testset "forcing-source matrix: a forcing file is one source" begin
             # The run's own forcing written as a unit-norm mode table drives the same response as one source.
             table = joinpath(dir, "forcing.dat")

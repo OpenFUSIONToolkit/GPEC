@@ -1,8 +1,9 @@
 """
-    equilibrium_field(equil, R, Z) -> (; B_R, B_phi, B_Z, psi_norm)
+    equilibrium_field(equil, R, Z) -> (; B_R, B_phi, B_Z, psi_norm, inside_lcfs)
 
 The equilibrium magnetic field in T at machine coordinates `R`, `Z` in m (arrays of one shape), in the
-right-handed (R, φ, Z) frame of the source file, and the normalized poloidal flux there. It comes from the
+right-handed (R, φ, Z) frame of the source file, the normalized poloidal flux there, and whether the point lies inside
+the last closed flux surface (the private-flux region below an X-point, where ψ_N < 1 too, does not). It comes from the
 file's flux map ψ(R, Z) and F profile; outside the last closed flux surface F takes its edge value.
 
 The equilibrium must come from a g-file or IMAS, and every point must lie inside its flux grid.
@@ -33,14 +34,16 @@ function equilibrium_field(equil::PlasmaEquilibrium, R::AbstractArray{<:Real}, Z
         range(0, 1; length=max(2, ceil(Int, hypot(r - equil.ro, z - equil.zo) / h) + 1)))
 
     B_R, B_phi, B_Z, psi_norm = (similar(R, Float64) for _ in 1:4)
+    inside_lcfs = similar(R, Bool)
     for i in eachindex(R, Z)
         r, z = Float64(R[i]), Float64(Z[i])
         psi_norm[i] = psi_norm_at(r, z)
         # The processed ψ peaks at the axis whatever the current's direction; ip_sign restores it.
         B_R[i] = -ingest.ip_sign * scale * psi_in((r, z); deriv=DerivOp(0, 1)) / r
         B_Z[i] = ingest.ip_sign * scale * psi_in((r, z); deriv=DerivOp(1, 0)) / r
-        F = psi_norm[i] < 1 && inside(r, z) ? F_in(psi_norm[i]) : ingest.sq_fs[end, 1]
+        inside_lcfs[i] = psi_norm[i] < 1 && inside(r, z)
+        F = inside_lcfs[i] ? F_in(psi_norm[i]) : ingest.sq_fs[end, 1]
         B_phi[i] = ingest.bt_sign * F / r
     end
-    return (; B_R, B_phi, B_Z, psi_norm)
+    return (; B_R, B_phi, B_Z, psi_norm, inside_lcfs)
 end

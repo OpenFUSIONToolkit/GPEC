@@ -29,7 +29,7 @@ foreach(r -> save_to_hdf5("gpec.h5", r), (pe, δB, kf, ef, tear))
 | ForceFreeStates | `[ForceFreeStates]` + `[Forward]`, `[Riccati]` or `[Galerkin]` | `solve(ForceBalanceProblem(eq; ...), Forward() \| Riccati() \| Galerkin())` | `ForceFreeStatesResult` |
 | LocalStability | `[LocalStability]` + `[Ballooning]` | `solve(LocalStabilityProblem(eq; ...), Ballooning(; ...))` | `LocalStabilityResult` |
 | Match | `[Match]` + `[GGJ]` or `[CCC]` | `solve(MatchProblem(ffs; ...), GGJModel() \| CCCModel())` | `ForceFreeStatesResult` with `closure == :matched` |
-| Drive | `[ForcingTerms]` | `ForcingField(ft_ctrl)` (a `ForcingTermsControl`), `ForcingField(file)`, `ForcingField(modes)` | `ForcingField` |
+| Drive | `[ForcingTerms]` | `ForcingField(ft_ctrl)` (a `ForcingTermsControl`), `ForcingField(file)`, `ForcingField(modes)`, `ForcingField(coil_sets)`, `ForcingField(materials)`, `ForcingField(read_thincurr(path; ip_sign))` | `ForcingField` |
 | PerturbedEquilibrium | `[PerturbedEquilibrium]` | `plasma_response(ffs; ...)`, then `perturbed_equilibrium(resp, field; ...)` | `PlasmaResponse`, `PerturbedEquilibriumState` |
 | PerturbedFields | `[PerturbedFields]` | `perturbed_field(pe; ...)` | `PerturbedField` |
 | KineticForces | `[KineticForces]` | `kinetic_torque(pe, KineticForcesControl(; ...))` | `KineticForcesResult` |

@@ -310,12 +310,12 @@ end
 
 Check every coil, group member, and uncorrectable-coil name of `ts` against the coil set names
 of a run (for instance `CoilSensitivities.coil_names`), throwing an `ArgumentError` that lists
-the unknown names; a name among the run's `fixed` sources, which cannot be displaced, is an error too. Coil sets of
-the run that carry no tolerance are allowed: they contribute only their nominal overlap.
+the unknown names. The run's `fixed` sources cannot be displaced, so a tolerance or group naming one is an error; they may
+be uncorrectable. Coil sets of the run that carry no tolerance are allowed: they contribute only their nominal overlap.
 """
 function validate_tolerances(ts::ToleranceSet, coil_names::AbstractVector{<:AbstractString}; fixed=String[])
-    named = [[c.name for c in ts.coils]; [m for g in ts.groups for m in g.members]; ts.uncorrectable_coils]
-    on_fixed = sort(unique(intersect(named, String.(fixed))))
+    displaced = [[c.name for c in ts.coils]; [m for g in ts.groups for m in g.members]]
+    on_fixed = sort(unique(intersect(displaced, String.(fixed))))
     isempty(on_fixed) || throw(ArgumentError("tolerances name fixed sources, which cannot be displaced: $(join(on_fixed, ", "))"))
     known = Set(String.(coil_names))
     unknown = String[]
@@ -326,7 +326,7 @@ function validate_tolerances(ts::ToleranceSet, coil_names::AbstractVector{<:Abst
         m in known || push!(unknown, "member $m of group $(g.name)")
     end
     for u in ts.uncorrectable_coils
-        u in known || push!(unknown, "uncorrectable coil $u")
+        u in known || u in fixed || push!(unknown, "uncorrectable coil $u")
     end
     isempty(unknown) || throw(ArgumentError("tolerance names not among the run's coil sets ($(join(sort(collect(known)), ", "))): $(join(unknown, "; "))"))
     return ts

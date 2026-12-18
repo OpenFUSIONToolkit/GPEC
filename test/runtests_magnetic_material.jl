@@ -162,6 +162,17 @@ sphere_points(d; c=zeros(3)) = reduce(hcat, [c .+ d .* [sin(t) * cos(p), sin(t) 
         @test_throws "needs a saturation_field" load_magnetic_material(MagneticMaterialConfig(; name="plate", h5_file=geometry))
     end
 
+    @testset "a zero-area triangle in a closed element adds nothing" begin
+        # The front face's 1-2-6 split at the midpoint m of edge 1-2, closed by the sliver 1-2-m.
+        V = hcat(box_vertices(h), (box_vertices(h)[:, 1] .+ box_vertices(h)[:, 2]) ./ 2)
+        T = hcat(BOX_TRIANGLES[:, [1:4; 6:12]], [1, 9, 6], [9, 2, 6], [1, 2, 9])
+        sliver = MagneticMaterial("sliver", V, T, [0, 14], 1.7, 1.0)
+        M = reshape(Ms .* normalize([0.3, -0.5, 0.8]), 3, 1)
+        obs = [0.05 0.40 1.5; -0.03 0.10 -0.8; 0.06 -0.05 0.9]
+        @test sliver.volume ≈ plate.volume rtol = 1e-12
+        @test cartesian_field(sliver, M, obs) ≈ cartesian_field(plate, M, obs) rtol = 1e-10
+    end
+
     @testset "a point inside an element is an error" begin
         @test_throws "lies inside element 1" material_field(plate, zeros(3, 1) .+ [0.0, 0.0, Ms], reshape([0.01, -0.02, 0.005], 3, 1))
     end
@@ -184,7 +195,15 @@ sphere_points(d; c=zeros(3)) = reduce(hcat, [c .+ d .* [sin(t) * cos(p), sin(t) 
         @test norm(M) ≈ 0.8 * 1.6 / MU0
         @test M[:, 1] ./ norm(M) ≈ normalize([B0.B_R[1], B0.B_phi[1], B0.B_Z[1]])     # at φ = 0, (x, y, z) = (R, φ, Z)
         inside = box_material([(hb, [equil.ro + 0.3, 0.0, equil.zo], I(3))])
-        @test_throws "inside the separatrix" saturated_magnetization(inside, equil)
+        @test_throws "inside the plasma" saturated_magnetization(inside, equil)
+        # The private-flux region below the X-point has ψ_N < 1 too but holds no plasma.
+        law = EQ.separatrix_q_law(equil)
+        rx, zx = law.r_x[1], law.z_x[1]
+        d = hypot(rx - equil.ro, zx - equil.zo)
+        below = [rx + 0.06 * (rx - equil.ro) / d, 0.0, zx + 0.06 * (zx - equil.zo) / d]
+        private = box_material([([0.01, 0.01, 0.01], below, I(3))])
+        @test EQ.equilibrium_field(equil, [hypot(below[1], below[2])], [below[3]]).psi_norm[1] < 1
+        @test all(isfinite, saturated_magnetization(private, equil))
         @test_throws "outside the equilibrium's flux grid" saturated_magnetization(box_material([(hb, [3.0, 0.0, 0.0], I(3))]), equil)
 
         # Axisymmetric B₀ makes every element of a ring identical up to rotation, so only n = k·N survives.

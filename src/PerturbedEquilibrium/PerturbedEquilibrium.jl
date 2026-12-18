@@ -150,9 +150,9 @@ function compute_perturbed_equilibrium(
     preloaded_coil_sets::Vector{CoilSet}=CoilSet[]
 )::PerturbedEquilibriumState
     ffs = resp.ffs
-    sources, coil_sets, replay = materialize_forcing_modes(ffs, forcing; preloaded_coil_sets, verbose)
+    sources, coil_sets, replay, source_leaf = _materialize_leaves(ffs, forcing; preloaded_coil_sets, verbose)
     state = PerturbedEquilibriumState(; response=resp, forcing, forcing_modes=_total_forcing(sources),
-        source_names=_unique_names(first.(sources)), source_modes=last.(sources), source_replay=replay,
+        source_names=_unique_names(first.(sources)), source_modes=last.(sources), source_replay=replay, source_leaf,
         coil_sets=isempty(coil_sets) ? preloaded_coil_sets : coil_sets, regularization_width=Float64(regularization_width))
 
     isempty(resp.permeability_flux) || apply_response!(state; verbose)
@@ -273,6 +273,9 @@ function materialize_forcing_modes(ffs::ForceFreeStatesResult, field::ForcingTer
     labels = [isempty(g) ? c.name : g for (c, g) in zip(field.sources, field.groups)]
     # Currents solved with the plasma current the other way round are reversed with it.
     signs = [c.ip_sign == equil.params.ip_sign ? 1.0 : -1.0 for c in field.sources]
+    for (c, sign) in zip(field.sources, signs)
+        sign < 0 && @warn "ThinCurr source \"$(c.name)\" was solved with ip_sign = $(c.ip_sign); its currents are reversed for this equilibrium. Coil currents are not."
+    end
     cfg = ForcingTerms.CoilConfig(; mtheta_coil=field.mtheta, nzeta_coil=field.nzeta)
     per_source = [ForcingMode[] for _ in field.sources]
     for n in ffs.nlow:ffs.nhigh
@@ -294,16 +297,32 @@ function materialize_forcing_modes(ffs::ForceFreeStatesResult, field::ForcingTer
     preloaded_coil_sets::Vector{ForcingTerms.CoilSet}=ForcingTerms.CoilSet[],
     psi::Float64=ffs.psilim,
     verbose::Bool=false)
+    sources, coil_sets, replay, _ = _materialize_leaves(ffs, field; preloaded_coil_sets, psi, verbose)
+    return sources, coil_sets, replay
+end
+
+# The leaves of `field` materialized in order and concatenated, with the index of the leaf each source came from.
+# `preloaded_coil_sets` lists the coil sets leaf by leaf, as they are returned; each coil leaf takes its own.
+function _materialize_leaves(ffs::ForceFreeStatesResult, field::ForcingTerms.ForcingField;
+    preloaded_coil_sets::Vector{ForcingTerms.CoilSet}=ForcingTerms.CoilSet[], psi::Float64=ffs.psilim, verbose::Bool=false)
+    terms = ForcingTerms._field_terms(field)
+    ncoil_sets = [term isa ForcingTerms.ForcingCoils ? length(term.config.coil_sets) : 0 for term in terms]
+    isempty(preloaded_coil_sets) || length(preloaded_coil_sets) == sum(ncoil_sets) ||
+        throw(ArgumentError("$(length(preloaded_coil_sets)) preloaded coil sets for the $(sum(ncoil_sets)) coil sets of the forcing"))
+    offsets = cumsum([0; ncoil_sets])
     sources = Pair{String,Vector{ForcingMode}}[]
     coil_sets = ForcingTerms.CoilSet[]
     replay = _SourceReplay[]
-    for term in field.terms
-        term_sources, term_coils, term_replay = materialize_forcing_modes(ffs, term; preloaded_coil_sets, verbose)
+    source_leaf = Int[]
+    for (k, term) in enumerate(terms)
+        own = isempty(preloaded_coil_sets) ? preloaded_coil_sets : preloaded_coil_sets[offsets[k]+1:offsets[k+1]]
+        term_sources, term_coils, term_replay = materialize_forcing_modes(ffs, term; preloaded_coil_sets=own, psi, verbose)
         append!(sources, term_sources)
         append!(coil_sets, term_coils)
         append!(replay, term_replay)
+        append!(source_leaf, fill(k, length(term_sources)))
     end
-    return sources, coil_sets, replay
+    return sources, coil_sets, replay, source_leaf
 end
 
 end # module PerturbedEquilibrium

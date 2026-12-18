@@ -259,14 +259,16 @@ function _check_outside(material::MagneticMaterial, lo, hi, r)
     return nothing
 end
 
-# Each face of the magnetized elements with its surface charge σ = M·n̂; uncharged faces are dropped.
+# Each face of the magnetized elements with its surface charge σ = M·n̂; uncharged and zero-area faces are dropped.
 function _charged_faces(material::MagneticMaterial, magnetization)
     faces = Tuple{_TriangleFace,Float64}[]
     for e in 1:(length(material.element_offsets)-1)
         M = SVector{3,Float64}(magnetization[1, e], magnetization[2, e], magnetization[3, e])
         iszero(M) && continue
         for t in (material.element_offsets[e]+1):material.element_offsets[e+1]
-            face = _TriangleFace((view(material.vertices, :, material.triangles[k, t]) for k in 1:3)...)
+            corners = [view(material.vertices, :, material.triangles[k, t]) for k in 1:3]
+            _degenerate_triangle(corners...) && continue
+            face = _TriangleFace(corners...)
             σ = dot(M, face.n)
             σ == 0 || push!(faces, (face, σ))
         end
@@ -274,22 +276,36 @@ function _charged_faces(material::MagneticMaterial, magnetization)
     return faces
 end
 
+# Warn when material lies closer to the control surface than its toroidal grid spacing, where the sampled field aliases.
+function _check_toroidal_resolution(material::MagneticMaterial, grid)
+    V = material.vertices
+    ratio, k = findmin(axes(V, 2)) do v
+        R = hypot(V[1, v], V[2, v])
+        return minimum(hypot(R - grid.R[i], V[3, v] - grid.Z[i]) for i in eachindex(grid.R)) / (2π * R / grid.nzeta)
+    end
+    R = hypot(V[1, k], V[2, k])
+    ratio < 1 && @warn @sprintf(
+        "magnetic material \"%s\" lies %.3f m from the control surface, closer than the toroidal grid spacing %.3f m (nzeta_coil = %d); converge the spectrum in nzeta_coil against a much finer grid",
+        material.name, ratio * 2π * R / grid.nzeta, 2π * R / grid.nzeta, grid.nzeta)
+    return nothing
+end
+
 """
     saturated_magnetization(material, equil) -> Matrix{Float64}
 
 Magnetization `[3, nelement]` in A/m (Cartesian) of each element of `material`, saturated along the equilibrium
 field at its centroid: M = f μ₀M_s B̂₀ / μ₀ with f the fill fraction. Every vertex must lie inside the equilibrium's flux
-grid and outside the separatrix (ψ_N ≥ 1).
+grid and outside the last closed flux surface; material in the private-flux region below an X-point is allowed.
 """
 function saturated_magnetization(material::MagneticMaterial, equil::Equilibrium.PlasmaEquilibrium)
     V = material.vertices
-    psi_norm = Equilibrium.equilibrium_field(equil, hypot.(V[1, :], V[2, :]), V[3, :]).psi_norm
-    k = findfirst(<(1), psi_norm)
+    at_vertices = Equilibrium.equilibrium_field(equil, hypot.(V[1, :], V[2, :]), V[3, :])
+    k = findfirst(at_vertices.inside_lcfs)
     k === nothing || throw(
         ArgumentError(
             @sprintf(
-                "magnetic material \"%s\": vertex %d at (R, Z) = (%.3f, %.3f) m lies at ψ_N = %.4f, inside the separatrix",
-                material.name, k, hypot(V[1, k], V[2, k]), V[3, k], psi_norm[k])
+                "magnetic material \"%s\": vertex %d at (R, Z) = (%.3f, %.3f) m lies inside the plasma (ψ_N = %.4f); check its units and frame",
+                material.name, k, hypot(V[1, k], V[2, k]), V[3, k], at_vertices.psi_norm[k])
         )
     )
     c = material.centroid
@@ -315,6 +331,7 @@ function material_forcing_modes(materials::Vector{MagneticMaterial}, magnetizati
     B_R, B_Z = zeros(nobs), zeros(nobs)
     B = (zeros(nobs), zeros(nobs), zeros(nobs))
     for (material, M) in zip(materials, magnetizations)
+        _check_toroidal_resolution(material, forcing_grid.grid)
         compute_magnetic_material_field!(B..., forcing_grid.obs_R, forcing_grid.obs_phi, forcing_grid.obs_Z, material, M)
         B_R .+= B[1]
         B_Z .+= B[3]

@@ -134,6 +134,6 @@ function error_fields(pe::PerturbedEquilibrium.PerturbedEquilibriumState; kwargs
         throw(ArgumentError("error_fields: coil sets are linearized at their own currents; put a coil source's weight into its currents"))
     grids = unique((t.config.mtheta_coil, t.config.nzeta_coil) for t in coil_leaves)
     length(grids) == 1 || throw(ArgumentError("error_fields: the coil sources sample different boundary grids $(grids)"))
-    fixed = [pe.source_names[k] => pe.source_b_rootarea[:, k] for k in eachindex(pe.source_names) if pe.source_replay[k].kind != "coils"]
+    fixed = [pe.source_names[k] => pe.source_b_rootarea[:, k] for k in eachindex(pe.source_names) if !(leaves[pe.source_leaf[k]] isa ForcingTerms.ForcingCoils)]
     return error_fields(pe.response, pe.coil_sets, first(coil_leaves).config; fixed_sources=fixed, kwargs...)
 end

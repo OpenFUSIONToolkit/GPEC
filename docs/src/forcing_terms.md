@@ -1,7 +1,7 @@
 # Forcing Terms
 
-`ForcingTerms` specifies the external magnetic perturbation that drives the perturbed equilibrium: the spectrum of the normal field on the control surface at `psilim`, given either as a file of (m, n) amplitudes or computed by Biot–Savart from coil geometry.
-The `[ForcingTerms]` section is read when `[PerturbedEquilibrium]` runs. Every source it holds (a `forcing_data_file`, coil sets, magnetic materials) drives the plasma, and their spectra are summed into the `ForcingField` that `perturbed_equilibrium` applies to the plasma response.
+`ForcingTerms` specifies the external magnetic perturbation that drives the perturbed equilibrium: the spectrum of the normal field on the control surface at `psilim`, given as a file of (m, n) amplitudes or computed from the geometry of coils, saturated magnetic material, or thin-conductor currents solved by ThinCurr.
+The `[ForcingTerms]` section is read when `[PerturbedEquilibrium]` runs. Every source it holds (a `forcing_data_file`, coil sets, magnetic materials, ThinCurr currents) drives the plasma, and their spectra are summed into the `ForcingField` that `perturbed_equilibrium` applies to the plasma response.
 
 ## Normalization
 
@@ -119,7 +119,14 @@ Off the control surface, `coil_field_harmonic` evaluates the free-space toroidal
 Each `[[ForcingTerms.magnetic_material]]` block adds a set of ferritic elements, closed triangulated polyhedra read from an HDF5 geometry file (`magnetic_material/<name>/vertices`, `triangles`, `element_offsets`; see `read_magnetic_material_h5`).
 Every element is saturated along the equilibrium field at its centroid, ``M = f\,\mu_0 M_s\,\hat B_0/\mu_0``, and its field is the exact field of a uniformly magnetized polyhedron: a surface charge ``M\cdot\hat n`` on each face (Guptasarma & Singh, Geophysics 64, 70 (1999)), each triangle integrated in closed form (Wilton et al., IEEE Trans. Antennas Propag. 32, 276 (1984)).
 That field is sampled on the same `mtheta_coil × nzeta_coil` boundary grid as the coils.
-The equilibrium must carry its flux map outside the plasma (a g-file or IMAS), every vertex must lie inside that map's grid and outside the separatrix, and no control-surface point may lie inside an element.
+The equilibrium must carry its flux map outside the plasma (a g-file or IMAS), every vertex must lie inside that map's grid and outside the last closed flux surface (the private-flux region below an X-point is allowed), and no control-surface point may lie inside an element.
+
+This is a rough, zeroth-order estimate of a ferritic source, not a magnetostatic calculation:
+- Every element is assumed saturated along the equilibrium field. Nothing is solved self-consistently: there is no permeability or demagnetization, and no interaction between elements or with the coil field.
+- Temperature is not modelled: the material must be below its Curie point, and `saturation_field` is μ₀M_s at the operating temperature.
+- On ITER's ferritic inserts and test blanket modules, the n = 1 dominant-mode overlap agreed with a purpose-built magnetostatic code to about 20% (Amoskov et al. 2022, ITER_D_7DU2E5). Use it to judge whether a source matters, not for tolerances.
+
+A small element close to the control surface needs a fine toroidal grid: for a few-centimetre element a few centimetres from the surface, the n = 1 spectrum can be off by 15% at the default `nzeta_coil`, and the error is not monotonic in `nzeta_coil`, so converge it against a much finer grid. A warning is given when an element is closer to the surface than the toroidal grid spacing.
 
 ```toml
 [[ForcingTerms.magnetic_material]]
@@ -133,7 +140,7 @@ fill_fraction = 1.0            # magnetic fraction of each element's volume
 
 Each `[[ForcingTerms.thincurr]]` block adds the currents of a thin conductor, such as a vacuum vessel, solved by ThinCurr and saved as a plot file (`save_current` and `build_XDMF`, or `plot_td` for a transient run).
 GPEC reads the mesh and the cell-centred surface current density (in A/m, uniform in each triangle) of the named `tags`, summed, and evaluates their exact field on the same `mtheta_coil × nzeta_coil` boundary grid as the coils: ``B = \frac{\mu_0}{4\pi}\sum_c K_c \times \int_c (r - r')/|r - r'|^3\,dA'``, each triangle in closed form.
-`ip_sign` states the sign of the plasma current in the frame the currents were solved in (`-1` for ITER's TGCS); currents driving an equilibrium of the other sign are reversed, as every current in the machine would be.
+`ip_sign` states the sign of the plasma current in the frame the currents were solved in (`-1` for ITER's TGCS); currents driving an equilibrium of the other sign are reversed, as every current in the machine would be, with a warning. Coil sets in the same run are not reversed: give their currents for the equilibrium's sign.
 A transient file holds one group per saved step; `time` selects the nearest saved step, in the ThinCurr run's own clock, and is omitted for a static solution.
 No control-surface point may lie on a triangle.
 
@@ -148,11 +155,16 @@ ip_sign = -1                      # plasma-current sign of the frame the current
 
 From the API, `ForcingField(read_thincurr(path; tags, time, ip_sign))` builds the same source.
 
+`examples/DIIID-like_ferritic_example` drives a DIII-D-like plasma with three ferritic boxes and a ThinCurr current loop, written by its `make_sources.jl`.
+
 ## Forcing sources
 
 Each coil set, forcing file source, spectrum, magnetic material set and ThinCurr source is one forcing source, and the run records each source's contribution beside the total.
 Give several `[[ForcingTerms.coil_set]]`, `[[ForcingTerms.magnetic_material]]` or `[[ForcingTerms.thincurr]]` blocks the same `group = "<label>"` to report them as one source named by the label, for example the seven region sets of the test blanket modules as `group = "tbm"`; a block without `group` is its own source, named after the set.
+Groups do not span source types: a coil set and a magnetic material set with the same `group` are two sources, the second named `<label>_2`.
 From the API, `ForcingField(materials; groups=[...])` and `ForcingField(currents; groups=[...])` take one label per set.
+
+Coil sources are rebuilt from their stored geometry by a replay and displaced by ErrorFields; every other source enters both as its recorded spectrum.
 
 ## Outputs
 

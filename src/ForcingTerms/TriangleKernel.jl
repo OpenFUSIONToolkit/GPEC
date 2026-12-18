@@ -17,6 +17,12 @@ function _TriangleFace(a::AbstractVector, b::AbstractVector, c::AbstractVector)
     return _TriangleFace(v, n, ntuple(k -> cross(tangents[k], n) / norm(tangents[k]), 3), ntuple(k -> norm(tangents[k]), 3))
 end
 
+# Whether a triangle has no area to round-off: its integrals vanish and its normal is undefined, so it is skipped.
+function _degenerate_triangle(a::AbstractVector, b::AbstractVector, c::AbstractVector)
+    ab, ac = SVector{3,Float64}(b) - SVector{3,Float64}(a), SVector{3,Float64}(c) - SVector{3,Float64}(a)
+    return norm(cross(ab, ac)) <= 1e-12 * max(sum(abs2, ab), sum(abs2, ac), sum(abs2, ac - ab))
+end
+
 # Signed solid angle of the triangle with vertices r + a, r + b, r + c seen from r, positive when the triangle is
 # counterclockwise seen from r's side (Eriksson, Math. Mag. 63, 184 (1990); Van Oosterom & Strackee, IEEE Trans. Biomed. Eng. 30, 125 (1983)).
 @inline function _solid_angle(a, b, c, na=norm(a), nb=norm(b), nc=norm(c))

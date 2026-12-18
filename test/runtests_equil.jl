@@ -336,6 +336,7 @@ using TOML
         zz = [equil.zo, equil.zo, zx + 0.06 * (zx - equil.zo) / d]
         Bv = EQ.equilibrium_field(equil, rr, zz)
         @test Bv.psi_norm[1] < 1e-6 && Bv.psi_norm[2] > 1 && Bv.psi_norm[3] < 1
+        @test Bv.inside_lcfs == [true, false, false]
         @test Bv.B_phi .* rr ≈ ingest.bt_sign .* ingest.sq_fs[[1, end, end], 1] rtol = 1e-6
         @test abs(ingest.sq_fs[1, 1] - ingest.sq_fs[end, 1]) > 1e-3 * ingest.sq_fs[end, 1]
 

@@ -114,6 +114,9 @@ thincurr_field(src, R, φ, Z; sign=1.0) =
         reversed = thincurr_forcing_modes(src, -1.0, equil, cfg, 1, -10, 20; psi)
         @test [m.amplitude for m in reversed] == -a_strip
         @test_throws "lies on a triangle" thincurr_field(src, [hypot(V[1, 1], V[2, 1])], [atan(V[2, 1], V[1, 1])], [V[3, 1]])
+        # A zero-area triangle carries no current and is skipped.
+        degenerate = ThinCurrCurrents("strip", V, hcat(T, [1, 2, 2]), hcat(K, [1e3, 0.0, 0.0]), equil.params.ip_sign, NaN)
+        @test [m.amplitude for m in thincurr_forcing_modes(degenerate, 1.0, equil, cfg, 1, -10, 20; psi)] ≈ a_strip rtol = 1e-12
     end
 
     @testset "reading a ThinCurr plot file: static and transient groups" begin

@@ -387,6 +387,11 @@ include("error_fields_fixture.jl")
             @test fixed.monte_carlo.abs_delta_worst_case ≈ res.error_fields.monte_carlo.abs_delta_worst_case + abs(δ_wall) rtol = 1e-12
             @test_throws "fixed sources, which cannot be displaced" EF.validate_tolerances(snapshot, ["hoop_tilted"]; fixed=["hoop_axi"])
             @test_throws "share names with coil sets" EF.with_fixed_sources(sens, ["hoop_axi" => wall])
+            # A fixed source cannot move but can be uncorrectable.
+            unc = EF.ToleranceSet(snapshot.coils, snapshot.groups, [snapshot.uncorrectable_coils; "wall"], snapshot.efc_factor, snapshot.other_field, snapshot.raw)
+            @test EF.validate_tolerances(unc, sens.coil_names; fixed=["wall"]) === unc
+            @test error_fields(pe.response, pe.coil_sets, cfg; fixed_sources=["wall" => wall], tolerances=unc, monte_carlo=mc_ctrl,
+                ctrl=EF.ErrorFieldsControl(; exclude_coils=["hoop_efc"])).monte_carlo isa EF.MonteCarloResult
             # From a perturbed equilibrium: its coil sets are displaced and every other source is fixed.
             spectrum = ForcingField([FT.ForcingMode(; n=m.n, m=m.m, amplitude=0.3 * m.amplitude) for m in pe.forcing_modes]; name="wall")
             pe_wall = perturbed_equilibrium(pe.response, ForcingField(cfg) + spectrum; verbose=false)
