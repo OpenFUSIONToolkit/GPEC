@@ -181,6 +181,13 @@ compute_torque_response = true          # Build the ψ-resolved torque response 
             @test !isempty(vA) && maximum(abs, vB) > 0
             @test vacuum(A + B) ≈ vA .+ vB rtol = 1e-10
             @test vacuum(A - B) ≈ vA .- vB rtol = 1e-10
+            # The vacuum field is the coils' own on each rational surface, not their control-surface spectrum.
+            ffs_sc = resp_sc.ffs
+            ψs = ffs_sc.surfaces[first(resp_sc.rational_surface_idx)].psifac
+            inner = _PE_TR._total_forcing(first(_PE_TR.materialize_forcing_modes(ffs_sc, A; psi=ψs)))
+            edge = _PE_TR._total_forcing(first(_PE_TR.materialize_forcing_modes(ffs_sc, A)))
+            @test ψs < ffs_sc.psilim && !([m.amplitude for m in inner] ≈ [m.amplitude for m in edge])
+            @test_throws "known only on the control surface" _PE_TR.materialize_forcing_modes(ffs_sc, FT.ForcingField(edge); psi=ψs)
 
             # A replay of A + 2B rebuilds no coil set from the stored geometry, which holds both leaves' sets: every
             # source replays from its recorded spectrum.

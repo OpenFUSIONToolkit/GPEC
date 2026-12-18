@@ -615,12 +615,12 @@ end
 """
     vacuum_resonant_field(pe) -> (; field, island_half_width)
 
-The coils' own resonant field on each rational row, with no plasma response (Fortran `gpout_vsingfld`).
+The forcing's own resonant field on each rational row, with no plasma response (Fortran `gpout_vsingfld`).
 
-  - `field[row]` - the resonant harmonic of the coils' area-weighted normal field on that surface, in T
+  - `field[row]` - the resonant harmonic of the forcing's area-weighted normal field on that surface, in T
   - `island_half_width[row]` - w/2 in ψ_N of the island that field would open
 
-Needs a coil forcing: a spectrum or file forcing is known only on the control surface.
+Needs a forcing with geometry (coils, magnetic material, ThinCurr): a spectrum or file forcing is known only on the control surface.
 """
 function vacuum_resonant_field(pe::PerturbedEquilibriumState)
     resp = pe.response
