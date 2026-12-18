@@ -63,6 +63,7 @@ using .TrappedFraction
 export TrappedFraction
 export TrappedFractionMethod, HirshmanSigmar, LinLiuMiller
 export trapped_fraction, trapped_fraction_nodes, trapped_fraction_eps
+
 using .BootstrapCurrent
 export BootstrapCurrent
 export redl_coefficients, jdotB_bootstrap

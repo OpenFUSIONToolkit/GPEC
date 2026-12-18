@@ -142,6 +142,30 @@ The KineticForces module (formerly PENTRC) implements neoclassical toroidal visc
   - Link: https://doi.org/10.1063/5.0012664
   - Describes: The bootstrap coefficients L31, L32 and α (Eqs. 10-21) that `Utilities.BootstrapCurrent` transcribes; `Equilibrium.bootstrap_current` assembles them on the equilibrium's surfaces as OpenFUSIONToolkit TokaMaker does
 
+## Tearing: ModifiedRutherford
+
+- **Benjamin et al. (2026)**: "Macroscopic trends of neoclassical tearing stability in high-field H-mode tokamak pilot plants"
+  - Location: `docs/resources/2026-Benjamin-Macroscopic trends of neoclassical tearing stability in high-field H-mode tokamak pilot plants.pdf` (open access, CC BY 4.0)
+  - Published: Nuclear Fusion **66**, 036049 (2026)
+  - Link: https://doi.org/10.1088/1741-4326/ae44ad
+  - Describes: The modified Rutherford term set of `Terms.jl` (Eqs. 7, 10-14 and C.1)
+
+- **Fitzpatrick (2023)**: *Tearing Mode Dynamics in Tokamak Plasmas* (IOP Publishing), a book, so not in `docs/resources/`
+  - Describes: The saturation term (Eqs. 9.15-9.21) and the bootstrap coefficient D_B (Eqs. 14.196-14.197)
+
+- **Urso et al. (2010)**: "Application of the Bayesian analysis to the modified Rutherford equation for NTM stabilization"
+  - Published: Plasma Physics and Controlled Fusion **52**, 055012 (2010)
+  - Link: https://doi.org/10.1088/0741-3335/52/5/055012
+  - Describes: The small-island cut-offs of the bootstrap drive (Eq. 1)
+
+- **Schlutt & Hegna (2012)**: "The effect of anisotropic heat transport on magnetic islands in 3-D configurations"
+  - Published: Physics of Plasmas **19**, 082514 (2012)
+  - Link: https://doi.org/10.1063/1.4747500
+  - Describes: The transport-threshold width W_c of the bootstrap cut-off
+
+- **Callen et al. (2016)**: "Model of n = 2 RMP ELM suppression in DIII-D", University of Wisconsin report UW-CPTC 16-4
+  - Describes: The RMP forcing term and the reduced steady state of `CALLEN_PRESET` (Eq. 17), checked against its Fig. 8
+
 ## Additional References
 
 - **Park et al. (2009)**: "Nonambipolar Transport by Trapped Particles in Tokamaks"
