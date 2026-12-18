@@ -80,7 +80,7 @@ Read the coil linearization back from a `gpec.h5` written with an `[ErrorFields]
 the mode labels from `Info/mn_index` and the normalization field from `Equilibrium/B_T_axis`.
 """
 function CoilSensitivities(h5path::AbstractString)
-    h5open(h5path, "r") do f
+    Utilities.hdf5_open(h5path, "r") do f
         haskey(f, _H5_GROUP) || throw(ArgumentError("$h5path has no $_H5_GROUP group (run with an [ErrorFields] section)"))
         haskey(f, "Info/mn_index") || throw(ArgumentError("$h5path has no Info/mn_index mode labels"))
         haskey(f, "Equilibrium/B_T_axis") || throw(ArgumentError("$h5path has no Equilibrium/B_T_axis"))
@@ -134,7 +134,7 @@ The tolerance set a run used, parsed from the raw echo in its `gpec.h5`; `nothin
 named no tolerance file.
 """
 function read_tolerance_snapshot(h5path::AbstractString)
-    h5open(h5path, "r") do f
+    Utilities.hdf5_open(h5path, "r") do f
         haskey(f, _TOLERANCE_SNAPSHOT) || return nothing
         return parse_tolerance_toml(read(f[_TOLERANCE_SNAPSHOT]))
     end
@@ -189,7 +189,7 @@ Read the tolerance Monte Carlo of a run back from its `gpec.h5`, with the sampli
 from the `[ErrorFields.MonteCarlo]` table of the stored deck.
 """
 function MonteCarloResult(h5path::AbstractString)
-    h5open(h5path, "r") do f
+    Utilities.hdf5_open(h5path, "r") do f
         haskey(f, _MC_GROUP) || throw(ArgumentError("$h5path has no $_MC_GROUP group (run with a tolerance_file)"))
         g = f[_MC_GROUP]
         inputs = TOML.parse(read(f["Input/gpec_toml_raw"]))
@@ -268,7 +268,7 @@ end
 Read a run's tolerance scan back from `ErrorFields/Risk/ToleranceScan/`.
 """
 function ToleranceScan(h5path::AbstractString)
-    h5open(h5path, "r") do f
+    Utilities.hdf5_open(h5path, "r") do f
         path = _RISK_GROUP * "/ToleranceScan"
         haskey(f, path) || throw(ArgumentError("$h5path has no $path group (set scan_scales in [ErrorFields.Risk])"))
         g = f[path]
@@ -365,7 +365,7 @@ Read a run's correction-coil couplings back from `ErrorFields/NTV/`, with their
 torque-versus-rotation tables when the run made them.
 """
 function read_efc_couplings(h5path::AbstractString)
-    h5open(h5path, "r") do f
+    Utilities.hdf5_open(h5path, "r") do f
         haskey(f, _NTV_GROUP) || throw(ArgumentError("$h5path has no $_NTV_GROUP group (set efc_coils in [ErrorFields.NTV])"))
         g = f[_NTV_GROUP]
         names = read(g["coil_name"])

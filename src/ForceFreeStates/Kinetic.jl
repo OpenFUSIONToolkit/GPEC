@@ -228,12 +228,8 @@ function _compute_fkg_matrices(
     r3_flat = zeros(ComplexF64, mpsi, np^2)
     ga_flat = zeros(ComplexF64, mpsi, np^2)
 
-    # Each ψ writes its own row of the *_flat arrays; the only shared mutable is the
-    # bracket-search hint, one per thread. `:static` pins tasks so threadid() indexing is sound.
-    thread_hints = [Ref(1) for _ in 1:Threads.maxthreadid()]
-
-    Threads.@threads :static for ipsi in 1:mpsi
-        hint = thread_hints[Threads.threadid()]
+    # Each ψ writes its own row of the *_flat arrays with a task-local spline bracket hint.
+    Utilities.parallel_for_workspace(() -> Ref(1), 1:mpsi) do ipsi, hint
         psi = xs[ipsi]
 
         # Evaluate ideal and kinetic matrices from splines (full np×np, block-diagonal in n)
