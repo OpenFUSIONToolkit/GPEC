@@ -145,7 +145,7 @@ The KineticForces module (formerly PENTRC) implements neoclassical toroidal visc
 ## Tearing: ModifiedRutherford
 
 - **Benjamin et al. (2026)**: "Macroscopic trends of neoclassical tearing stability in high-field H-mode tokamak pilot plants"
-  - Location: not yet in `docs/resources/`
+  - Location: `docs/resources/2026-Benjamin-Macroscopic trends of neoclassical tearing stability in high-field H-mode tokamak pilot plants.pdf` (open access, CC BY 4.0)
   - Published: Nuclear Fusion **66**, 036049 (2026)
   - Link: https://doi.org/10.1088/1741-4326/ae44ad
   - Describes: The modified Rutherford term set of `Terms.jl` (Eqs. 7, 10-14 and C.1)
