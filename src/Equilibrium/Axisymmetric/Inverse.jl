@@ -234,8 +234,9 @@ function equilibrium_solver(input::InverseRunInput; override_psi_nodes::Union{No
             rfac = sqrt(f_rsq)
             r = ro + rfac * cos(twopi * (theta + f_deta))
             jacfac = fx_rsq * (1 + fy_deta) - fy_rsq * fx_deta
-            w11 = (1 + fy_deta) * twopi^2 * rfac / jacfac
-            w12 = -fy_rsq * pi / (rfac * jacfac)
+            # ∇ψ components in (rfac, η); the eqfun formula below with its Jacobian 2π²·r·jacfac substituted
+            w11 = 2 * (1 + fy_deta) * rfac / jacfac
+            w12 = -fy_rsq / (twopi * rfac * jacfac)
             bp = psio * sqrt(w11 * w11 + w12 * w12) / r
             bt = f_sq_in_buf[1] / r
             b = sqrt(bp * bp + bt * bt)
