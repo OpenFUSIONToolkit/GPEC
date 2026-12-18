@@ -59,7 +59,8 @@ GeneralizedPerturbedEquilibrium.Utilities.deck_sections(r::_RecordedSections) = 
         n = 200_000
         grid = range(prof.xs[1], prof.xs[end]; length=n + 1)
         mids = (grid[1:end-1] .+ grid[2:end]) ./ 2
-        @test two.delta_W ≈ 1.5 * sum((p(x) - IF.flattened_pressure(p, [(a, b)], x)) * dV(x) for x in mids) * step(grid) rtol = 1e-6
+        # Inside psilow the whole drop applies.
+        @test two.delta_W ≈ 1.5 * (sum((p(x) - IF.flattened_pressure(p, [(a, b)], x)) * dV(x) for x in mids) * step(grid) + (p(a) - p(b)) * volume_inside(lo)) rtol = 1e-6
         @test two.delta_p0 ≈ only(two.delta_p) ≈ p(a) - p(b)
         # Inside the island the pressure sits at its outer-edge value.
         @test IF.flattened_pressure(p, two.intervals, (a + b) / 2) ≈ p(b)

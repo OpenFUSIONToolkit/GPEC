@@ -9,7 +9,7 @@
 #
 # so every point inward of an interval drops by p(a_k) − p(b_k), and points inside it sit
 # at p(b_k). The stored energy removed is ΔW = (3/2) ∫ (p − p_mod) dV, integrated over ψ_N ∈ [0, 1] as the
-# equilibrium's own global parameters are.
+# equilibrium's own global parameters are; an island clipped at the inner grid end flattens the core inside it too.
 
 """
     FlattenedIsland
@@ -147,8 +147,11 @@ function island_flattening(equil::PlasmaEquilibrium; widths::AbstractDict, width
     integrate(f, nodes=grid) = sum(segment(f, nodes[i], nodes[i+1]) for i in 1:(length(nodes)-1))
     # Over ψ_N ∈ [0, 1] like the equilibrium's global parameters, extrapolating the profile splines past the grid
     full = unique!(vcat(min(0.0, lo), grid, max(1.0, hi)))
+    # An island clipped at the inner grid end also flattens the core inside it
+    core_flat = any(i -> i.psi - width_factor * i.w / 2 < lo, islands)
+    pm(psi) = flattened_pressure(p, intervals, core_flat ? max(psi, lo) : psi)
     W = 1.5 * integrate(psi -> p(psi) * dV(psi), full)
-    delta_W = 1.5 * integrate(psi -> (p(psi) - flattened_pressure(p, intervals, psi)) * dV(psi), full)
+    delta_W = 1.5 * integrate(psi -> (p(psi) - pm(psi)) * dV(psi), full)
 
     # Open intervals, closed at a grid end they were clipped to
     inside(psi) = any(a < psi < b || (psi == a == lo) || (psi == b == hi) for (a, b) in intervals)
