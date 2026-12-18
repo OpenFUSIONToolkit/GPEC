@@ -209,6 +209,7 @@ function equilibrium_solver(input::InverseRunInput; override_psi_nodes::Union{No
     # inaccurate where edge surfaces are coarse (q ~ log(1-ψ)). Other inputs keep their input q (the
     # field-line q is inaccurate in cylindrical LAR geometry).
     q_from_geometry = config.eq_type == "ifile"
+    is_pest = config.jac_type == "pest"
     f_sq_in_buf = Vector{Float64}(undef, size(sq_in.y, 2))
     sq_in_hint = Ref(1)
     hint2d = (Ref(1), Ref(1))
@@ -260,7 +261,11 @@ function equilibrium_solver(input::InverseRunInput; override_psi_nodes::Union{No
         end
         @views spl_fs[:, 2] .+= rzphi_ys .- spl_xs
         @views spl_fs[:, 4] .= (spl_fs[:, 3] ./ spl_fsi[mtheta+1, 3]) ./ (spl_fs[:, 5] ./ spl_fsi[mtheta+1, 5]) .* (spl_fsi[mtheta+1, 3] * twopi * pi)
-        @views spl_fs[:, 3] .= (f_sq_in_buf[1] * pi / psio) .* (spl_fsi[:, 4] .- spl_fsi[mtheta+1, 4] .* spl_xs)
+        if is_pest
+            @views spl_fs[:, 3] .= 0.0
+        else
+            @views spl_fs[:, 3] .= (f_sq_in_buf[1] * pi / psio) .* (spl_fsi[:, 4] .- spl_fsi[mtheta+1, 4] .* spl_xs)
+        end
 
         # Re-spline on the SFL angles spl_xs and evaluate at the uniform rzphi_ys (spl.y holds pre-transform values).
         spl_post = cubic_interp(spl_xs, Series(spl_fs); bc=PeriodicBC())

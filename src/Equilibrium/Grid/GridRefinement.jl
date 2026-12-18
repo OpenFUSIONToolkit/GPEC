@@ -27,8 +27,11 @@ const CUBIC_DERIV_ERR_CONST = 24.0
 # grids the floor grows as NODE_NOISE_REL/h⁴, since divided differences amplify nodal noise as h⁻⁴.
 const D4_NOISE_FLOOR = 1e3
 const NODE_NOISE_REL = 1e-8
-# Floor on a channel's value-scale, so an all-zero profile/geometry channel cannot divide by zero
-const F_SCALE_FLOOR = 1e-12
+# Relative span below which a channel is constant/roundoff noise and skipped by curvature refinement
+const CHANNEL_FLAT_REL = 1e-12
+# Smooth-equilibrium ψ spacing ceiling (~100 intervals at τ = 1e-3 when d⁴/dρ⁴ is small), floored at 2/REFINED_N_CAP
+const SMOOTH_H_MAX_REF = 0.01
+const SMOOTH_TAU_REF = 1e-3
 # Per-quantity target spacing clamp (ψ_N units)
 const H_TARGET_MIN = 1e-4
 const H_TARGET_MAX = 0.2
@@ -204,13 +207,32 @@ function _density_from_curvature!(rho::Vector{Float64}, d4::Vector{Float64}, f_s
     return rho
 end
 
+# Scale a channel for normalized curvature, returning 0.0 to skip exact-zero or flat/roundoff channels.
+function _channel_scale(vals; kind::Symbol=:general, b_ref2::Float64=0.0)
+    lo, hi = extrema(vals)
+    raw = max(abs(lo), abs(hi))
+    span = hi - lo
+    if kind === :angle
+        # Skip roundoff/constant angles (e.g. PEST ν) without diluting real O(0.08)-turn shaping to 1.0
+        (raw == 0.0 || span <= CHANNEL_FLAT_REL * max(raw, 1.0)) && return 0.0
+        return raw
+    elseif kind === :pressure
+        scale = max(raw, 1e-6 * b_ref2)
+        span <= CHANNEL_FLAT_REL * scale && return 0.0
+        return scale
+    else
+        (raw == 0.0 || span <= CHANNEL_FLAT_REL * raw) && return 0.0
+        return raw
+    end
+end
+
 """
     _knot_density(equil::PlasmaEquilibrium; tau, kin=nothing) -> Vector{Float64}
 
 Knot density ρ(ψ) (knots per unit ψ_N) at the pass-1 nodes `equil.profiles.xs`: the max of the
 measured curvature density of the 1D profiles (F, P, dV/dψ, q), the four rzphi geometry channels
 (every `THETA_STRIDE`-th θ-line), and the kinetic profiles when `kin` is given, smoothed by a running
-max over ±1 node, then the core and edge model regions and a global minimum density.
+max over ±1 node, then the core and edge model regions and a τ-scaled background floor.
 """
 function _knot_density(equil::PlasmaEquilibrium; tau::Float64, kin::Union{Nothing,KineticProfileSplines}=nothing)
     xs = equil.profiles.xs
@@ -218,18 +240,23 @@ function _knot_density(equil::PlasmaEquilibrium; tau::Float64, kin::Union{Nothin
     # Curvature is measured against ρ = √ψ (regular at the axis) and converted to a ψ density at the end.
     rs = sqrt.(xs)
     rho_r = zeros(Float64, n)
+    b_ref2 = (maximum(abs, equil.profiles.F_spline.y) / (2π * max(equil.ro, 1e-6)))^2
 
     # 1D profiles
-    for spl in (equil.profiles.F_spline, equil.profiles.P_spline, equil.profiles.dVdpsi_spline, equil.profiles.q_spline)
+    for (spl, kind) in ((equil.profiles.F_spline, :general), (equil.profiles.P_spline, :pressure),
+        (equil.profiles.dVdpsi_spline, :general), (equil.profiles.q_spline, :general))
         vals = spl.y
-        f_scale = max(maximum(abs, vals), F_SCALE_FLOOR)
+        f_scale = _channel_scale(vals; kind, b_ref2)
+        f_scale == 0.0 && continue
         _density_from_curvature!(rho_r, _fourth_derivative_nodes(rs, vals), f_scale, tau; xs=rs)
     end
 
     # 2D geometry channels: per-θ-line curvature along ρ, max over θ, plane-wide scale
-    for interp in (equil.rzphi_rsquared, equil.rzphi_offset, equil.rzphi_nu, equil.rzphi_jac)
+    for (interp, kind) in ((equil.rzphi_rsquared, :general), (equil.rzphi_offset, :angle),
+        (equil.rzphi_nu, :angle), (equil.rzphi_jac, :general))
         vals2d = @view interp.nodal_derivs.partials[1, :, :]
-        f_scale = max(maximum(abs, vals2d), F_SCALE_FLOOR)
+        f_scale = _channel_scale(vals2d; kind, b_ref2)
+        f_scale == 0.0 && continue
         for itheta in 1:THETA_STRIDE:size(vals2d, 2)
             _density_from_curvature!(rho_r, _fourth_derivative_nodes(rs, @view(vals2d[:, itheta])), f_scale, tau; xs=rs)
         end
@@ -241,7 +268,8 @@ function _knot_density(equil::PlasmaEquilibrium; tau::Float64, kin::Union{Nothin
         rho_kin = zeros(Float64, length(kin.xs))
         for spl in (kin.ni_spline, kin.ne_spline, kin.Ti_spline, kin.Te_spline, kin.omegaE_spline)
             vals = spl.y
-            f_scale = max(maximum(abs, vals), F_SCALE_FLOOR)
+            f_scale = _channel_scale(vals)
+            f_scale == 0.0 && continue
             _density_from_curvature!(rho_kin, _fourth_derivative_nodes(rs_kin, vals), f_scale, tau; xs=rs_kin)
         end
         kin_itp = cubic_interp(rs_kin, rho_kin; extrap=ExtendExtrap())
@@ -263,6 +291,7 @@ function _knot_density(equil::PlasmaEquilibrium; tau::Float64, kin::Union{Nothin
 
     # Model regions: geometric core (replaces measurement) and geometric edge floor.
     dlog = (4.0 * tau)^(1 / 3)
+    h_max = clamp(SMOOTH_H_MAX_REF * (tau / SMOOTH_TAU_REF)^(1 / 3), 2.0 / REFINED_N_CAP, H_TARGET_MAX)
     # The edge floor assumes a diverging edge q, so it applies only when the edge law fits.
     edge_diverges = edge_q_law(equil) !== nothing
     @inbounds for i in 1:n
@@ -271,7 +300,7 @@ function _knot_density(equil::PlasmaEquilibrium; tau::Float64, kin::Union{Nothin
         elseif edge_diverges && xs[i] >= EDGE_MODEL_PSI_MIN
             rho_s[i] = max(rho_s[i], 1.0 / (dlog * (1.0 - xs[i])))
         end
-        rho_s[i] = max(rho_s[i], 1.0 / H_TARGET_MAX)
+        rho_s[i] = max(rho_s[i], 1.0 / h_max)
     end
 
     return rho_s
