@@ -9,8 +9,8 @@ never inputs: the full spectra are stored and projected post hoc with [`sensitiv
 
 ## Fields
 
-  - `fd_step_shift_m`: central-difference step for the rigid shifts, in metres
-  - `fd_step_tilt_deg`: central-difference step for the rigid tilts, in degrees
+  - `fd_step_shift_m`: central-difference step for the shifts, in metres
+  - `fd_step_tilt_deg`: central-difference step for the tilts, in degrees
   - `rotation_center`: pivot of the tilt taps — `"conductor"` rotates every conductor of a set
     about its own arc-length centre, `"set"` rotates the whole set rigidly about its common
     arc-length centre (a winding pack moving as one body)
@@ -31,13 +31,18 @@ end
 Field names follow the ErrorFields result grammar `<quantity>[_instance][_efc][_statistic][_unit]` (see the manual's
 "Result names"); every field name is also its HDF5 dataset name.
 
-Linearization of each coil set's control-surface spectrum with respect to its six rigid-body
+Linearization of each coil set's control-surface spectrum with respect to its six placement
 degrees of freedom, on the (m, n) column ordering of the [`ResonantCoupling`](@ref) it was built
 against. Spectra are root-area-weighted fields b̃ in tesla, the vector the coupling matrix and
 its singular vectors act on, so projecting any of them onto a mode is one inner product.
 
-Shifts are Cartesian translations of the whole set; tilts are rotations about the machine
-x, y, z axes through the pivot selected by `ErrorFieldsControl.rotation_center`. A coil set's
+At n = 1, and for any set that does not wind around the machine axis, shifts are Cartesian translations of the whole set
+and tilts are rotations about the machine x, y, z axes through the pivot selected by `ErrorFieldsControl.rotation_center`.
+When the run's lowest toroidal mode n is 2 or more, a set that winds around the axis (a coil, or a ring of arcs), whose rigid
+motion drives harmonic n only at second order, is displaced in the n-fold shapes of `apply_transforms` centred on the machine axis instead, the
+misalignment that drives harmonic n at first order: the x and y shifts move R by `Δx cos nφ` and `Δy sin nφ` (elongation),
+the x and y tilts move z by `Rθx sin nφ` and `Rθy cos nφ` (saddle), while the z shift and z tilt stay rigid.
+`distortion_harmonic` records which was used. A coil set's
 spectrum is proportional to its currents, so the table is specific to the current pattern it
 was evaluated with; `peak_current` and `winding_multiplier` let a user renormalize per ampere-turn.
 
@@ -58,6 +63,8 @@ was evaluated with; `peak_current` and `winding_multiplier` let a user renormali
   - `winding_multiplier`: turns per conductor element of each set `[ncoil_set]`
   - `major_radius_m`: arc-length-weighted major radius of each set, metres `[ncoil_set]` — the lever
     arm that turns a tilt angle into the rim displacement engineering tolerances are written in
+  - `distortion_harmonic`: toroidal harmonic of each set's shift and tilt shapes, 1 for rigid motion and n for the
+    n-fold shapes `[ncoil_set]`
 """
 struct CoilSensitivities
     coil_names::Vector{String}
@@ -72,6 +79,7 @@ struct CoilSensitivities
     peak_current::Vector{Float64}
     winding_multiplier::Vector{Float64}
     major_radius_m::Vector{Float64}
+    distortion_harmonic::Vector{Int}
 end
 
 """
@@ -84,8 +92,9 @@ A [`CoilSensitivities`](@ref) projected onto one singular mode of a [`DominantCo
 and normalized by the axis toroidal field: the dimensionless overlap δ of each coil set and its
 derivatives, which is all a tolerance Monte Carlo consumes. Built by [`sensitivity_table`](@ref).
 
-With `S = (S_x, S_y)` the in-plane shift sensitivities, a rigid shift `(Δx, Δy)` moves the overlap
-by `S_x·Δx + S_y·Δy`; the same holds for the tilts. Singular vectors carry an arbitrary phase, so
+With `S = (S_x, S_y)` the in-plane shift sensitivities, a shift `(Δx, Δy)` moves the overlap
+by `S_x·Δx + S_y·Δy`; the same holds for the tilts. Shifts and tilts are rigid or n-fold as
+`distortion_harmonic` says (see [`CoilSensitivities`](@ref)). Singular vectors carry an arbitrary phase, so
 only magnitudes and relative phases within one table are meaningful.
 
 ## Fields
@@ -103,6 +112,7 @@ only magnitudes and relative phases within one table are meaningful.
   - `cancelling_shift_m`: the in-plane shift `(Δx, Δy)` that cancels `delta_as_designed`, metres
     `[2 × ncoil_set]`, see [`cancelling_offset`](@ref)
   - `cancelling_tilt_deg`: the in-plane tilt `(θx, θy)` that cancels `delta_as_designed`, degrees `[2 × ncoil_set]`
+  - `distortion_harmonic`: toroidal harmonic of each set's shift and tilt shapes, 1 for rigid motion `[ncoil_set]`
 """
 struct SensitivityTable
     coil_names::Vector{String}
@@ -115,4 +125,5 @@ struct SensitivityTable
     abs_delta_rim_per_mm::Vector{Float64}
     cancelling_shift_m::Matrix{Float64}
     cancelling_tilt_deg::Matrix{Float64}
+    distortion_harmonic::Vector{Int}
 end
