@@ -80,15 +80,14 @@ Immutable: vary a field by building a new control.
   - `forb_flag::Bool` - Run the `forb` method: the full GAR torque with ω_b, the toroidal precession and |δJ_ℓ|²
     taken along guiding-center orbits started on each ψ (see [`orbit_surface_table`](@ref)), with its ψ profile.
     Default `false`.
-  - `orbit_nlambda::Int` - Pitch nodes of the per-surface orbit table of `forb`.
-  - `orbit_nenergy::Int` - Starting √x nodes on each orbit-class segment of a `forb` pitch node and sign of v∥.
+  - `orbit_nlambda::Int` - Pitch nodes of the per-surface orbit table of `forb`. Default 128 (the surface path's pitch grid).
+  - `orbit_nenergy::Int` - Starting √x nodes on each orbit-class segment of a `forb` pitch node and sign of v∥. Default 12.
   - `orbit_energy_tol::Float64` - Relative error to which the `forb` segment samples are refined in √x.
   - `orbit_umax::Float64` - Top of the `forb` energy range in √x = √(E/T).
   - `alpha::Bool` - Add the fusion alphas to the species sum: an isotropic slowing-down distribution whose source is the
     D–T fusion rate of the D (z = 1, m = 2) and T (z = 1, m = 3) entries of `ion_species` (see [`alpha_species`](@ref)).
     Torque methods only (fgar, forb and their variants); not in the calculated kinetic matrices. Default `false`.
   - `alpha_birth_energy::Float64` - Birth energy of the alphas in eV. Default 3.52 MeV.
-    Defaults 128 (the surface path's pitch grid) and 12.
 """
 @kwdef struct KineticForcesControl
     # Method flags (which methods to calculate)

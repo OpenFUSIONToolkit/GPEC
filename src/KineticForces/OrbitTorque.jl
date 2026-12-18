@@ -188,8 +188,8 @@ orbit_energy_nodes(a::Float64, b::Float64, n::Int) = [a + (b - a) * (1 - cos(π 
 Follow the orbits through (`psi`, `theta0`) in energy on each pitch node of `geo` and both signs of v∥. On each
 trapped or passing segment, ω_b, the precession and |δJ_ℓ|² start on `nenergy` nodes (at least 7) and gain midpoints until a spline
 through every other node reproduces the rest to `energy_tol` of each quantity's largest value.
-Below the response's first surface ψ_low (above the axis when it starts at `qlow`), each poloidal harmonic m of δB/B and
-∇·ξ⊥ is its ψ_low value times (ψ/ψ_low)^{|m|/2}, the r^|m| of a field regular on axis.
+Below the response's first surface ψ_low (above the axis when it starts at `qlow`), δB/B and ∇·ξ⊥ are zero, as on the
+surface path, so the stretches of an orbit there carry no drive.
 δJ_ℓ = R₀∮dτ [w²∇·ξ⊥ + (w² − ½λB/B₀)δB/B] e^{−in(2πζ − ⟨φ̇⟩t)} e^{−iℓω_b t}, with w = v∥/v and ζ = (φ − ν)/2π the
 straight-field-line toroidal angle, so the resonance is Ω = ℓω_b − n⟨φ̇⟩. With `potential`, `g` carries Φ and ω_E is
 part of ⟨φ̇⟩, so it is taken out of `wd`. Lost and axis segments carry nothing. Each sample also carries ψ̄, the drive

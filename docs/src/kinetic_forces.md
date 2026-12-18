@@ -50,8 +50,8 @@ The orbits are integrated with the electrostatic potential built from ``\omega_E
 As the orbit width goes to zero it reproduces `fgar`.
 It returns the torque and its ψ profile by launch surface, and its resolution is set by `orbit_nlambda` (pitch nodes, 128), `orbit_nenergy` (starting energy nodes per orbit class, 12), `orbit_energy_tol` (energy refinement tolerance, 1e-2) and `orbit_umax` (top of the energy range in ``\sqrt{E/T}``, 6.5).
 An orbit that reaches the last surface of the ideal response ψ_lim is lost and carries no torque; its share of the launch phase space is written as `lost_fraction`.
-Below the first surface of the response the perturbation is extended to the axis as ``r^{|m|}``, and the share of the phase space on orbits that enter that region is written as `core_fraction`.
-A single toroidal mode number is supported.
+Below the first surface of the response the perturbation is zero, as on the surface path, and the share of the phase space on orbits that enter that region is written as `core_fraction`.
+`forb` supports a single toroidal mode number and the Maxwellian distribution (`f0type = "maxwellian"`), plus the slowing-down distribution of the alphas below.
 
 `orbit_diagnostic = true` writes, without changing the torque, main-ion orbits on a fixed sample of ψ, pitch and energy to `KineticForces/Orbits` (see [`GeneralizedPerturbedEquilibrium.KineticForces.write_orbits!`](@ref)).
 
@@ -59,7 +59,9 @@ A single toroidal mode number is supported.
 
 `alpha = true` adds the D–T fusion alphas to the species sum of the torque methods (`fgar`, `forb` and their variants).
 Their distribution is the isotropic slowing-down distribution of the fusion source of the D and T entries of `ion_species`, born at `alpha_birth_energy` (3.52 MeV), with its density, critical energy and pitch-angle scattering rate built from the thermal profiles (see [`GeneralizedPerturbedEquilibrium.KineticForces.alpha_species`](@ref)).
-The alphas are not part of the calculated kinetic matrices.
+Their torque is written per species under `KineticForces/PerSpecies/alpha/<method>/` and added to the total.
+The alphas are not part of the calculated kinetic matrices, so a `kinetic = "KineticForces"` solve does not include them.
+The distribution is selected internally as `f0type = "slowingdown"`, which is not a deck value.
 
 ## Running it
 
@@ -73,6 +75,13 @@ nutype = "harmonic"              # collision operator: "zero", "small", "krook",
 f0type = "maxwellian"            # distribution function: "maxwellian", "park", "cgl"
 atol_pitch = 1e-9                # absolute tolerance of the pitch integration
 axis_validity_suppression = true # suppress the near-axis terms where the model is not valid
+```
+
+To add the orbit path and the fusion alphas, set in the same section (the alphas need D and T entries in `ion_species`):
+
+```toml
+forb_flag = true                 # torque along guiding-center orbits
+alpha = true                     # add the D-T fusion alphas
 ```
 
 In a script the stage is one call on the perturbed equilibrium:
