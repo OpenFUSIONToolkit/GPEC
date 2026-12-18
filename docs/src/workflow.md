@@ -231,7 +231,7 @@ Pass the file in place of a directory to replay it, from the shell or as `main([
 ./gpec runs/shot123/gpec.h5 --output-dir runs/shot123_reg --override PerturbedEquilibrium.regularization_width=0.05
 ```
 
-The replay writes `gpec_rerun.h5` (or `--output-name`) into `--output-dir`, default the current directory, and never overwrites its source; the inputs it replays from the snapshot (a forcing spectrum, field points, tolerances, kinetic profiles, a wall file) are written beside it as `<stem>_forcing.h5`, `<stem>_points.dat`, `<stem>_tolerances.toml`, `<stem>_kinetic.h5` and `<stem>_wall.dat`.
+The replay writes `gpec_rerun.h5` (or `--output-name`) into `--output-dir`, default the current directory, and never overwrites its source; the inputs it replays from the snapshot (a forcing spectrum, field points, tolerances, kinetic profiles, a wall file) are written beside it as `<stem>_forcing.h5`, `<stem>_points.h5`, `<stem>_tolerances.toml`, `<stem>_kinetic.h5` and `<stem>_wall.dat`.
 `--override section.key=value` may repeat, and `--override-file` merges a TOML file of changes.
 A coil-driven run re-reads the coil files its deck names unless `--coil-source coils` is given, which rebuilds the field from the coil geometry stored in the file, so the original coil files are not needed.
 

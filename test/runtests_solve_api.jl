@@ -922,9 +922,9 @@ include("display_check.jl")
                             "coil_set" => [hoop]),
                         "PerturbedEquilibrium" => Dict{String,Any}("compute_singular_coupling" => true),
                         "PerturbedFields" => Dict{String,Any}("mtheta" => 72, "nR" => 8, "nZ" => 10, "R_range" => [7.5, 12.5],
-                            "Z_range" => [-1.8, 1.8], "points_file" => "points.txt",
+                            "Z_range" => [-1.8, 1.8], "points_file" => "points.h5",
                             "parts" => ["plasma", "coil", "total", "equilibrium"], "singular_surfaces" => true)))
-                open(io -> println(io, "11.5 0.0\n10.0 0.0"), joinpath(dir, "points.txt"), "w")
+                h5open(f -> (f["R"] = [11.5, 10.0]; f["Z"] = [0.0, 0.0]), joinpath(dir, "points.h5"), "w")
                 reference = GPEC.main([dir])
                 δB = perturbed_field(reference.pe; mtheta=72, singular_surfaces=true)
                 rf = resonant_fields(reference.pe; mtheta=72)

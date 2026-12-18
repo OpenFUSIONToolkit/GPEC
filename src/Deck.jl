@@ -405,6 +405,16 @@ function perturbed_equilibrium_from_deck(inputs::AbstractDict)
     return (; response, drive=filter(p -> p.first == :regularization_width, kwargs))
 end
 
+# The target points of a `[PerturbedFields] points_file`: HDF5 vectors `R`, `Z` [m] at the file root.
+function _read_field_points(file::AbstractString)
+    isfile(file) || error("[PerturbedFields] points_file not found: $file")
+    HDF5.ishdf5(file) || error("[PerturbedFields] points_file must be an HDF5 file with vectors R and Z: $file")
+    return Utilities.hdf5_open(file, "r") do f
+        all(k -> haskey(f, k) && ndims(f[k]) == 1, ("R", "Z")) || error("[PerturbedFields] points_file needs vectors R and Z [m]: $file")
+        field_points(read(f, "R"), read(f, "Z"))
+    end
+end
+
 """
     perturbed_fields_from_deck(inputs, path) -> Union{Nothing,NamedTuple}
 
@@ -423,12 +433,7 @@ function perturbed_fields_from_deck(inputs::AbstractDict, path::AbstractString,
     singular_surfaces = pop!(kwargs, :singular_surfaces, false)
     operators, grid = filter(p -> p.first == :mtheta, kwargs), filter(p -> p.first != :mtheta, kwargs)
     PerturbedEquilibrium._check_grid_kwargs(; prefix="[PerturbedFields] ", grid...)
-    points = if file !== nothing
-        isfile(file) || error("[PerturbedFields] points_file not found: $file")
-        pts = readdlm(file, Float64; comments=true)
-        (size(pts, 2) == 2 && all(>(0), @view(pts[:, 1]))) || throw(ArgumentError("[PerturbedFields] points_file must have two R > 0, Z columns"))
-        (pts[:, 1], pts[:, 2])
-    end
+    points = file === nothing ? nothing : _read_field_points(file)
     :coil in parts && !coil && error("[PerturbedFields] part \"coil\" needs [ForcingTerms] forcing_data_format = \"coil\"")
     singular_surfaces && !get(get(inputs, "PerturbedEquilibrium", Dict{String,Any}()), "compute_singular_coupling", true) &&
         error("[PerturbedFields] singular_surfaces needs [PerturbedEquilibrium] compute_singular_coupling = true")

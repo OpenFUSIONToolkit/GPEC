@@ -73,7 +73,7 @@ anywhere in the poloidal plane (`R > 0`) at any machine toroidal angle:
 | `plasma` | vacuum field of the response minus the forcing (outside `psilim`, zero inside) | `pbrzphi` |
 | `coil` | free-space Biot–Savart field of the forcing's coils (`NaN` within `R/256` of a wire; coil forcing only) | `cbrzphi` |
 | `total` | `plasma + coil` outside (`plasma` alone without coil geometry); the response's `b` inside `psilim` | `brzphi` |
-| `equilibrium` | axisymmetric B₀ from direct ψ(R, Z) and F(ψ) (`F(psilim)` outside; g-file, IMAS, or direct analytic) | `eqbrzphi` |
+| `equilibrium` | axisymmetric B₀ from direct ψ(R, Z) and F(ψ) (`F` at the plasma boundary outside; g-file, IMAS, or direct analytic) | `eqbrzphi` |
 
 ```julia
 resp = plasma_response(ffs)
@@ -170,7 +170,7 @@ nZ = 128                                           # Grid points in Z (default 1
 singular_surfaces = true                           # Also evaluate resonant shielding current sheets under PerturbedFields/Singular
 ```
 
-`[PerturbedFields]` also accepts `R_range = [min, max]` and `Z_range = [min, max]` in metres (default: the control-surface box padded by 30% of the minor radius), `points_file = "probes.txt"` (`R Z` rows in metres relative to the deck directory), and `mtheta` (default `mtheta_vacuum`); `main` returns the [`PerturbedField`](@ref GeneralizedPerturbedEquilibrium.PerturbedEquilibrium.PerturbedField) as `perturbed_field`.
+`[PerturbedFields]` also accepts `R_range = [min, max]` and `Z_range = [min, max]` in metres (default: the control-surface box padded by 30% of the minor radius), `points_file = "probes.h5"` (an HDF5 file with equal-length vectors `R` and `Z` in metres at its root; path relative to the deck directory), and `mtheta` (default `mtheta_vacuum`); `main` returns the [`PerturbedField`](@ref GeneralizedPerturbedEquilibrium.PerturbedEquilibrium.PerturbedField) as `perturbed_field`.
 `regularization_width` is for the NTV torque of an ideal solve only; see [Kinetic Forces](kinetic_forces.md).
 `compute_torque_response = true` adds the torque response matrices of a kinetic forward solve.
 In a script the same steps are

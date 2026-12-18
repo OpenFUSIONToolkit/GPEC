@@ -149,39 +149,19 @@ end
 struct _EquilibriumSource <: _FieldSource
     equil::Equilibrium.PlasmaEquilibrium
     psilim::Float64
-    psi::Base.RefValue{Any}
-end
-_EquilibriumSource(equil::Equilibrium.PlasmaEquilibrium, psilim::Float64) =
-    _EquilibriumSource(equil, psilim, Ref{Any}(missing))
-
-# Direct-equilibrium ψ(R, Z) interpolant (ψ_axis − ψ positive inside, Wb/rad), renormalized to equil.psio at (ro, zo)
-function _try_psi_rz(equil::Equilibrium.PlasmaEquilibrium)
-    ing = equil.ingest
-    input =
-        ing isa Equilibrium.DirectIngest ? Equilibrium.build_direct_from_ingest(equil.config, ing) :
-        equil.analytic !== nothing ? Base.CoreLogging.with_logger(() -> Equilibrium.run_input(equil.config, equil.analytic), Base.CoreLogging.NullLogger()) : nothing
-    input isa Equilibrium.DirectRunInput || return nothing
-    scaled = input.psi_in.nodal_derivs.partials[1, :, :] .* (equil.psio / input.psi_in((equil.ro, equil.zo)))
-    spl = cubic_interp((input.psi_in_xs, input.psi_in_ys), scaled; extrap=ExtendExtrap())
-    value_gradient(spl, (equil.ro, equil.zo))
-    return spl
 end
 
 # Equilibrium field B₀ = −ip_sign·B_map so machine toroidal field is bt_sign·|F|/R (ϕ = −helicity·φ)
 function _evaluate_source(s::_EquilibriumSource, R, Z, region, targets)
-    psi = lock(() -> s.psi[] === missing ? (s.psi[] = _try_psi_rz(s.equil)) : s.psi[], _FIELD_OPS_LOCK)
+    equil, psi = s.equil, s.equil.flux_map
     psi === nothing && throw(ArgumentError("the equilibrium field needs ψ(R, Z): a g-file, IMAS or direct analytic equilibrium"))
-    return _eval_equilibrium_field(s.equil, s.psilim, psi, R, Z, region)
-end
-
-function _eval_equilibrium_field(equil::Equilibrium.PlasmaEquilibrium, psilim::Float64, psi, R, Z, region)
-    # Hold F(ψ) at F(psilim) outside the control surface (continuous across psilim, matching Fortran eqbrzphi).
-    sgn, F_lim = -equil.params.ip_sign, equil.profiles.F_spline(psilim)
+    # Outside the control surface F takes its vacuum value R·|B_φ| at the plasma boundary.
+    sgn, F_out = -equil.params.ip_sign, 2π * psi.F_edge
     B_R, B_ϕ, B_Z = zeros(ComplexF64, length(R)), zeros(ComplexF64, length(R)), zeros(ComplexF64, length(R))
-    Threads.@threads for i in eachindex(R)
+    Utilities.@gpec_threads for i in eachindex(R)
         ri = Float64(R[i])
         val, (ψ_R, ψ_Z) = value_gradient(psi, (ri, Float64(Z[i])))
-        Fv = region[i] == 0 ? equil.profiles.F_spline(clamp(1.0 - val / equil.psio, 0.0, psilim)) : F_lim
+        Fv = region[i] == 0 ? equil.profiles.F_spline(clamp(1.0 - val / psi.psio, 0.0, s.psilim)) : F_out
         B_R[i], B_Z[i], B_ϕ[i] = sgn * ψ_Z / ri, -sgn * ψ_R / ri, (sgn * Fv) / (2π * ri)
     end
     return [0 => (B_R, B_ϕ, B_Z)]
@@ -255,7 +235,7 @@ function harmonics(f::MagneticField, R::AbstractVector{<:Real}, Z::AbstractVecto
     end
     targets = get!(sub, (f.surface, :targets)) do
         t = Vector{typeof(Vacuum.closest_point(f.surface, f.surface.x[1], f.surface.z[1]))}(undef, length(R))
-        Threads.@threads for i in eachindex(R)
+        Utilities.@gpec_threads for i in eachindex(R)
             t[i] = Vacuum.closest_point(f.surface, R[i], Z[i])
         end
         t
@@ -390,7 +370,7 @@ end
     equilibrium_field(equil; psilim=equil.rzphi_xs[end], mtheta=512) -> MagneticField
     equilibrium_field(ffs; mtheta=mtheta_vacuum) -> MagneticField
 
-Axisymmetric equilibrium field `B₀` from direct `ψ(R, Z)` and `F(ψ)` (`F(psilim)` outside the control surface).
+Axisymmetric equilibrium field `B₀` from direct `ψ(R, Z)` and `F(ψ)` (its boundary value outside the control surface).
 """
 function equilibrium_field(equil::Equilibrium.PlasmaEquilibrium; psilim::Float64=equil.rzphi_xs[end], mtheta::Int=512)
     mtheta > 0 || throw(ArgumentError("mtheta must be > 0"))
@@ -481,7 +461,7 @@ function _flux_coordinates(pe::PerturbedEquilibriumState, R, Z; seeds=_flux_seed
     npts = length(R)
     psi, theta, residual = zeros(npts), zeros(npts), zeros(npts)
     chunks = collect(Iterators.partition(1:npts, max(1, cld(npts, Threads.nthreads()))))
-    Threads.@threads for chunk in chunks
+    Utilities.@gpec_threads for chunk in chunks
         hint = (Ref(1), Ref(1))
         @inbounds for k in chunk
             rk, zk = Float64(R[k]), Float64(Z[k])
@@ -542,7 +522,7 @@ function _interior_fields(pe::PerturbedEquilibriumState, coords, ns; b_spline=_b
     npts, nn, ncols = length(coords.psi), length(ns), size(bm.psi, 2)
     out = [(; B_R=zeros(ComplexF64, npts), B_Z=zeros(ComplexF64, npts), B_φ=zeros(ComplexF64, npts)) for _ in 1:nn]
     chunks = collect(Iterators.partition(1:npts, max(1, cld(npts, Threads.nthreads()))))
-    Threads.@threads for chunk in chunks
+    Utilities.@gpec_threads for chunk in chunks
         h1, h2, buf = Ref(1), (Ref(1), Ref(1)), Vector{ComplexF64}(undef, 3 * ncols)
         @inbounds for k in chunk
             # Clamp ψ to psi_grid so the equilibrium metric stays in its spline domain and matched to b_modes
@@ -675,7 +655,7 @@ end
 Rebuild the exterior `plasma` [`MagneticField`](@ref) from `PerturbedFields/` of `target` (path, open `HDF5.File`, or `HDF5.Group`)
 to evaluate at arbitrary targets without rerunning.
 """
-read_perturbed_field(filename::AbstractString) = h5open(read_perturbed_field, filename, "r")
+read_perturbed_field(filename::AbstractString) = Utilities.hdf5_open(read_perturbed_field, filename, "r")
 
 function read_perturbed_field(parent::Union{HDF5.File,HDF5.Group})
     g, o = parent["PerturbedFields"], parent["PerturbedFields/Operator"]
