@@ -1,6 +1,6 @@
 # Off-surface 3D vacuum field evaluation from Green's representation formula on the full-torus plasma boundary:
-#   χ(x) = (σ / 4π) ∮ dθ dζ [χ_s (x - y)·N_out / |x - y|³ - b̃ / |x - y|]
-# where σ = +1 outside the plasma and -1 inside, b̃ = B·N_out with outward area-weighted normal N_out = -N_inward.
+#   χ(x) = (σ / 4π) ∮ dθ dζ [χ_s (x - y)·N_out / |x - y|³ - b / |x - y|]
+# where σ = +1 outside the plasma and -1 inside, and b = B·N_out is the normal-flux density for outward normal N_out = -N_inward.
 # Each toroidal residue class k = mod(n, nfp) is Bloch-periodic with phase ω^{kd} (ω = exp(-2πi/nfp)) across field
 # periods d = 0:(nfp - 1), so grids only evaluate unique planes modulo one field period.
 
@@ -46,7 +46,7 @@ end
 """
     _FieldSource3D
 
-Full-torus 3D plasma boundary and surface densities (`χ`, `b̃`) for off-surface field evaluation, together with
+Full-torus 3D plasma boundary and surface potential `χ` and normal-flux density `b` for off-surface field evaluation, together with
 the 2× trigonometrically upsampled densities used by the near-field polar patch (`SourceQuadrature`). Density
 arrays are stored transposed (`num_total_cols × num_points`) for contiguous column views; `classes` lists the
 toroidal residue classes `k = mod(n, nfp)` packed into the columns.
@@ -125,7 +125,7 @@ function _FieldSource3D(op::VacuumFieldOperator{PlasmaGeometry3D}, flux_mat::Abs
 end
 
 """
-Accumulate `weight * (χ D + b̃ S, ∇(…))` at observer `x_obs` from source `y_src` with stored inward normal
+Accumulate `weight * (χ D + b S, ∇(…))` at observer `x_obs` from source `y_src` with stored inward normal
 `inward_normal`, where `S = 1 / ρ` and `D = (x_obs - y_src) · inward_normal / ρ³`. Returns `weight * D`
 (contribution to the solid angle).
 """
@@ -262,7 +262,7 @@ end
     _surface_limit_3d!(out, source, patch, closest, chi_buf, b_buf, dchi_dθ_buf, dchi_dζ_buf)
 
 Evaluate the exact one-sided surface limit `(χ, ∇χ)` at `closest` into `out` (`4 × num_total_cols`):
-`B = (b̃ / |N|) n̂_out + ∂_θ χ ∇θ + ∂_ζ χ ∇ζ`.
+`B = (b / |N|) n̂_out + ∂_θ χ ∇θ + ∂_ζ χ ∇ζ`.
 """
 function _surface_limit_3d!(
     out::Matrix{ComplexF64},
@@ -406,10 +406,10 @@ function _vacuum_field_3d_cartesian(source::_FieldSource3D, target_pts::Abstract
 end
 
 """
-    _synthesize_cylindrical!(χ, B_R, B_φ, B_Z, cart_field, target_idx, source, φ, period_shift; part=real)
+    _synthesize_cylindrical!(χ, B_R, B_φ, B_Z, cart_field, target_idx, source, ϕ, period_shift; part=real)
 
 Sum residue classes of `cart_field` (`4 × num_total_cols`) with Bloch phase `exp(-2πi k · period_shift / nfp)` and
-project Cartesian `(B_x, B_y, B_z)` onto cylindrical `(B_R, B_φ, B_Z)` at toroidal angle `φ`.
+project Cartesian `(B_x, B_y, B_z)` onto cylindrical `(B_R, B_φ, B_Z)` at toroidal angle `ϕ`.
 """
 function _synthesize_cylindrical!(
     χ::Matrix,
@@ -419,12 +419,12 @@ function _synthesize_cylindrical!(
     cart_field::AbstractMatrix{ComplexF64},
     target_idx::Int,
     source::_FieldSource3D,
-    φ::Float64,
+    ϕ::Float64,
     period_shift::Int;
     part=real
 )
     num_rhs = size(source.chi_nodes, 1) ÷ length(source.classes)
-    cos_φ, sin_φ = cos(φ), sin(φ)
+    cos_ϕ, sin_ϕ = cos(ϕ), sin(ϕ)
 
     @inbounds for rhs_idx in 1:num_rhs
         field_sum = zero(SVector{4,ComplexF64})
@@ -434,18 +434,18 @@ function _synthesize_cylindrical!(
             field_sum += bloch_phase * SVector(cart_field[1, col], cart_field[2, col], cart_field[3, col], cart_field[4, col])
         end
         χ[target_idx, rhs_idx] = part(field_sum[1])
-        B_R[target_idx, rhs_idx] = part(field_sum[2] * cos_φ + field_sum[3] * sin_φ)
-        B_φ[target_idx, rhs_idx] = part(-field_sum[2] * sin_φ + field_sum[3] * cos_φ)
+        B_R[target_idx, rhs_idx] = part(field_sum[2] * cos_ϕ + field_sum[3] * sin_ϕ)
+        B_φ[target_idx, rhs_idx] = part(-field_sum[2] * sin_ϕ + field_sum[3] * cos_ϕ)
         B_Z[target_idx, rhs_idx] = part(field_sum[4])
     end
 end
 
 """
-Evaluate 3D cylindrical field components `(χ, B_R, B_φ, B_Z, region)` at arbitrary target lists `(R, φ, Z)`.
+Evaluate 3D cylindrical field components `(χ, B_R, B_φ, B_Z, region)` at arbitrary target lists `(R, ϕ, Z)`.
 """
-function _vacuum_field_3d_points(source::_FieldSource3D, R::AbstractArray, φ::AbstractArray, Z::AbstractArray; part=real)
-    size(R) == size(φ) == size(Z) || throw(DimensionMismatch("R, φ and Z differ in size"))
-    target_pts = [SVector(R[i] * cos(φ[i]), R[i] * sin(φ[i]), Z[i]) for i in eachindex(R)]
+function _vacuum_field_3d_points(source::_FieldSource3D, R::AbstractArray, ϕ::AbstractArray, Z::AbstractArray; part=real)
+    size(R) == size(ϕ) == size(Z) || throw(DimensionMismatch("R, ϕ and Z differ in size"))
+    target_pts = [SVector(R[i] * cos(ϕ[i]), R[i] * sin(ϕ[i]), Z[i]) for i in eachindex(R)]
     cart_fields, region = _vacuum_field_3d_cartesian(source, target_pts)
 
     T = part === real ? Float64 : ComplexF64
@@ -457,20 +457,20 @@ function _vacuum_field_3d_points(source::_FieldSource3D, R::AbstractArray, φ::A
     B_Z = zeros(T, num_targets, num_rhs)
 
     for (target_idx, array_idx) in enumerate(eachindex(R))
-        _synthesize_cylindrical!(χ, B_R, B_φ, B_Z, view(cart_fields, :, :, target_idx), target_idx, source, Float64(φ[array_idx]), 0; part)
+        _synthesize_cylindrical!(χ, B_R, B_φ, B_Z, view(cart_fields, :, :, target_idx), target_idx, source, Float64(ϕ[array_idx]), 0; part)
     end
     return (; χ, B_R, B_φ, B_Z, region)
 end
 
 """
-Evaluate 3D cylindrical fields on the `R × φ × Z` tensor grid, folding φ planes onto field period 0 and rotating
+Evaluate 3D cylindrical fields on the `R × ϕ × Z` tensor grid, folding `ϕ` planes onto field period 0 and rotating
 each residue class into the remaining periods.
 """
 function _vacuum_field_3d_grid(
     op::VacuumFieldOperator{PlasmaGeometry3D},
     flux::AbstractVecOrMat,
     R::AbstractVector,
-    φ::AbstractVector,
+    ϕ::AbstractVector,
     Z::AbstractVector;
     interior::Bool=false
 )
@@ -479,54 +479,54 @@ function _vacuum_field_3d_grid(
 
     # Fold every requested toroidal plane onto field period 0 so equivalent planes are evaluated only once
     period_angle = 2π / op.nfp
-    raw_period = floor.(Int, round.(φ ./ period_angle; digits=12))
-    φ_in_period = φ .- raw_period .* period_angle
+    raw_period = floor.(Int, round.(ϕ ./ period_angle; digits=12))
+    ϕ_in_period = ϕ .- raw_period .* period_angle
     period_shift = mod.(raw_period, op.nfp)
 
     # Adding 0.0 normalizes -0.0 to +0.0 so planes at 0 and 2π deduplicate identically
-    φ_key = round.(φ_in_period; digits=12) .+ 0.0
-    unique_plane_indices = unique(i -> φ_key[i], eachindex(φ))
-    unique_φ = φ_in_period[unique_plane_indices]
+    ϕ_key = round.(ϕ_in_period; digits=12) .+ 0.0
+    unique_plane_indices = unique(i -> ϕ_key[i], eachindex(ϕ))
+    unique_ϕ = ϕ_in_period[unique_plane_indices]
 
     # Evaluate Cartesian (χ, ∇χ) on the unique planes only
-    plane_targets = [SVector(r * cos(p), r * sin(p), z) for r in R, p in unique_φ, z in Z]
+    plane_targets = [SVector(r * cos(p), r * sin(p), z) for r in R, p in unique_ϕ, z in Z]
     cart_fields, plane_regions = _vacuum_field_3d_cartesian(source, vec(plane_targets))
     cart_fields = reshape(cart_fields, 4, size(cart_fields, 2), size(plane_targets)...)
     plane_regions = reshape(plane_regions, size(plane_targets))
 
-    # Reconstruct the full R × φ × Z tensor grid by Bloch-rotating each unique plane into its target field period
-    nR, nφ, nZ = length(R), length(φ), length(Z)
+    # Reconstruct the full R × ϕ × Z tensor grid by Bloch-rotating each unique plane into its target field period
+    nR, nϕ, nZ = length(R), length(ϕ), length(Z)
     num_rhs = size(flux_mat, 2)
-    χ = zeros(nR * nφ * nZ, num_rhs)
-    B_R = zeros(nR * nφ * nZ, num_rhs)
-    B_φ = zeros(nR * nφ * nZ, num_rhs)
-    B_Z = zeros(nR * nφ * nZ, num_rhs)
-    region = zeros(Int8, nR, nφ, nZ)
+    χ = zeros(nR * nϕ * nZ, num_rhs)
+    B_R = zeros(nR * nϕ * nZ, num_rhs)
+    B_φ = zeros(nR * nϕ * nZ, num_rhs)
+    B_Z = zeros(nR * nϕ * nZ, num_rhs)
+    region = zeros(Int8, nR, nϕ, nZ)
 
-    linear_idx = LinearIndices((nR, nφ, nZ))
-    plane_lookup = [findfirst(j -> φ_key[unique_plane_indices[j]] == φ_key[i_φ], eachindex(unique_plane_indices)) for i_φ in 1:nφ]
+    linear_idx = LinearIndices((nR, nϕ, nZ))
+    plane_lookup = [findfirst(j -> ϕ_key[unique_plane_indices[j]] == ϕ_key[i_ϕ], eachindex(unique_plane_indices)) for i_ϕ in 1:nϕ]
 
-    for i_Z in 1:nZ, i_φ in 1:nφ, i_R in 1:nR
-        i_unique = plane_lookup[i_φ]
-        region[i_R, i_φ, i_Z] = plane_regions[i_R, i_unique, i_Z]
+    for i_Z in 1:nZ, i_ϕ in 1:nϕ, i_R in 1:nR
+        i_unique = plane_lookup[i_ϕ]
+        region[i_R, i_ϕ, i_Z] = plane_regions[i_R, i_unique, i_Z]
         _synthesize_cylindrical!(
             χ,
             B_R,
             B_φ,
             B_Z,
             view(cart_fields, :, :, i_R, i_unique, i_Z),
-            linear_idx[i_R, i_φ, i_Z],
+            linear_idx[i_R, i_ϕ, i_Z],
             source,
-            Float64(unique_φ[i_unique]),
-            period_shift[i_φ]
+            Float64(unique_ϕ[i_unique]),
+            period_shift[i_ϕ]
         )
     end
 
     return (;
-        χ=reshape(χ, nR, nφ, nZ, num_rhs),
-        B_R=reshape(B_R, nR, nφ, nZ, num_rhs),
-        B_φ=reshape(B_φ, nR, nφ, nZ, num_rhs),
-        B_Z=reshape(B_Z, nR, nφ, nZ, num_rhs),
+        χ=reshape(χ, nR, nϕ, nZ, num_rhs),
+        B_R=reshape(B_R, nR, nϕ, nZ, num_rhs),
+        B_φ=reshape(B_φ, nR, nϕ, nZ, num_rhs),
+        B_Z=reshape(B_Z, nR, nϕ, nZ, num_rhs),
         region
     )
 end

@@ -1,7 +1,7 @@
 # Off-surface 2D vacuum field evaluation from Green's representation formula on the plasma boundary:
-#   χ(R, Z) = (σ / 4π) ∮ dθ′ [D χ′ - K b̃′]
-# where σ = +1 outside the plasma and -1 inside, b̃ = R |∂_θ x| B·n̂ (outward normal n̂), and fields carry
-# e^{i(mθ - nφ)} so B_φ = -i n χ / R on φ = 0.
+#   χ(R, Z) = (σ / 4π) ∮ dθ′ [D χ′ - K b′]
+# where σ = +1 outside the plasma and -1 inside, normal-flux density b = R |∂_θ x| B·n̂ (outward normal n̂),
+# and fields carry e^{i(mθ - nϕ)} so B_φ = -i n χ / R on ϕ = 0.
 # Beyond NEAR_GAP node spacings we use periodic trapezoid; below NEAR_GAP we use sinh-graded Gauss on ±NEAR_WINDOW
 # intervals + GL8 elsewhere; below _NEAR_ZONE (Utilities.jl) degree-_LINE_ORDER normal-line interpolation anchored at
 # the exact surface limit.
@@ -31,7 +31,7 @@ function _vacuum_field_operator_2d(inputs::VacuumInput; n::Int, compute_Iv::Bool
     chi_ext ./= -(2π)^2
     chi_int ./= -(2π)^2
 
-    # b̃ = Σ_m Φ_m e^{i(mθ - nζ)} / (2π)², matching the RHS projected by the solve (χ = chi_ext * Φ)
+    # Normal-flux density b = Σ_m Φ_m e^{i(mθ - nζ)} / (2π)², matching the RHS projected by the solve (χ = chi_ext * Φ)
     flux_basis = Matrix(ft.basis') ./ (2π)^2
     return VacuumFieldOperator([n], 1, plasma_surf, flux_basis, chi_ext, chi_int)
 end
@@ -39,8 +39,8 @@ end
 """
     _FieldSource2D
 
-2D plasma boundary with its surface potential `χ` and normal flux `b̃`, pre-evaluated at the boundary nodes and
-8-point Gauss–Legendre panel nodes for repeated target evaluation. Density arrays are stored `num_rhs × mtheta`
+2D plasma boundary with its surface potential `χ` and normal-flux density `b`, pre-evaluated at the boundary nodes
+and 8-point Gauss–Legendre panel nodes for repeated target evaluation. Density arrays are stored `num_rhs × mtheta`
 (and `num_rhs × 8 × mtheta`) for contiguous column views.
 """
 struct _FieldSource2D{C<:PlasmaGeometry}
@@ -86,7 +86,7 @@ function _FieldSource2D(curve::PlasmaGeometry, region_sign::Real, chi_nodal::Abs
 end
 
 """
-Accumulate `weight * (D χ - K b̃, ∂_R(…), ∂_Z(…))` for every RHS column into `acc` (`3 × num_rhs`).
+Accumulate `weight * (D χ - K b, ∂_R(…), ∂_Z(…))` for every RHS column into `acc` (`3 × num_rhs`).
 """
 @inline function _accumulate_2d_kernel!(acc, weight, kernel_vals, chi_vals, b_vals)
     K, dK_dR, dK_dZ, D, dD_dR, dD_dZ = kernel_vals
@@ -171,7 +171,7 @@ end
     _surface_limit_2d!(out, source, θ, chi_buf, dchi_buf, b_buf)
 
 Evaluate the exact one-sided boundary limit `(χ, B_R, B_Z)` at angle `θ` into `out` (`3 × num_rhs`).
-Uses `B = B_n n̂ + B_t t̂` with `B_n = b̃ / (R |∂_θ x|)`, `B_t = ∂_θ χ / |∂_θ x|`, outward normal
+Uses `B = B_n n̂ + B_t t̂` with `B_n = b / (R |∂_θ x|)`, `B_t = ∂_θ χ / |∂_θ x|`, outward normal
 `n̂ = (Z_θ, -R_θ) / |∂_θ x|`, and unit tangent `t̂ = (R_θ, Z_θ) / |∂_θ x|`.
 """
 function _surface_limit_2d!(
@@ -249,7 +249,7 @@ end
 """
     _vacuum_field_2d(ext_source, int_source, n, R, Z; targets=nothing) -> (; χ, B_R, B_Z, B_φ, region)
 
-Evaluate 2D complex harmonics `(χ, B_R, B_Z, B_φ)` on `φ = 0` at targets `(R, Z)`, threaded over target chunks.
+Evaluate 2D complex harmonics `(χ, B_R, B_Z, B_φ)` on `ϕ = 0` at targets `(R, Z)`, threaded over target chunks.
 Each target is classified into plasma interior (`region = 0`) or exterior (`region = 1`) and evaluated against
 the corresponding source (zero if that source is `nothing`).
 """

@@ -86,8 +86,9 @@ end
 
 Calling a field returns `(; B_R, B_φ, B_Z, region)` `[T]` in machine coordinates (`region = 0` inside `psilim`, `1` outside),
 while [`harmonics`](@ref GeneralizedPerturbedEquilibrium.PerturbedEquilibrium.harmonics) returns complex amplitudes
-∝ `exp(i(mθ − nϕ))` on `ϕ = 0` (`ϕ = −helicity·φ`, `helicity = bt_sign·ip_sign`, `B_φ = −helicity·B_ϕ`, synthesized at `φ` as
-`Re[X·e^{in·helicity·φ}]`). Fields on the same control surface add, and
+∝ `exp(i(mθ − nϕ))` on `ϕ = 0` (`ϕ = −helicity·φ`, `helicity = bt_sign·ip_sign`) with `B_ϕ` along internal `ϕ`
+(`B_φ = −helicity·B_ϕ`, synthesized at `φ` as `Re[X·e^{in·helicity·φ}]`; `gpec.h5` stores `PerturbedFields/*/B_phi` along
+laboratory `φ`). Fields on the same control surface add, and
 [`perturbed_field_operators`](@ref GeneralizedPerturbedEquilibrium.PerturbedEquilibrium.perturbed_field_operators) caches the
 2D no-wall operators ([Off-Surface Vacuum Field Evaluation](@ref)) on `resp` across forcings.
 
@@ -220,11 +221,11 @@ f([2.3, 2.4], [0.0, 0.5], [0.0, 0.1])          # (; B_R, B_φ, B_Z, region)
 | `PerturbedEquilibrium/Energies/toroidal_torque` | the boundary-response torque ``T_\phi``; for a matched result, the torque absorbed in the resistive layers, the sum over surfaces of each layer's dissipation ``\propto \operatorname{Im}\Delta_\pm \lvert d_\pm\rvert^2`` | N·m |
 | `PerturbedEquilibrium/TorqueResponse/psi`, `m`, `n`, `T_xe`, `T_source`, `T_applied`, `total_torque` | the torque response matrices of a kinetic forward solve and their contraction with the run's forcing | N·m/T², N·m |
 | `PerturbedFields/R`, `Z`, `region`, `n`, `helicity`, `flux` | off-surface grid coordinates, plasma/vacuum mask (`0` inside `psilim`, `1` outside), toroidal mode numbers, helicity, and control-surface plasma flux harmonics | m (`R`, `Z`), Wb (`flux`) |
-| `PerturbedFields/{Plasma,Coil,Total}/B_R`, `B_Z`, `B_phi` | complex off-surface field harmonics `[nR × nZ × nn]` on `ϕ = 0` (`B_phi` along `ϕ = −helicity·φ`) | T |
-| `PerturbedFields/Equilibrium/B_R`, `B_Z`, `B_phi` | real axisymmetric equilibrium field `[nR × nZ]` (`B_phi` along `ϕ`) | T |
+| `PerturbedFields/{Plasma,Coil,Total}/B_R`, `B_Z`, `B_phi` | complex off-surface field harmonics `[nR × nZ × nn]` on `ϕ = 0` (`B_phi = −helicity·B_ϕ` along laboratory `φ`) | T |
+| `PerturbedFields/Equilibrium/B_R`, `B_Z`, `B_phi` | real axisymmetric equilibrium field `[nR × nZ]` (`B_phi` along laboratory `φ`) | T |
 | `PerturbedFields/Points/R`, `Z`, `region`, `{Plasma,Coil,Total,Equilibrium}/B_*` | the same coordinates, mask, and field harmonics at scattered target points | m, T |
 | `PerturbedFields/Operator/n`, `plasma_R`, `plasma_Z`, `flux_basis`, `chi_ext` | cached 2D no-wall vacuum boundary nodes and operators used by `read_perturbed_field` | m (`plasma_*`), 1/m (`chi_ext`) |
-| `PerturbedFields/Singular/rational_index`, `rational_m`, `rational_n`, `rational_psi`, `resonant_current`, `flux`, `B_R`, `B_Z`, `B_phi`, `Points/B_*` | per-rational-surface shielding current sheets and their off-surface harmonic fields `[nR × nZ × nrow]` | A (`resonant_current`), Wb (`flux`), T (`B_*`) |
+| `PerturbedFields/Singular/rational_index`, `rational_m`, `rational_n`, `rational_psi`, `resonant_current`, `flux`, `B_R`, `B_Z`, `B_phi`, `Points/B_*` | per-rational-surface shielding current sheets and their off-surface harmonic fields `[nR × nZ × nrow]` (`B_phi` along laboratory `φ`) | A (`resonant_current`), Wb (`flux`), T (`B_*`) |
 
 The `Analysis` module plots these; see [Analysis](analysis.md).
 `SingularCoupling/` quantities are indexed by rational-surface index, since with several n one q value can host several resonances; `rational_psi` and `rational_q` are attached to that axis as HDF5 dimension scales, so plotting against either is direct (`read(g["rational_q"])` in Julia, `dset.dims[0]["q_rational"]` through `h5py`).
@@ -237,7 +238,7 @@ The equilibrium is axisymmetric, so different n never couple: ``\Lambda``, ``L``
 
 For comparisons with Fortran `vbrzphi` and `vvbrzphi`, [`control_surface_flux`](@ref GeneralizedPerturbedEquilibrium.PerturbedEquilibrium.control_surface_flux)
 gives the response and forcing fluxes, which `Vacuum.vacuum_field` evaluates with the same operators; a Fortran field
-file holds `(B_R, B_Z, −B_ϕ)` of GPEC's harmonics, complex conjugated when the helicity is positive. Driven by the same
+file holds `(B_R, B_Z, −B_ϕ) = (B_R, B_Z, helicity·B_φ)` of GPEC's `harmonics` (`B_ϕ` internal) and `gpec.h5` (`B_phi = B_φ` laboratory), complex conjugated when the helicity is positive. Driven by the same
 control-surface flux, the two codes agree to ~1e-5 of the peak field beyond about five grid spacings from the surface;
 nearer the surface Fortran's finite-difference evaluation is off by up to the field itself, while GPEC's stays accurate
 down to the surface.
