@@ -66,10 +66,8 @@ eulerlagrange_tolerance = 1e-10 # Relative tolerance for ODE integration of Eule
 save_interval = 1              # Save every Nth ODE step (1=all). Always saves near rational surfaces.
 
 [ForcingTerms]
-forcing_data_format = "coil"            # Format: "ascii", "hdf5", or "coil" (Biot-Savart from 3D wires)
 machine = "d3d"                         # Geometry prefix; resolves to bundled coil_geometries/d3d_*.dat
 mtheta_coil = 480                       # Poloidal grid for boundary B·n̂ evaluation
-nzeta_coil = 32                         # Toroidal grid (0 = auto = 32·n)
 
 [[ForcingTerms.coil_set]]
 name = "c"                              # Coil set; resolves to coil_geometries/d3d_c.dat (DIII-D C-coil, 6 coils)
@@ -91,10 +89,3 @@ nutype = "harmonic"                     # Collision operator
 f0type = "maxwellian"                   # Equilibrium distribution
 atol_pitch = 1e-9                       # Absolute tolerance for the pitch integration (median-normalized kernel)
 axis_validity_suppression = true        # Suppress kinetic terms inside the near-axis orbit-width validity limit
-
-# Uncomment to evaluate off-surface perturbed, coil, total, equilibrium, and resonant-sheet fields on an R–Z grid
-# [PerturbedFields]
-# parts = ["plasma", "coil", "total", "equilibrium"] # Field parts to write under PerturbedFields/{Plasma,Coil,Total,Equilibrium}
-# nR = 128                                           # Grid points in R
-# nZ = 128                                           # Grid points in Z
-# singular_surfaces = true                           # Also evaluate resonant shielding current sheets under PerturbedFields/Singular

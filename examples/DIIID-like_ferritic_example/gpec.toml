@@ -1,0 +1,47 @@
+# DIII-D-like H-mode equilibrium — n=1 ideal perturbed equilibrium driven by magnetic material and ThinCurr currents.
+# Free-boundary (nowall) response to two synthetic sources outboard of the plasma, written by make_sources.jl:
+# three saturated ferritic boxes at R = 2.38 m a quarter turn apart, and a tilted 1 kA current loop in the ThinCurr
+# plot-file layout. Each is a forcing source of its own, recorded beside the total. Regression fixture
+# diiid_ferritic_n1.
+
+[Equilibrium]
+eq_filename = "../DIIID-like_ideal_example/TkMkr_D3Dlike_Hmode.geqdsk" # Path to equilibrium file
+eq_type = "efit"               # Type of the input 2D equilibrium file
+jac_type = "hamada"            # Coordinate system (hamada, pest, boozer, equal_arc, park, custom)
+grid_type = "core_edge_packed" # Radial grid packing type
+psilow = 0.01                  # Lower limit of normalized poloidal flux
+psihigh = 0.99                 # Upper limit of normalized poloidal flux
+mpsi = 128                     # Number of radial grid intervals
+mtheta = 256                   # Number of poloidal grid points
+
+[ForceFreeStates]
+vac_flag = true                # Compute plasma, vacuum, and total energies for free-boundary modes
+nn = 1                         # Toroidal mode number, or consecutive numbers as a list
+delta_mlow = 8                 # Expands lower bound of Fourier harmonics
+delta_mhigh = 8                # Expands upper bound of Fourier harmonics
+mtheta_vacuum = 512            # Number of points used in splines over poloidal angle at the plasma-vacuum interface
+integrator = "Forward"         # Integration formalism, whose numerical settings are its own section
+truncate_at_rational_offset = true # Truncate at (last_rational_q + rational_offset_fraction)/n — TRUE for diverted equilibria (q → ∞ at separatrix)
+
+# Numerical settings of the forward integrator
+[Forward]
+eulerlagrange_tolerance = 1e-10 # Relative tolerance for ODE integration of Euler-Lagrange equations
+
+[ForcingTerms]
+mtheta_coil = 480              # Poloidal grid for boundary B·n̂ evaluation
+nzeta_coil = 256               # Toroidal grid for boundary B·n̂ evaluation, finer than the default to resolve the plates 9 cm from it
+
+[[ForcingTerms.magnetic_material]]
+name = "plates"                # Set to read from the geometry file
+h5_file = "plates.h5"          # magnetic_material/<name>/ geometry
+saturation_field = 1.6         # μ₀M_s, in tesla
+fill_fraction = 0.8            # Magnetic fraction of each element's volume
+
+[[ForcingTerms.thincurr]]
+name = "loop"                  # Source identifier
+h5_file = "loop_currents.h5"   # ThinCurr plot file
+tags = ["J"]                   # Cell-centred current fields, summed
+ip_sign = 1                    # Plasma-current sign of the frame the currents are in
+
+[PerturbedEquilibrium]
+compute_singular_coupling = true # Compute singular layer coupling metrics

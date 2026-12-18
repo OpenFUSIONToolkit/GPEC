@@ -84,7 +84,7 @@ include("display_check.jl")
 
         @testset "Caching, null control, regions and 3D synthesis" begin
             @test PE.perturbed_field_operators(resp) === ops && haskey(resp.field_operators, ffs.control.mtheta_vacuum)
-            rmp_file = RMPField(joinpath(dir, "forcing.dat"); format="ascii")
+            rmp_file = ForcingField(joinpath(dir, "forcing.dat"); format="ascii")
             @test harmonics(perturbed_field(perturbed_equilibrium(resp, 2.0 * rmp_file; verbose=false)).plasma, grid).B_R ≈ 2 .* harmonics(δB.plasma, grid).B_R rtol = 1e-10
             δB0 = perturbed_field(perturbed_equilibrium(resp, 0.0 * rmp_file; verbose=false))
             @test all(H0 -> all(iszero, H0.B_R) && all(iszero, H0.B_Z) && all(iszero, H0.B_ϕ), (harmonics(δB0.plasma, grid), harmonics(δB0.total, grid)))
@@ -152,8 +152,8 @@ include("display_check.jl")
         panes(name, Z, I) =
             Dict{String,Any}("name" => name, "source" => "window_pane", "n_coils" => 6, "rz_corners" => [[1.5, Z[1]], [1.5, Z[2]]], "gap_fraction" => 0.15, "currents" => I)
         coils = [panes("upper", (0.05, 0.45), [1000.0, 500, -500, -1000, -500, 500]), panes("lower", (-0.45, -0.05), [1000.0, 0, -1000, -1000, 0, 1000])]
-        rmp = RMPField(coils; mtheta_coil=64, nzeta_coil=32)
-        pe_c = perturbed_equilibrium(resp, rmp; verbose=false)
+        field = ForcingField(coils; mtheta_coil=64, nzeta_coil=32)
+        pe_c = perturbed_equilibrium(resp, field; verbose=false)
         δC = perturbed_field(pe_c)
 
         @testset "Coil, interior inversion and boundary continuity" begin
@@ -189,7 +189,7 @@ include("display_check.jl")
 
             pts_in = [PE._rz(eq, ψ, t) for (ψ, t) in ((0.35, 0.1), (0.55, 0.37), (0.72, 0.81))]
             check_div_curl(δC.total, first.(pts_in), last.(pts_in); curl=false, tol=3e-3)
-            pe_reg = perturbed_equilibrium(resp, RMPField(pe.forcing_modes); regularization_width=0.05, verbose=false)
+            pe_reg = perturbed_equilibrium(resp, ForcingField(pe.forcing_modes); regularization_width=0.05, verbose=false)
             pts_q2 = [PE._rz(eq, resp.rational_psi[1] + 2e-3, t) for t in (0:7) ./ 8]
             check_div_curl(perturbed_field(pe_reg).total, first.(pts_q2), last.(pts_q2); curl=false, tol=2e-3)
         end
@@ -213,7 +213,7 @@ include("display_check.jl")
 
         @testset "Multi-n modes and summed coil sources" begin
             hoop(name) = [Dict{String,Any}("name" => name, "source" => "pf_hoop", "radius" => 1.5, "height" => 0.2, "currents" => [1e3], "tiltx" => [4.0])]
-            rmp_t, rmp_t2 = RMPField(hoop("hoop1"); mtheta_coil=64, nzeta_coil=32), RMPField(hoop("hoop2"); mtheta_coil=64, nzeta_coil=32)
+            rmp_t, rmp_t2 = ForcingField(hoop("hoop1"); mtheta_coil=64, nzeta_coil=32), ForcingField(hoop("hoop2"); mtheta_coil=64, nzeta_coil=32)
             ffs_mn = solve(ForceBalanceProblem(ffs.equil; nn=1:2, mtheta_vacuum=32, delta_mlow=0, delta_mhigh=0, vac_flag=true), Forward())
             resp_mn = plasma_response(ffs_mn; compute_singular_coupling=true)
             pe_single, pe_sum = perturbed_equilibrium(resp_mn, rmp_t; verbose=false), perturbed_equilibrium(resp_mn, 0.5 * rmp_t + 0.5 * rmp_t2; verbose=false)

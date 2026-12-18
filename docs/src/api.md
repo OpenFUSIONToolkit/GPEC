@@ -10,11 +10,10 @@ eq   = PlasmaEquilibrium("input.geqdsk"; jac_type="hamada", kinetic_file="kineti
 ffs  = solve(eq, Riccati(); nn=1, delta_mlow=8, delta_mhigh=8, vac_flag=true)           # [ForceFreeStates]: Riccati, no wall, for the response below
 ls   = solve(LocalStabilityProblem(eq; alpha_boundary_scan=true), Ballooning())          # [LocalStability]
 resp = plasma_response(ffs; compute_singular_coupling=true)                               # [PerturbedEquilibrium]
-pe   = perturbed_equilibrium(resp, RMPField("coils.dat"))                                 #   with the [ForcingTerms] drive
+pe   = perturbed_equilibrium(resp, ForcingField("coils.dat"))                                 #   with the [ForcingTerms] drive
 δB   = perturbed_field(pe; singular_surfaces=true)                                        # [PerturbedFields]
 kf   = kinetic_torque(pe, KineticForcesControl())                                         # [KineticForces]
-ef   = error_fields(resp, pe.coil_sets, ForcingTerms.CoilConfig(ft_ctrl);                  # [ErrorFields]; ft_ctrl: the [ForcingTerms] control
-                    tolerances=ErrorFields.read_tolerance_toml("tolerances.toml"))
+ef   = error_fields(pe; tolerances=ErrorFields.read_tolerance_toml("tolerances.toml"))   # [ErrorFields]
 tear = solve(TearingProblem(ffs), SLAYERModel(); config=TearingConfig())                  # [Tearing]
 
 save_to_hdf5("gpec.h5", ffs; local_stability=ls)
@@ -30,11 +29,11 @@ foreach(r -> save_to_hdf5("gpec.h5", r), (pe, δB, kf, ef, tear))
 | ForceFreeStates | `[ForceFreeStates]` + `[Forward]`, `[Riccati]` or `[Galerkin]` | `solve(ForceBalanceProblem(eq; ...), Forward() \| Riccati() \| Galerkin())` | `ForceFreeStatesResult` |
 | LocalStability | `[LocalStability]` + `[Ballooning]` | `solve(LocalStabilityProblem(eq; ...), Ballooning(; ...))` | `LocalStabilityResult` |
 | Match | `[Match]` + `[GGJ]` or `[CCC]` | `solve(MatchProblem(ffs; ...), GGJModel() \| CCCModel())` | `ForceFreeStatesResult` with `closure == :matched` |
-| Drive | `[ForcingTerms]` | `RMPField(ft_ctrl)` (a `ForcingTermsControl`), `RMPField(file)`, `RMPField(modes)` | `RMPField` |
-| PerturbedEquilibrium | `[PerturbedEquilibrium]` | `plasma_response(ffs; ...)`, then `perturbed_equilibrium(resp, rmp; ...)` | `PlasmaResponse`, `PerturbedEquilibriumState` |
+| Drive | `[ForcingTerms]` | `ForcingField(ft_ctrl)` (a `ForcingTermsControl`), `ForcingField(file)`, `ForcingField(modes)`, `ForcingField(coil_sets)`, `ForcingField(materials)`, `ForcingField(read_thincurr(path; ip_sign))` | `ForcingField` |
+| PerturbedEquilibrium | `[PerturbedEquilibrium]` | `plasma_response(ffs; ...)`, then `perturbed_equilibrium(resp, field; ...)` | `PlasmaResponse`, `PerturbedEquilibriumState` |
 | PerturbedFields | `[PerturbedFields]` | `perturbed_field(pe; ...)` | `PerturbedField` |
 | KineticForces | `[KineticForces]` | `kinetic_torque(pe, KineticForcesControl(; ...))` | `KineticForcesResult` |
-| ErrorFields | `[ErrorFields]` | `error_fields(resp, pe.coil_sets, CoilConfig(...); ...)` | `ErrorFieldsResult` |
+| ErrorFields | `[ErrorFields]` | `error_fields(pe; ...)` | `ErrorFieldsResult` |
 | Tearing | `[Tearing]` + `[SLAYER]`, `[GGJ]` or `[CCC]` | `solve(TearingProblem(ffs; ...), SLAYERModel() \| GGJModel() \| CCCModel(); config=TearingConfig(...))` | `TearingResult` |
 
 The [Workflow](workflow.md) page describes what each stage computes; the module pages document the keywords, which are the deck keys of the matching section.
@@ -90,11 +89,11 @@ Each save records in `Input/gpec_toml_raw` the deck sections that state the prob
 
 ```bash
 ./gpec gpec.h5                 # main(["gpec.h5"]) in Julia
-./gpec gpec.h5 --coil-source coils
 ```
 
-A coil run is replayed either from the stored deck coil configuration (`--coil-source forcing-modes`, the default, which needs the original geometry files) or from the coil geometry stored under `Input/RawInputs/Coils/` (`--coil-source coils`, which needs no original files and allows the equilibrium to be overridden).
-A forcing file is replayed from its raw contents under `Input/RawInputs/ForcingTerms/`, and a forcing no deck can state (a weighted field, a spectrum or a sum) from the control-surface modes the save records.
+Every forcing source is replayed under its own name.
+Coil sets the deck states are rebuilt from the geometry stored under `Input/RawInputs/Coils/`, so no original files are needed and the equilibrium may be overridden.
+Every other source is replayed from what `Input/RawInputs/ForcingTerms/<source>/` records for it: a forcing file's raw contents, renormalized against the replay's equilibrium, or the control-surface modes of anything else (a material set, a weighted field, a spectrum).
 
 ## Equilibrium and kinetic profiles
 
@@ -110,16 +109,16 @@ The `kinetic_file` (and, for HDF5, `kinetic_group`) keyword reads the kinetic pr
 
 ## Combining forcing sources
 
-`RMPField`s form a vector space: `+`, `-` and scalar `*` build lazy linear combinations that compute nothing until `perturbed_equilibrium` materializes them, and because the response is linear in the forcing, driving with a combination equals combining the materialized fields; a complex scalar phase-rotates a source.
+`ForcingField`s form a vector space: `+`, `-` and scalar `*` build lazy linear combinations that compute nothing until `perturbed_equilibrium` materializes them, and because the response is linear in the forcing, driving with a combination equals combining the materialized fields; a complex scalar phase-rotates a source.
 
 ```julia
-nominal    = RMPField("nominal_efc.dat")
-weld_field = RMPField("weld_fields.h5")
+nominal    = ForcingField("nominal_efc.dat")
+weld_field = ForcingField("weld_fields.h5")
 pe = perturbed_equilibrium(resp, 2.0 * nominal + 0.5 * weld_field)
 ```
 
 This is the substrate for error-field workflows: build per-unit sources (a coil set per ampere, a displacement field per millimetre), then assemble physical cases by weighting and summing, with one `plasma_response` serving every combination.
-`RMPField(modes)` wraps a control-surface spectrum computed elsewhere, in the unit-norm ``\Phi_x`` convention, as a leaf.
+`ForcingField(modes)` wraps a control-surface spectrum computed elsewhere, in the unit-norm ``\Phi_x`` convention, as a leaf.
 The weights are linear-combination coefficients, not physical amplitudes: a coil set with a failed conductor is `nominal - failed_coil`, not `0.9 * nominal`.
 
 ## Choosing an integrator
@@ -150,7 +149,7 @@ A matched result drives a perturbed equilibrium like an ideal one, provided the 
 ```julia
 ffs = solve(eq, Riccati(); nn=1, vac_flag=true)
 matched = solve(MatchProblem(ffs), CCCModel())        # layer inputs (η, ρ, rotation, Q*) from the equilibrium's kinetic profiles
-pe = perturbed_equilibrium(plasma_response(matched), RMPField("coils.dat"))
+pe = perturbed_equilibrium(plasma_response(matched), ForcingField("coils.dat"))
 pe.penetrated_area_weighted_field, pe.island_half_width_asymptotic, pe.toroidal_torque
 ```
 
@@ -181,6 +180,25 @@ ls = solve(problem, Ballooning(; n_scan=64); verbose=false)
 ls.psi, ls.D_I, ls.D_R, ls.ballooning_Delta_prime     # profiles on the equilibrium ψ grid
 ls.ballooning_psi, ls.alpha, ls.alpha_critical        # the ballooning boundary, NaN outside its scan window
 ```
+
+## Threading and parallel scans
+
+By default (`threading_enabled() == true`), GPEC uses Julia's threads internally for single-run speedups when started with `-t N`. Inside GPEC's internal threaded loops, BLAS is automatically pinned to 1 thread to prevent oversubscription while leaving serial sections (such as large matrix factorizations) free to use your configured BLAS thread count.
+When parallelizing an outer parameter scan or equilibrium sweep across Julia threads (`Threads.@threads` or `Threads.@spawn`) or MPI ranks, disable GPEC's internal threading so cores are not oversubscribed (both `with_threading(false)` and `set_threading!(false)` also pin BLAS to 1 thread by default via `serial_blas=!enabled`; note that the serial-BLAS pin is process-wide because OpenBLAS thread counts apply to the whole process, even when triggered from task-scoped `with_threading(false)` or an internal threaded loop):
+
+```julia
+# Outer-threaded scan: disable GPEC's internal threading per task (also pins BLAS to 1 thread)
+Threads.@threads for p in parameters
+    with_threading(false) do
+        solve(eq, Riccati(); nn=1, rational_offset_fraction=p)
+    end
+end
+
+# MPI / multi-process scan: disable GPEC internal threading (and pin BLAS to 1 thread) globally
+set_threading!(false)
+```
+
+For multi-threaded Julia scans, keeping `OPENBLAS_NUM_THREADS=1` in the environment is still good practice; write each case's HDF5 output to its own file path, and avoid process-global `cd` or `redirect_stdio` (use `Logging.with_logger` per task instead). See [`with_threading`](@ref GeneralizedPerturbedEquilibrium.Utilities.with_threading), [`set_threading!`](@ref GeneralizedPerturbedEquilibrium.Utilities.set_threading!), and [`threading_enabled`](@ref GeneralizedPerturbedEquilibrium.Utilities.threading_enabled).
 
 ## Entry points
 

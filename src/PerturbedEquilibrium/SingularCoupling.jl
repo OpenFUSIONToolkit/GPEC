@@ -323,112 +323,106 @@ function build_coupling_operators!(resp::PlasmaResponse; verbose::Bool=false)
     resp.C_coeffs = C_coeffs
 
     # Rows are independent (own vacuum solve, disjoint output row), so thread them; a surface can own several rows
-    # at integer q, so never write per-surface state. BLAS is pinned to one thread and restored in `finally`.
+    # at integer q, so never write per-surface state.
     nstep = solution.step
     # ξ′ evaluation preference: the ideal EL relation, or the interpolated stored RHS for kinetic runs.
     use_el = mats.kinetic === nothing
-    _blas_nthreads = BLAS.get_num_threads()
-    BLAS.set_num_threads(1)
-    try
-        Threads.@threads :static for row in 1:length(resonant_pairs)
-            (s, nn) = resonant_pairs[row]
-            sing_surf = ffs.surfaces[s]
-            m_res = round(Int, sing_surf.q * nn)
+    Utilities.@gpec_threads for row in 1:length(resonant_pairs)
+        (s, nn) = resonant_pairs[row]
+        sing_surf = ffs.surfaces[s]
+        m_res = round(Int, sing_surf.q * nn)
 
-            resnum = findfirst(j -> resp.m_modes[j] == m_res && resp.n_modes[j] == nn, 1:numpert_total)
-            if resnum === nothing
-                @warn "Could not find index for resonant mode (m=$m_res, n=$nn)" maxlog = 1
-                continue
-            end
-
-            # Surface inductance at this surface for this n (once per pair)
-            L_surf = calc_surface_inductance(equil, sing_surf.psifac, mtheta, mlow:mhigh, nn)
-
-            # Only the (m_res, m_res) diagonal element is needed for singflx
-            m_idx = m_res - mlow + 1
-            L_mm = L_surf[m_idx, m_idx]
-
-            j_c = compute_current_density(equil, sing_surf.psifac)
-            area = compute_surface_area(equil, sing_surf.psifac)
-            # shear = n·q′/q (Fortran gpout_resp); abs(nn) only sets the sign of C_island_width_sq, not the width.
-            shear = abs(nn) * sing_surf.q1 / sing_surf.q
-
-            # The inner layer's penetrated area-weighted field contracts with C_coeffs like the outer solution.
-            if have_penetrated && s <= size(ffs.penetrated_area_weighted_field, 1)
-                resp.C_penetrated_area_weighted_field[row, :] = transpose(C_coeffs) * @view(ffs.penetrated_area_weighted_field[s, :])
-            end
-
-            # Δ_mn is the ∂b^ψ/∂ψ jump, stored over 2π·χ₁; j_c carries the surface Jacobian weighting of the current;
-            # resonant flux/area is a coordinate-invariant field in T [Park 2008; Pharr 2026]. Fortran gpout_resp, except the
-            # flux is the applied one the shielding current cancels, −L·fkaxmn, not the current's own flux:
-            # resonant area-weighted field = singflx/area, islandhwids = 4·singflx/(2π·shear·q·chi1).
-            function coupling_rows(jump)
-                resonant_current = jump .* (-j_c / (twopi * m_res))
-                singflx = (-L_mm / (twopi * nn)) .* resonant_current
-                island_width_sq = abs(shear) > 1e-10 ? (4.0 / (twopi * shear * sing_surf.q * chi1)) .* singflx : zero(singflx)
-                return (; delta_mn=jump ./ (twopi * chi1), resonant_current, resonant_area_weighted_field=singflx ./ area, island_width_sq)
-            end
-            if !matched
-                # Evaluate ∂b^ψ/∂ψ either side of the surface; spot 5e-4 matches the Fortran singfac_min default.
-                spot_psi = 5e-4 / (abs(nn) * abs(sing_surf.q1))
-                lpsi = sing_surf.psifac - spot_psi
-                rpsi = sing_surf.psifac + spot_psi
-
-                # Ξ, Ξ′ at lpsi/rpsi as in Fortran gpeq_sol: unit-edge basis → its stored Ξ′, ideal → EL relation, kinetic → stored Ξ′.
-                if resp.unit_edge_basis
-                    u_l, ud_l = _matched_solution_at(lpsi, resnum, solution, nstep)
-                    u_r, ud_r = _matched_solution_at(rpsi, resnum, solution, nstep)
-                elseif use_el
-                    u_l, ud_l = _el_solution_at(lpsi, resnum, solution, mats, equil, ffs, nstep)
-                    u_r, ud_r = _el_solution_at(rpsi, resnum, solution, mats, equil, ffs, nstep)
-                else
-                    u_l, ud_l = _solution_at(lpsi, sing_surf.psifac, resnum, m_res, nn, solution, equil, nstep)
-                    u_r, ud_r = _solution_at(rpsi, sing_surf.psifac, resnum, m_res, nn, solution, equil, nstep)
-                end
-
-                q1_l = equil.profiles.q_deriv(lpsi)
-                q1_r = equil.profiles.q_deriv(rpsi)
-                singfac_l = m_res - nn * equil.profiles.q_spline(lpsi)
-                singfac_r = m_res - nn * equil.profiles.q_spline(rpsi)
-
-                jump_vec = Vector{ComplexF64}(undef, numpert_total)
-                for k in 1:numpert_total
-                    ck = @view C_coeffs[:, k]
-                    bwp1_l = 2π * im * chi1 * (singfac_l * (transpose(ud_l) * ck) - nn * q1_l * (transpose(u_l) * ck))
-                    bwp1_r = 2π * im * chi1 * (singfac_r * (transpose(ud_r) * ck) - nn * q1_r * (transpose(u_r) * ck))
-                    jump_vec[k] = bwp1_r - bwp1_l
-                end
-
-                rows = coupling_rows(jump_vec)
-                resp.C_delta_mn[row, :] = rows.delta_mn
-                resp.C_resonant_current[row, :] = rows.resonant_current
-                resp.C_resonant_area_weighted_field[row, :] = rows.resonant_area_weighted_field
-                resp.C_island_width_sq[row, :] = rows.island_width_sq
-            end
-            if have_ef
-                # Asymptotic jump −2πi·χ₁·n·q′·(C_R − C_L): the right and left small-solution rows on the edge displacement of each forcing mode
-                # (C from Δ_EF, or from the matched coefficients of Wang et al. 2020, Eqs. 11c–d).
-                rows = coupling_rows((-2π * im * chi1 * nn * sing_surf.q1) .* (transpose(edge_mn) * (small[2s, :] .- small[2s-1, :])))
-                resp.C_delta_mn_asymptotic[row, :] = rows.delta_mn
-                resp.C_resonant_current_asymptotic[row, :] = rows.resonant_current
-                resp.C_resonant_area_weighted_field_asymptotic[row, :] = rows.resonant_area_weighted_field
-                resp.C_island_width_sq_asymptotic[row, :] = rows.island_width_sq
-            end
-
-            resp.rational_psi[row] = sing_surf.psifac
-            resp.rational_area[row] = area
-            resp.rational_q[row] = sing_surf.q
-            resp.rational_m_res[row] = m_res
-            resp.rational_n[row] = nn
-            resp.rational_surface_idx[row] = s
-
-            if verbose && (have_ef || !matched)
-                dp_diag = real((matched ? resp.C_delta_mn_asymptotic : resp.C_delta_mn)[row, resnum])
-                @info "Row $row: q=$(@sprintf("%.3f", sing_surf.q)), ψ=$(@sprintf("%.3f", sing_surf.psifac)), m=$m_res, n=$nn, Δ_mn(diag)=$(@sprintf("%.3e", dp_diag))"
-            end
+        resnum = findfirst(j -> resp.m_modes[j] == m_res && resp.n_modes[j] == nn, 1:numpert_total)
+        if resnum === nothing
+            @warn "Could not find index for resonant mode (m=$m_res, n=$nn)" maxlog = 1
+            continue
         end
-    finally
-        BLAS.set_num_threads(_blas_nthreads)
+
+        # Surface inductance at this surface for this n (once per pair)
+        L_surf = calc_surface_inductance(equil, sing_surf.psifac, mtheta, mlow:mhigh, nn)
+
+        # Only the (m_res, m_res) diagonal element is needed for singflx
+        m_idx = m_res - mlow + 1
+        L_mm = L_surf[m_idx, m_idx]
+
+        j_c = compute_current_density(equil, sing_surf.psifac)
+        area = compute_surface_area(equil, sing_surf.psifac)
+        # shear = n·q′/q (Fortran gpout_resp); abs(nn) only sets the sign of C_island_width_sq, not the width.
+        shear = abs(nn) * sing_surf.q1 / sing_surf.q
+
+        # The inner layer's penetrated area-weighted field contracts with C_coeffs like the outer solution.
+        if have_penetrated && s <= size(ffs.penetrated_area_weighted_field, 1)
+            resp.C_penetrated_area_weighted_field[row, :] = transpose(C_coeffs) * @view(ffs.penetrated_area_weighted_field[s, :])
+        end
+
+        # Δ_mn is the ∂b^ψ/∂ψ jump, stored over 2π·χ₁; j_c carries the surface Jacobian weighting of the current;
+        # resonant flux/area is a coordinate-invariant field in T [Park 2008; Pharr 2026]. Fortran gpout_resp, except the
+        # flux is the applied one the shielding current cancels, −L·fkaxmn, not the current's own flux:
+        # resonant area-weighted field = singflx/area, islandhwids = 4·singflx/(2π·shear·q·chi1).
+        function coupling_rows(jump)
+            resonant_current = jump .* (-j_c / (twopi * m_res))
+            singflx = (-L_mm / (twopi * nn)) .* resonant_current
+            island_width_sq = abs(shear) > 1e-10 ? (4.0 / (twopi * shear * sing_surf.q * chi1)) .* singflx : zero(singflx)
+            return (; delta_mn=jump ./ (twopi * chi1), resonant_current, resonant_area_weighted_field=singflx ./ area, island_width_sq)
+        end
+        if !matched
+            # Evaluate ∂b^ψ/∂ψ either side of the surface; spot 5e-4 matches the Fortran singfac_min default.
+            spot_psi = 5e-4 / (abs(nn) * abs(sing_surf.q1))
+            lpsi = sing_surf.psifac - spot_psi
+            rpsi = sing_surf.psifac + spot_psi
+
+            # Ξ, Ξ′ at lpsi/rpsi as in Fortran gpeq_sol: unit-edge basis → its stored Ξ′, ideal → EL relation, kinetic → stored Ξ′.
+            if resp.unit_edge_basis
+                u_l, ud_l = _matched_solution_at(lpsi, resnum, solution, nstep)
+                u_r, ud_r = _matched_solution_at(rpsi, resnum, solution, nstep)
+            elseif use_el
+                u_l, ud_l = _el_solution_at(lpsi, resnum, solution, mats, equil, ffs, nstep)
+                u_r, ud_r = _el_solution_at(rpsi, resnum, solution, mats, equil, ffs, nstep)
+            else
+                u_l, ud_l = _solution_at(lpsi, sing_surf.psifac, resnum, m_res, nn, solution, equil, nstep)
+                u_r, ud_r = _solution_at(rpsi, sing_surf.psifac, resnum, m_res, nn, solution, equil, nstep)
+            end
+
+            q1_l = equil.profiles.q_deriv(lpsi)
+            q1_r = equil.profiles.q_deriv(rpsi)
+            singfac_l = m_res - nn * equil.profiles.q_spline(lpsi)
+            singfac_r = m_res - nn * equil.profiles.q_spline(rpsi)
+
+            jump_vec = Vector{ComplexF64}(undef, numpert_total)
+            for k in 1:numpert_total
+                ck = @view C_coeffs[:, k]
+                bwp1_l = 2π * im * chi1 * (singfac_l * (transpose(ud_l) * ck) - nn * q1_l * (transpose(u_l) * ck))
+                bwp1_r = 2π * im * chi1 * (singfac_r * (transpose(ud_r) * ck) - nn * q1_r * (transpose(u_r) * ck))
+                jump_vec[k] = bwp1_r - bwp1_l
+            end
+
+            rows = coupling_rows(jump_vec)
+            resp.C_delta_mn[row, :] = rows.delta_mn
+            resp.C_resonant_current[row, :] = rows.resonant_current
+            resp.C_resonant_area_weighted_field[row, :] = rows.resonant_area_weighted_field
+            resp.C_island_width_sq[row, :] = rows.island_width_sq
+        end
+        if have_ef
+            # Asymptotic jump −2πi·χ₁·n·q′·(C_R − C_L): the right and left small-solution rows on the edge displacement of each forcing mode
+            # (C from Δ_EF, or from the matched coefficients of Wang et al. 2020, Eqs. 11c–d).
+            rows = coupling_rows((-2π * im * chi1 * nn * sing_surf.q1) .* (transpose(edge_mn) * (small[2s, :] .- small[2s-1, :])))
+            resp.C_delta_mn_asymptotic[row, :] = rows.delta_mn
+            resp.C_resonant_current_asymptotic[row, :] = rows.resonant_current
+            resp.C_resonant_area_weighted_field_asymptotic[row, :] = rows.resonant_area_weighted_field
+            resp.C_island_width_sq_asymptotic[row, :] = rows.island_width_sq
+        end
+
+        resp.rational_psi[row] = sing_surf.psifac
+        resp.rational_area[row] = area
+        resp.rational_q[row] = sing_surf.q
+        resp.rational_m_res[row] = m_res
+        resp.rational_n[row] = nn
+        resp.rational_surface_idx[row] = s
+
+        if verbose && (have_ef || !matched)
+            dp_diag = real((matched ? resp.C_delta_mn_asymptotic : resp.C_delta_mn)[row, resnum])
+            @info "Row $row: q=$(@sprintf("%.3f", sing_surf.q)), ψ=$(@sprintf("%.3f", sing_surf.psifac)), m=$m_res, n=$nn, Δ_mn(diag)=$(@sprintf("%.3e", dp_diag))"
+        end
     end
 
     # Conform the stored matrices to b̃ space, C̃ = C·R with R = S·A (Pharr 2026); `coupling_flux` keeps the flux-space
@@ -615,12 +609,12 @@ end
 """
     vacuum_resonant_field(pe) -> (; field, island_half_width)
 
-The coils' own resonant field on each rational row, with no plasma response (Fortran `gpout_vsingfld`).
+The forcing's own resonant field on each rational row, with no plasma response (Fortran `gpout_vsingfld`).
 
-  - `field[row]` - the resonant harmonic of the coils' area-weighted normal field on that surface, in T
+  - `field[row]` - the resonant harmonic of the forcing's area-weighted normal field on that surface, in T
   - `island_half_width[row]` - w/2 in ψ_N of the island that field would open
 
-Needs a coil forcing: a spectrum or file forcing is known only on the control surface.
+Needs a forcing with geometry (coils, magnetic material, ThinCurr): a spectrum or file forcing is known only on the control surface.
 """
 function vacuum_resonant_field(pe::PerturbedEquilibriumState)
     resp = pe.response
@@ -634,7 +628,7 @@ function vacuum_resonant_field(pe::PerturbedEquilibriumState)
     for row in eachindex(resp.rational_psi)
         s = resp.rational_surface_idx[row]
         surf = ffs.surfaces[s]
-        modes = get!(() -> first(materialize_forcing_modes(ffs, pe.forcing; preloaded_coil_sets=pe.coil_sets, psi=surf.psifac)), by_surface, s)
+        modes = get!(() -> _total_forcing(first(materialize_forcing_modes(ffs, pe.forcing; preloaded_coil_sets=pe.coil_sets, psi=surf.psifac))), by_surface, s)
         m, n = resp.rational_m_res[row], resp.rational_n[row]
         k = findfirst(mode -> mode.m == m && mode.n == n, modes)
         flux = k === nothing ? zero(ComplexF64) : modes[k].amplitude

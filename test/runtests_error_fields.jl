@@ -263,6 +263,44 @@ include("error_fields_fixture.jl")
             @test maximum(filter(!isnan, small.relative_error)) < maximum(finite)
             @test_throws ArgumentError EF.linearity_check(ctx_plot, plot_sets, snapshot; scales=(0.0,))
 
+            # At n = 2 the taps of sets around the axis are the n-fold elongation and saddle, which drive harmonic 2 at
+            # first order (a rigid motion of a hoop drives it only at second order); a set off the axis keeps rigid taps.
+            rc1 = ctx_plot.rc
+            rc2 = PE.ResonantCoupling(rc1.C, rc1.rational_psi, rc1.rational_q, rc1.rational_m, fill(2, length(rc1.rational_n)),
+                rc1.m_modes, fill(2, length(rc1.n_modes)), rc1.flux_conform)
+            ctx2 = EF.ResonantDriveContext(ctx_plot.equil, rc2, ctx_plot.cfg; psilim=ctx_plot.psilim, b_t0=ctx_plot.b_t0)
+            ring = FT.make_pf_hoop(; radius=1.0, height=0.0, name="off_axis")
+            off_axis = FT.CoilSet("off_axis", ring.ncoil, ring.s, ring.nw, ring.nsec, ring.x .+ 11.0, ring.y, ring.z, [2.0e3])
+            # A ring built of four quarter arcs: each conductor's centre is off the axis, but the set is a hoop.
+            φq = [range(π / 2 * (q - 1), π / 2 * q; length=61) for q in 1:4]
+            arcs = FT.CoilSet("arcs", 4, 1, 1.0, 61, permutedims(cat((12.0 .* cos.(φ) for φ in φq)...; dims=3), (3, 2, 1)),
+                permutedims(cat((12.0 .* sin.(φ) for φ in φq)...; dims=3), (3, 2, 1)), fill(0.6, 4, 1, 61), fill(2.0e3, 4))
+            sets2 = [plot_sets; off_axis; arcs]
+            sens2 = EF.compute_coil_sensitivities(ctx2, sets2)
+            @test sens2.distortion_harmonic == [2, 2, 2, 1, 2]
+            @test norm(sens2.shift_sensitivity_per_m[:, 1, 5]) > 0.5 * norm(sens2.shift_sensitivity_per_m[:, 1, findfirst(==("hoop_axi"), sens2.coil_names)])
+            i_axi = findfirst(==("hoop_axi"), sens2.coil_names)
+            Sx2, Sy2 = (sens2.shift_sensitivity_per_m[:, a, i_axi] for a in 1:2)
+            Tx2, Ty2 = (sens2.tilt_sensitivity_per_deg[:, a, i_axi] for a in 1:2)
+            @test Sy2 ≈ -im .* Sx2 rtol = 1e-4   # the same phase relations as the rigid n = 1 taps, to the central-difference truncation
+            @test Ty2 ≈ im .* Tx2 rtol = 1e-4
+            @test all(<(1e-2), sens2.shift_linearity_residual[1:2, :]) && all(<(1e-2), sens2.tilt_linearity_residual[1:2, :])
+            h = 1e-3
+            rigid =
+                (
+                    EF.applied_spectrum(EF._displaced(plot_sets[i_axi], :shift, 1, h, nothing), rc2, ctx2.grids) .-
+                    EF.applied_spectrum(EF._displaced(plot_sets[i_axi], :shift, 1, -h, nothing), rc2, ctx2.grids)
+                ) ./ (2h)
+            @test norm(rigid) < 1e-3 * norm(Sx2)
+            @test EF.CoilSensitivities(h5path).distortion_harmonic == [1, 1, 1]
+            # The linear model holds for the n-fold shapes too, including a coherent group's rotation about an off-plane pivot.
+            lin2 = EF.linearity_check(ctx2, plot_sets, snapshot; scales=(1.0, 2.0))
+            @test maximum(filter(!isnan, lin2.relative_error)) < 5e-2
+            # The cylinder model describes a rigid lean of the axis line, which an n-fold distortion does not have.
+            table2 = EF.sensitivity_table(sens2, ctx2.dom)
+            @test table2.distortion_harmonic == [2, 2, 2, 1, 2]
+            @test_throws "cylinder tolerance model" EF.run_monte_carlo(EF.without_coils(table2, ["hoop_efc", "off_axis", "arcs"]), snapshot, plot_sets)
+
             # The correction requirement. An array identical to the source needs exactly −1 of its
             # current and the joint least squares leaves nothing; a second, differently tilted hoop
             # alone cancels the dominant mode and leaves no more on any surface than the least squares
@@ -369,6 +407,7 @@ include("error_fields_fixture.jl")
             @test from_file.shift_sensitivity_per_m == sens.shift_sensitivity_per_m
             @test from_file.tilt_sensitivity_per_deg == sens.tilt_sensitivity_per_deg
             @test from_file.b_t0 == sens.b_t0
+            @test from_file.movable == sens.movable == trues(3)
             table_file = EF.sensitivity_table(h5path)
             @test table_file.delta_as_designed == table.delta_as_designed
             @test table_file.shift_sensitivity_per_m == table.shift_sensitivity_per_m && table_file.tilt_sensitivity_per_deg == table.tilt_sensitivity_per_deg
@@ -381,6 +420,33 @@ include("error_fields_fixture.jl")
             @test script.sensitivities.field_as_designed == sens.field_as_designed
             @test script.dominant.right_singular_vectors == res.error_fields.dominant.right_singular_vectors
             @test all(isnothing, (script.tolerances, script.monte_carlo, script.risk, script.scan, script.couplings))
+            # A fixed source enters as designed: its column adds its overlap to every sample and takes no tolerance.
+            wall = 0.3im .* pe.source_b_rootarea[:, 1]
+            mc_ctrl = EF.MonteCarloControl(; nsample=512, nbatch=2, seed=5, nbins=16)
+            fixed = error_fields(pe.response, pe.coil_sets, cfg; fixed_sources=["wall" => wall], tolerances=snapshot, monte_carlo=mc_ctrl,
+                ctrl=EF.ErrorFieldsControl(; exclude_coils=["hoop_efc"]))
+            fs = fixed.sensitivities
+            @test fs.coil_names == [sens.coil_names; "wall"] && fs.movable == [true, true, true, false]
+            @test fs.field_as_designed[:, 1:3] == sens.field_as_designed && fs.field_as_designed[:, 4] == wall
+            @test all(iszero, fs.shift_sensitivity_per_m[:, :, 4]) && all(iszero, fs.tilt_sensitivity_per_deg[:, :, 4]) && isnan(fs.major_radius_m[4])
+            δ_wall = dot(dom.right_singular_vectors[:, 1], wall) / sens.b_t0
+            @test fixed.monte_carlo.abs_delta_total_as_designed ≈ abs(sum(ef_table.delta_as_designed) + δ_wall) rtol = 1e-12
+            @test fixed.monte_carlo.abs_delta_worst_case ≈ res.error_fields.monte_carlo.abs_delta_worst_case + abs(δ_wall) rtol = 1e-12
+            @test_throws "fixed sources, which cannot be displaced" EF.validate_tolerances(snapshot, ["hoop_tilted"]; fixed=["hoop_axi"])
+            @test_throws "share names with coil sets" EF.with_fixed_sources(sens, ["hoop_axi" => wall])
+            # A fixed source cannot move but can be uncorrectable.
+            unc = EF.ToleranceSet(snapshot.coils, snapshot.groups, [snapshot.uncorrectable_coils; "wall"], snapshot.efc_factor, snapshot.other_field, snapshot.raw)
+            @test EF.validate_tolerances(unc, sens.coil_names; fixed=["wall"]) === unc
+            @test error_fields(pe.response, pe.coil_sets, cfg; fixed_sources=["wall" => wall], tolerances=unc, monte_carlo=mc_ctrl,
+                ctrl=EF.ErrorFieldsControl(; exclude_coils=["hoop_efc"])).monte_carlo isa EF.MonteCarloResult
+            # From a perturbed equilibrium: its coil sets are displaced and every other source is fixed.
+            spectrum = ForcingField([FT.ForcingMode(; n=m.n, m=m.m, amplitude=0.3 * m.amplitude) for m in pe.forcing_modes]; name="wall")
+            pe_wall = perturbed_equilibrium(pe.response, ForcingField(cfg) + spectrum; verbose=false)
+            from_pe = error_fields(pe_wall)
+            @test from_pe.sensitivities.coil_names == [sens.coil_names; "wall"] && from_pe.sensitivities.movable == [true, true, true, false]
+            @test from_pe.sensitivities.field_as_designed ≈ hcat(sens.field_as_designed, pe_wall.source_b_rootarea[:, 4]) rtol = 1e-10
+            @test_throws "no coil sets to displace" error_fields(perturbed_equilibrium(pe.response, spectrum; verbose=false))
+
             sets = FT.load_coil_sets(cfg, 1; equil=ffs.equil)
             rebuilt = GPEC.equilibrium_from_h5(h5path)
             @test rebuilt.psilim == ffs.psilim
@@ -549,7 +615,7 @@ include("error_fields_fixture.jl")
             toml_path = joinpath(dir, "gpec.toml")
             inputs = TOML.parsefile(toml_path)
             inputs["ForcingTerms"] = Dict{String,Any}(
-                "forcing_data_format" => "coil", "mtheta_coil" => 240, "nzeta_coil" => 32,
+                "mtheta_coil" => 240, "nzeta_coil" => 32,
                 "coil_set" => [
                     Dict{String,Any}("name" => "hoop_tilted", "source" => "pf_hoop", "radius" => 1.5,
                         "height" => 0.4, "currents" => [2.0e3], "tiltx" => [3.0])

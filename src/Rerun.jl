@@ -20,8 +20,12 @@ function read_equilibrium_ingest(in_h5)
         kind == "direct" ? Equilibrium.DirectIngest :
         kind == "inverse" ? Equilibrium.InverseIngest :
         error("Unknown equilibrium ingest_kind in gpec.h5: $kind (expected \"direct\" or \"inverse\")")
-    # Positional reconstruction in `fieldnames(T)` order; a file without ip_sign was a positive-current run, so it defaults to +1.
-    return T((haskey(group, String(f)) ? read(group, String(f)) : (f == :ip_sign ? 1 : error("missing equilibrium ingest field $f in gpec.h5")) for f in fieldnames(T))...)
+    # Positional reconstruction in `fieldnames(T)` order. Older files lack some fields: ip_sign defaults to +1 (a
+    # positive-current run), and the boundary and limiter contours to empty.
+    defaults = Dict(:ip_sign => 1, :boundary_rz => zeros(0, 2), :limiter_rz => zeros(0, 2))
+    field(f) = haskey(group, String(f)) ? read(group, String(f)) :
+               haskey(defaults, f) ? defaults[f] : error("missing equilibrium ingest field $f in gpec.h5")
+    return T((field(f) for f in fieldnames(T))...)
 end
 
 """
@@ -80,7 +84,7 @@ end
 """
     parse_rerun_cli(args) -> NamedTuple
 
-Parse the rerun CLI. Returns `(source_h5, output_dir, output_name, override_file, overrides, coil_source)`. Unknown flags error out early.
+Parse the rerun CLI. Returns `(source_h5, output_dir, output_name, override_file, overrides)`. Unknown flags error out early.
 
 Supported flags:
 
@@ -88,9 +92,6 @@ Supported flags:
   - `--output-name <filename>`  — output HDF5 filename (default: `<basename>_rerun.h5`)
   - `--override-file <path>`    — TOML file merged onto the stored TOML
   - `--override key=value`      — single-field override (repeatable)
-  - `--coil-source <which>`     — for coil runs, which snapshot drives the replay:
-    `forcing-modes` (default) reuses the frozen forcing modes exactly; `coils`
-    recomputes the field from the stored coil geometry (lets the equilibrium change).
 """
 function parse_rerun_cli(args::Vector{String})
     isempty(args) && error("build_inputs_from_h5 requires a positional source .h5 path")
@@ -100,7 +101,6 @@ function parse_rerun_cli(args::Vector{String})
     output_name = nothing
     override_file = nothing
     overrides = Dict{String,Any}()
-    coil_source = "forcing-modes"
 
     i = 2
     while i <= length(args)
@@ -122,19 +122,13 @@ function parse_rerun_cli(args::Vector{String})
             merged = parse_override_flag(args[i+1])
             apply_toml_overrides!(overrides, merged)
             i += 2
-        elseif flag == "--coil-source"
-            i + 1 > length(args) && error("--coil-source requires a value (forcing-modes|coils)")
-            coil_source = args[i+1]
-            coil_source in ("forcing-modes", "coils") ||
-                error("--coil-source must be 'forcing-modes' or 'coils', got: $coil_source")
-            i += 2
         else
             error("Unknown rerun flag: $flag")
         end
     end
 
     return (source_h5=source_h5, output_dir=output_dir, output_name=output_name,
-        override_file=override_file, overrides=overrides, coil_source=coil_source)
+        override_file=override_file, overrides=overrides)
 end
 
 """
@@ -233,7 +227,7 @@ function _replay_input_files!(inputs, source_h5, output_dir, output_name, has_ki
     equil = inputs["Equilibrium"]
     if has_kinetic
         kinetic_file = _rerun_side_file(output_name, _RERUN_SIDE_FILES.kinetic)
-        Equilibrium.write_kinetic_h5(joinpath(output_dir, kinetic_file), h5open(f -> Equilibrium._read_kinetic_group(f[_RECORDED_KINETIC], source_h5), source_h5))
+        Equilibrium.write_kinetic_h5(joinpath(output_dir, kinetic_file), Utilities.hdf5_open(f -> Equilibrium._read_kinetic_group(f[_RECORDED_KINETIC], source_h5), source_h5))
         equil["kinetic_file"], equil["kinetic_group"] = kinetic_file, "/"
     elseif !isempty(get(equil, "kinetic_file", ""))
         error("$source_h5 cannot be replayed: its deck names a kinetic_file but the file records no $_RECORDED_KINETIC.$remedy")
@@ -256,11 +250,12 @@ Rerun input builder for `main_from_inputs`: parse the rerun CLI flags, read the 
 HDF5, apply overrides, and rebuild the equilibrium input (a `DirectRunInput`/`InverseRunInput` from the
 stored ingest, or an analytic `*Config`).
 
-The recorded forcing (`Input/RawInputs/ForcingTerms/`) is written next to the rerun output as
-`<stem>_forcing.h5` and `[ForcingTerms]` is pointed at it before overrides apply, so the replay reads
-and normalizes it against its own equilibrium exactly as a deck run reads its file; a recorded
-tolerance file is written as `<stem>_tolerances.toml` and `[ErrorFields] tolerance_file` points at it,
-and a recorded field point set as `<stem>_points.dat` for `[PerturbedFields] points_file`.
+Coil sets are rebuilt from the geometry stored under `Input/RawInputs/Coils/`. Every other forcing source recorded
+under `Input/RawInputs/ForcingTerms/` is written, by name, next to the rerun output as `<stem>_forcing.h5`, and
+`[ForcingTerms]` is pointed at it before overrides apply, so the replay reads and normalizes each source against its
+own equilibrium exactly as a deck run reads its file; a recorded tolerance file is written as `<stem>_tolerances.toml`
+and `[ErrorFields] tolerance_file` points at it, and a recorded field point set as `<stem>_points.dat` for
+`[PerturbedFields] points_file`.
 The recorded kinetic profiles and file wall are written as `<stem>_kinetic.h5` and `<stem>_wall.dat` the same
 way, so a replay never reads the files the source run named.
 """
@@ -269,23 +264,13 @@ function build_inputs_from_h5(args::Vector{String})
     source_h5 = cli.source_h5
     isfile(source_h5) || error("Source HDF5 not found: $source_h5")
 
-    # Stored TOML, equilibrium ingest and the forcing snapshot (present only with [PerturbedEquilibrium]).
-    use_coils = cli.coil_source == "coils"
-    toml_raw, ingest, source_git, forcing_snapshot, preloaded_coils, tolerance_raw, has_kinetic, wall_raw = h5open(source_h5, "r") do in_h5
+    # Stored TOML, equilibrium ingest, the recorded forcing sources and coil geometry (present only with [PerturbedEquilibrium]).
+    toml_raw, ingest, source_git, recorded, stored_coils, tolerance_raw, has_kinetic, wall_raw = Utilities.hdf5_open(source_h5, "r") do in_h5
         source_git = haskey(in_h5, "Info/git_version") ? read(in_h5, "Info/git_version") : "unknown"
         haskey(in_h5, "Input/gpec_toml_raw") ||
             error("$source_h5 cannot be replayed: it records no deck (Input/gpec_toml_raw)." * _replay_remedy(source_h5, source_git; has_deck=false))
-        forcing_modes = if !haskey(in_h5, "Input/RawInputs/ForcingTerms")
-            nothing
-        else
-            modes = ForcingTerms.ForcingMode[]
-            normalization = ForcingTerms.load_forcing_from_h5_group!(modes, in_h5["Input/RawInputs/ForcingTerms"])
-            (modes, normalization)
-        end
-        coil_sets = if use_coils
-            haskey(in_h5, "Input/RawInputs/Coils") ||
-                error("--coil-source coils requested but $source_h5 has no Input/RawInputs/Coils " *
-                    "(the source run did not use coils, or predates coil-snapshot support)")
+        recorded = haskey(in_h5, _RECORDED_FORCING) ? ForcingTerms.load_forcing_sources_from_h5_group(in_h5[_RECORDED_FORCING], "recorded_forcing") : nothing
+        stored_coils = if haskey(in_h5, "Input/RawInputs/Coils")
             sets = ForcingTerms.CoilSet[]
             ForcingTerms.load_coils_from_h5_group!(sets, in_h5["Input/RawInputs/Coils"])
             sets
@@ -296,8 +281,8 @@ function build_inputs_from_h5(args::Vector{String})
             read(in_h5, "Input/gpec_toml_raw"),
             read_equilibrium_ingest(in_h5),
             source_git,
-            forcing_modes,
-            coil_sets,
+            recorded,
+            stored_coils,
             haskey(in_h5, _RECORDED_TOLERANCES) ? read(in_h5, _RECORDED_TOLERANCES) : nothing,
             haskey(in_h5, _RECORDED_KINETIC),
             haskey(in_h5, _RECORDED_WALL) ? read(in_h5, _RECORDED_WALL) : nothing
@@ -307,24 +292,17 @@ function build_inputs_from_h5(args::Vector{String})
     output_dir, output_name = resolve_rerun_output_path(source_h5, cli.output_dir, cli.output_name)
     isdir(output_dir) || mkpath(output_dir)
 
-    # Parse TOML blob, replay the frozen forcing file, then fold in overrides: file overrides
+    # Parse TOML blob, replay the recorded forcing, then fold in overrides: file overrides
     # first, then CLI flags, so an overridden [ForcingTerms] still wins.
     inputs = TOML.parse(toml_raw)
     # Overrides can set keys but not delete them, so a stored deck with retired keys cannot be replayed.
     remedy = _replay_remedy(source_h5, source_git)
     _stop_on_stale_stored_deck(() -> _stop_on_deprecated_deck_keys(inputs), source_h5, remedy)
-    if forcing_snapshot !== nothing
-        forcing_file = _rerun_side_file(output_name, _RERUN_SIDE_FILES.forcing)
-        modes, normalization = forcing_snapshot
-        h5open(f -> ForcingTerms.save_forcing_to_h5(modes, f; normalization), joinpath(output_dir, forcing_file), "w")
-        ft = get!(inputs, "ForcingTerms", Dict{String,Any}())
-        ft["forcing_data_file"] = forcing_file
-        ft["forcing_data_format"] = "hdf5"
-    end
+    preloaded_coils = _replay_forcing!(inputs, recorded, stored_coils, output_dir, output_name)
     pf = get(inputs, "PerturbedFields", nothing)
     if pf !== nothing && get(pf, "points_file", nothing) == _RECORDED_POINTS
         points_file = _rerun_side_file(output_name, _RERUN_SIDE_FILES.points)
-        R, Z = h5open(f -> (read(f, "$_RECORDED_POINTS/R"), read(f, "$_RECORDED_POINTS/Z")), source_h5) # written by PerturbedEquilibrium.save_to_hdf5
+        R, Z = Utilities.hdf5_open(f -> (read(f, "$_RECORDED_POINTS/R"), read(f, "$_RECORDED_POINTS/Z")), source_h5) # written by PerturbedEquilibrium.save_to_hdf5
         open(io -> writedlm(io, [R Z]), joinpath(output_dir, points_file), "w")
         pf["points_file"] = points_file
     end
@@ -355,6 +333,29 @@ function build_inputs_from_h5(args::Vector{String})
     eq_config, additional_input = rebuild_equilibrium_inputs(inputs, ingest, output_dir)
 
     return inputs, eq_config, additional_input, output_dir, current_git, preloaded_coils
+end
+
+# Point the replay's [ForcingTerms] at what the source run recorded and return the coil geometry to integrate (or
+# `nothing`). Coil sets the deck states are rebuilt from their stored geometry, so the files the deck names are not read;
+# every other source is written, by name, to a multi-source forcing file the deck then reads instead of its own sources.
+# A file without per-source records (an older gpec.h5) replays its recorded forcing as one source.
+function _replay_forcing!(inputs::Dict{String,Any}, recorded, stored_coils, output_dir::AbstractString, output_name::AbstractString)
+    ft = get(inputs, "ForcingTerms", nothing)
+    ft === nothing && return nothing
+    from_geometry = stored_coils !== nothing && !isempty(get(ft, "coil_set", [])) && (recorded === nothing || any(r -> r.kind == "coils", recorded))
+    recorded === nothing && return from_geometry ? stored_coils : nothing
+    from_geometry || delete!(ft, "coil_set")
+    frozen = [r for r in recorded if !(from_geometry && r.kind == "coils")]
+    delete!(ft, "magnetic_material")
+    delete!(ft, "thincurr")
+    delete!(ft, "forcing_data_file")
+    if !isempty(frozen)
+        forcing_file = _rerun_side_file(output_name, _RERUN_SIDE_FILES.forcing)
+        Utilities.hdf5_open(f -> ForcingTerms.save_forcing_sources_to_h5(frozen, f), joinpath(output_dir, forcing_file), "w")
+        ft["forcing_data_file"] = forcing_file
+        ft["forcing_data_format"] = "hdf5"
+    end
+    return from_geometry ? stored_coils : nothing
 end
 
 """
@@ -412,7 +413,7 @@ one consistent frozen equilibrium and the surface described by the stored respon
 """
 function equilibrium_from_h5(h5path::AbstractString)
     isfile(h5path) || error("HDF5 file not found: $h5path")
-    return h5open(h5path, "r") do f
+    return Utilities.hdf5_open(h5path, "r") do f
         haskey(f, "Input/gpec_toml_raw") ||
             error("$h5path cannot be restored: it records no deck (Input/gpec_toml_raw)." * _replay_remedy(h5path, _recorded_version(f); has_deck=false))
         haskey(f, "Info/psilim") || error("$h5path has no Info/psilim")
