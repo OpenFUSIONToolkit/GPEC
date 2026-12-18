@@ -73,7 +73,9 @@ using FastInterpolations
         return (; ψN=1 - ψ / psio, ψN_r=-ψr / psio, ψN_z=-ψz / psio, B, B_r, B_z, BR, Bφ, BZ, cR, cφ, cZ, F)
     end
     Φ(ψN) = KF._rz_phi(C[], ψN)
-    vpar_of(R, Z, H0, mu, σ) = (f = exact(R, Z); k = 2 * (H0 - mu * f.B - chrg * Φ(f.ψN)) / mass; k < 0 ? NaN : σ * sqrt(k))
+    vpar_of(R, Z, H0, mu, σ) = (f = exact(R, Z);
+    k = 2 * (H0 - mu * f.B - chrg * Φ(f.ψN)) / mass;
+    k < 0 ? NaN : σ * sqrt(k))
     Pphi(R, Z, vp) = (f = exact(R, Z); mass * vp * f.F / f.B - chrg * C[].s * psio * f.ψN)
     function thetadot(R, Z, vpar, mu)
         f = exact(R, Z)
