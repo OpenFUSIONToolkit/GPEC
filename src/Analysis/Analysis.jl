@@ -43,6 +43,8 @@ Save a figure with the loaded Makie backend; defined by the GPECMakieExt extensi
 """
 function _save end
 
+import ..Utilities: hdf5_open
+
 include("Registry.jl")
 include("ForceFreeStates.jl")
 include("Equilibrium.jl")

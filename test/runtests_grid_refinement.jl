@@ -73,18 +73,22 @@ const GridRef = GeneralizedPerturbedEquilibrium.Equilibrium
         g = collect(range(0.0, 1.0; length=6))  # spacing 0.2
         @test GridRef.enforce_min_spacing(g, 0.1) == g
 
-        # Thins to respect the floor, keeping both endpoints
+        # Thins to respect an arbitrary hmin > 1e-4 ceiling, keeping both endpoints
         g = collect(range(0.0, 1.0; length=11))  # spacing 0.1
         f = GridRef.enforce_min_spacing(g, 0.25)
         @test f[1] == 0.0 && f[end] == 1.0
         @test minimum(diff(f)) >= 0.25 - 1e-12
 
-        # Clips an edge-packed (ldp-like) grid so no interval is below the floor
-        ldp = [sin((i / 100) * (π / 2))^2 for i in 0:100]  # packs both ends ~ (π/2·100)⁻² ≈ 2.5e-4
-        @test minimum(diff(ldp)) < 1e-3
-        f = GridRef.enforce_min_spacing(ldp, 1e-3)
-        @test f[1] == ldp[1] && f[end] == ldp[end]
-        @test minimum(diff(f)) >= 1e-3 - 1e-12
+        # Preserves geometric core-model knots and cep axis/separatrix knots while thinning sub-1e-7 duplicates
+        core_log = [1e-4 * (0.03 / 1e-4)^(i / 36) for i in 0:36]
+        @test GridRef.enforce_min_spacing(core_log) == core_log
+        cep = [1e-4 + (0.9995 - 1e-4) * sin((i / 1024) * (π / 2))^2 for i in 0:1024]
+        f = GridRef.enforce_min_spacing(cep, GridRef.MIN_KNOT_SPACING)
+        @test f[1] == cep[1] && f[end] == cep[end]
+        @test all(i -> f[i+1] - f[i] >= GridRef.min_knot_spacing(0.5 * (f[i] + f[i+1])) - 1e-12, 1:(length(f)-1))
+        @test count(<(0.005), f) == count(<(0.005), cep)
+        @test count(>(0.995), f) >= 40
+        @test GridRef.enforce_min_spacing(sort!(vcat(f, f[1] + 1e-8, f[end] - 1e-8)), GridRef.MIN_KNOT_SPACING) == f
     end
 
     @testset "bracket_mandatory_nodes" begin
@@ -230,5 +234,29 @@ const GridRef = GeneralizedPerturbedEquilibrium.Equilibrium
         # The shear-consistency check is live: this fit's slope is ~5% off the measured
         # -(1-psi)q', so a tolerance tighter than that must reject it.
         @test GridRef.edge_q_law(equil; shear_ratio=1.01) === nothing
+    end
+
+    @testset "flat channels are skipped and PEST nu is exact" begin
+        # Exact-zero and constant channels carry no curvature; roundoff-level angles are skipped
+        # without diluting real O(0.1)-turn shaping; a near-zero pressure is floored at 1e-6 B_ref².
+        @test GridRef._channel_scale(zeros(5)) == 0.0
+        @test GridRef._channel_scale(fill(2.0, 5)) == 0.0
+        @test GridRef._channel_scale([0.0, 1e-16, -1e-16]; kind=:angle) == 0.0
+        @test GridRef._channel_scale([0.0, 0.08, -0.03]; kind=:angle) == 0.08
+        @test GridRef._channel_scale([0.0, 1e-9]; kind=:pressure, b_ref2=4.0) == 4e-6
+
+        sol_config = GeneralizedPerturbedEquilibrium.Equilibrium.SolovevConfig()
+        eq_pest = GridRef.PlasmaEquilibrium(sol_config; jac_type="pest", grid_type="auto", mpsi=0, psi_accuracy=1e-3, psilow=0.01, psihigh=0.995)
+        @test all(iszero, eq_pest.rzphi_nu.nodal_derivs.partials[1, :, :])
+        # The background floor bounds every refined interval by h_max(τ) = 0.01 at τ = 1e-3, so a smooth
+        # equilibrium no longer collapses to a few dozen knots, and PEST no longer saturates the knot cap.
+        grid = GridRef.refined_psi_grid(eq_pest; tau=1e-3)
+        @test maximum(diff(grid)) <= 0.01 + GridRef.MIN_KNOT_SPACING
+        @test length(grid) - 1 < GridRef.REFINED_N_CAP ÷ 2
+
+        # Flooring h_max at 2/REFINED_N_CAP keeps tight τ from saturating the cap and thinning rational patches.
+        grid_tight = GridRef.refined_psi_grid(eq_pest; tau=1e-6, mandatory=[0.5])
+        @test length(grid_tight) - 1 < GridRef.REFINED_N_CAP
+        @test minimum(diff(filter(x -> 0.495 <= x <= 0.505, grid_tight))) < 0.6 * maximum(diff(filter(x -> 0.2 <= x <= 0.4, grid_tight)))
     end
 end
