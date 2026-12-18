@@ -386,7 +386,7 @@ function _vacuum_field_3d_cartesian(source::_FieldSource3D, target_pts::Abstract
         # Oversubscribe chunks (4× threads) because near-surface targets cost more than far targets
         num_chunks = min(num_targets, max(1, 4 * Threads.nthreads()))
         chunks = collect(Iterators.partition(1:num_targets, cld(num_targets, num_chunks)))
-        Threads.@threads for chunk in chunks
+        Utilities.@gpec_threads for chunk in chunks
             # Per-thread patch and scratch buffers
             patch = Matrix{SurfacePoint}(undef, up_dim, up_dim)
             field_buf = zeros(ComplexF64, 4, num_total_cols)
