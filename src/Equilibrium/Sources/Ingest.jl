@@ -142,6 +142,18 @@ DirectRunInput(config::EquilibriumConfig, sq_in, psi_in, psi_in_xs, psi_in_ys,
         rmin, rmax, zmin, zmax, psio, bt_sign, ip_sign, ingest, config.psihigh)
 
 """
+    rescale_psi_to_axis!(input::DirectRunInput, psi_axis) -> input
+
+Rescale the input's ψ(R, Z) map so that it equals `input.psio` at the magnetic axis, where it was `psi_axis`. Used by
+[`direct_position!`](@ref) and to rebuild a stored run's flux map, so both give the same map.
+"""
+function rescale_psi_to_axis!(input::DirectRunInput, psi_axis::Real)
+    psi = input.psi_in.nodal_derivs.partials[1, :, :] .* input.psio / psi_axis   # partials[1, :, :]: nodal ψ values
+    input.psi_in = cubic_interp((input.psi_in_xs, input.psi_in_ys), psi; extrap=ExtendExtrap())
+    return input
+end
+
+"""
     InverseRunInput(...)
 
 Inputs to `inverse_run`, built by an inverse-equilibrium reader.

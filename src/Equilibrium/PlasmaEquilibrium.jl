@@ -314,8 +314,8 @@ end
 """
     FluxMap
 
-The poloidal flux ψ(R, Z) on a rectangular grid around the plasma, inside and outside it, as a g-file or an IMAS
-rectangular `profiles_2d` entry gives it.
+The poloidal flux ψ(R, Z) on a rectangular grid around the plasma, inside and outside it: the direct run input's map
+after [`direct_position!`](@ref) has rescaled it to `psio` at the magnetic axis. Call it as `fmap((R, Z); deriv)`.
 
 ## Fields
 
@@ -324,9 +324,9 @@ rectangular `profiles_2d` entry gives it.
     the magnetic axis
   - `psio::Float64`: the flux `psi` is normalized to, ψ_N = 1 - `psi`/`psio` [Wb/rad]
   - `F_edge::Float64`: |F| = R|B_φ| on the boundary surface of the source [T m]
-  - `interp`: cubic interpolant of `psi` on (R, Z)
+  - `interp`: ψ(R, Z), callable as `interp((R, Z); deriv=DerivOp(i, j))`
 """
-struct FluxMap{I<:FastInterpolations.CubicInterpolantND}
+struct FluxMap{I}
     R::Vector{Float64}
     Z::Vector{Float64}
     psi::Matrix{Float64}
@@ -335,14 +335,34 @@ struct FluxMap{I<:FastInterpolations.CubicInterpolantND}
     interp::I
 end
 
-FluxMap(ingest::DirectIngest) =
-    FluxMap(ingest.psi_xs, ingest.psi_ys, ingest.psi_rz, ingest.psio, abs(Float64(ingest.sq_fs[end, 1])),
-        cubic_interp((ingest.psi_xs, ingest.psi_ys), ingest.psi_rz; extrap=ExtendExtrap()))
+function FluxMap(input::DirectRunInput)
+    F_edge = if input.ingest isa DirectIngest
+        abs(Float64(input.ingest.sq_fs[end, 1]))
+    else
+        f = zeros(n_series(input.sq_in))
+        input.sq_in(f, 1.0)
+        abs(f[1])
+    end
+    psi = [Float64(input.psi_in((r, z))) for r in input.psi_in_xs, z in input.psi_in_ys]
+    return FluxMap(input.psi_in_xs, input.psi_in_ys, psi, input.psio, F_edge, input.psi_in)
+end
 
-# The flux map a source carries: a g-file's, or an IMAS rectangular map's whichever grid formed the equilibrium
-flux_map(ingest::DirectIngest) = FluxMap(ingest)
-flux_map(ingest::CombinedIngest) = FluxMap(ingest.direct)
-flux_map(::Union{Nothing,InverseIngest}) = nothing
+(fmap::FluxMap)(pt; kwargs...) = fmap.interp(pt; kwargs...)
+FastInterpolations.value_gradient(fmap::FluxMap, pt; kwargs...) = _value_gradient(fmap.interp, pt; kwargs...)
+_value_gradient(interp::FastInterpolations.CubicInterpolantND, pt; kwargs...) = value_gradient(interp, pt; kwargs...)
+_value_gradient(interp, pt; kwargs...) = (interp(pt; kwargs...), (interp(pt; deriv=DerivOp(1, 0), kwargs...), interp(pt; deriv=DerivOp(0, 1), kwargs...)))
+
+# The flux map of a formed run input: a direct source's own (positioned) map, or an IMAS combined ingest's rectangular
+# map, which is already normalized to the equilibrium's LCFS flux; none for an inverse source alone.
+flux_map(input::DirectRunInput) = FluxMap(input)
+flux_map(input::InverseRunInput) = input.ingest isa CombinedIngest ? FluxMap(build_direct_from_ingest(input.config, input.ingest.direct)) : nothing
+
+# The flux map of a stored run: its source rebuilt and rescaled at the stored axis, as `direct_position!` did.
+function stored_flux_map(config::EquilibriumConfig, ingest, analytic, ro::Real, zo::Real)
+    input = analytic !== nothing ? run_input(config, analytic) : ingest !== nothing ? build_from_ingest(config, ingest) : nothing
+    input isa DirectRunInput && rescale_psi_to_axis!(input, input.psi_in((ro, zo)))
+    return input === nothing ? nothing : flux_map(input)
+end
 
 """
     PlasmaEquilibrium(...)
@@ -387,8 +407,8 @@ The final, self-contained result of the equilibrium reconstruction, in flux coor
   - `ro::Float64`: R-coordinate of the magnetic axis [m]
   - `zo::Float64`: Z-coordinate of the magnetic axis [m]
   - `psio::Float64`: Total flux difference |Ψ_axis - Ψ_boundary| [Weber/radian]
-  - `flux_map::Union{Nothing,FluxMap}`: the flux ψ(R, Z) inside and outside the plasma, for g-file and IMAS
-    equilibria with a rectangular map (also when formed from an IMAS inverse grid); `nothing` otherwise
+  - `flux_map::Union{Nothing,FluxMap}`: the flux ψ(R, Z) inside and outside the plasma, for every direct source (g-file,
+    IMAS, Solov'ev, TJ) and an IMAS inverse grid kept with its rectangular map; `nothing` for an inverse source alone
   - `ingest::EquilibriumIngest`: raw arrays forwarded from the equilibrium input for the
     `gpec.h5` rerun snapshot — a [`DirectIngest`](@ref)/[`InverseIngest`](@ref)/[`CombinedIngest`](@ref) for
     file-based equilibria, or `nothing` for analytic ones (regenerated from their deck section on replay)

@@ -29,7 +29,7 @@ An analytic equilibrium is selected by its own section instead of `eq_type`: `[S
 ### Kinetic profiles
 
 `[Equilibrium] kinetic_file` attaches the density, temperature, rotation and transport profiles that the kinetic solve, [Kinetic Forces](kinetic_forces.md) and the `SLAYER` layer of [Tearing](inner_layer.md) read, so every kinetic consumer sees one plasma.
-An IMAS equilibrium without a `kinetic_file` takes them from the dd's `core_profiles`: thermal densities, the hydrogenic ions as the main ions, the densest other ion as the impurity, and `rotation_frequency_tor_sonic` as `omega_E` (see `Equilibrium.read_imas_kinetic`).
+An IMAS equilibrium without a `kinetic_file` takes them from the dd's `core_profiles`: thermal densities, the hydrogenic ions as the main ions, the densest other ion as the impurity, and `rotation_frequency_tor_sonic` as `omega_E` (see `Equilibrium.read_imas_kinetic`). JETTO writes the mechanical rotation v_tor/R there, so `omega_E` from JETTO data omits the diamagnetic part near the edge; supply a `kinetic_file` where that matters.
 Two formats are read, by extension:
 
 - **HDF5** (`.h5`, `.hdf5`), the GPEC kinetic schema: datasets at the file root, each with a `units` attribute, on the normalized flux `psi`: required `n_e`, `T_i`, `T_e`, `omega_E` (and `n_i`, defaulting to `n_e`); optional `omega_tor`, `chi_e`, `chi_i`, `chi_phi` (perpendicular heat and momentum diffusivities), `zeff`, and the supplied collision rates `lnLambda`, `nu_i` and `nu_e` (see [Kinetic Forces](kinetic_forces.md)); further `n_*` datasets are named per-species densities. Densities in m⁻³, temperatures in eV, frequencies in rad/s, collision rates in 1/s, diffusivities in m²/s. `write_kinetic_h5` writes the format.

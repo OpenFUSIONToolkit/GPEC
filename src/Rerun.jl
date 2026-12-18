@@ -447,7 +447,8 @@ function equilibrium_from_h5(h5path::AbstractString)
         geometry = Equilibrium.compute_geometry_profiles(xs, ys, rzphi[1], rzphi[2], rzphi[4], params.ro)
         ingest = read_equilibrium_ingest(f)
         equil = Equilibrium.PlasmaEquilibrium(config, params, profiles, geometry, xs, ys, rzphi..., eqfun..., params.ro, params.zo, params.psio,
-            Equilibrium.flux_map(ingest), ingest, analytic_config(inputs), _replay_kinetic_profiles(f, config, h5path))
+            Equilibrium.stored_flux_map(config, ingest, analytic_config(inputs), params.ro, params.zo), ingest, analytic_config(inputs),
+            _replay_kinetic_profiles(f, config, h5path))
         return (; equil, inputs, psilim=Float64(read(f, "Info/psilim")))
     end
 end

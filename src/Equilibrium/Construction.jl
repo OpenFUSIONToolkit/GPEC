@@ -77,7 +77,7 @@ function PlasmaEquilibrium(eq_config::EquilibriumConfig, source=nothing; overrid
 
     # Forward the captured ingest so the gpec.h5 writer can snapshot it (nothing for analytic).
     plasma_equilibrium.ingest = eq_input.ingest
-    plasma_equilibrium.flux_map = flux_map(eq_input.ingest)
+    plasma_equilibrium.flux_map = flux_map(eq_input)   # after the solver, so a direct input is rescaled at the axis
     # Analytic configs are still mutable; copy so later edits by the caller cannot change a re-form.
     source isa AnalyticEquilibriumConfig && (plasma_equilibrium.analytic = source)
     # Kinetic profiles: as passed, else the config's kinetic_file, else an IMAS dd's core_profiles

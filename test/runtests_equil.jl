@@ -1,5 +1,6 @@
 using Statistics
 using TOML
+using Printf
 
 @testset "Equilibrium Unit Tests" begin
 
@@ -80,6 +81,28 @@ using TOML
         B_nodes = plasma_eq_inversion.eqfun_B.nodal_derivs.partials[1, :, :]
         @test all(isfinite, B_nodes)
         @test all(>(0), B_nodes)
+    end
+
+    @testset "efit_by_inversion keeps the g-file's B_t and I_p signs" begin
+        # A DIII-D-like g-file with B_t < 0, and a copy with I_p flipped (header line 4 starts with the current)
+        gfile = joinpath(@__DIR__, "..", "examples", "DIIID-like_ideal_example", "TkMkr_D3Dlike_Hmode.geqdsk")
+        flipped = tempname() * ".geqdsk"
+        open(flipped, "w") do io
+            for (i, l) in enumerate(readlines(gfile))
+                i == 4 && (l = @sprintf("%16.9E", -parse(Float64, strip(l[1:16]))) * l[17:end])
+                println(io, l)
+            end
+        end
+        function signs(path, eq_type)
+            config = GeneralizedPerturbedEquilibrium.Equilibrium.EquilibriumConfig(; eq_filename=path, eq_type, jac_type="hamada",
+                grid_type="core_edge_packed", psilow=0.01, psihigh=0.99, mpsi=32, mtheta=64)
+            params = GeneralizedPerturbedEquilibrium.Equilibrium.PlasmaEquilibrium(config).params
+            return (params.bt_sign, params.ip_sign)
+        end
+        for (path, expected) in ((gfile, (-1, 1)), (flipped, (-1, -1)))
+            @test signs(path, "efit") == expected
+            @test signs(path, "efit_by_inversion") == expected
+        end
     end
 
     @testset "Round-trip check sees inter-knot ringing" begin
