@@ -29,7 +29,6 @@ using FastInterpolations
 using AdaptiveArrayPools
 import StaticArrays: @MMatrix, SVector
 import ..Utilities
-import ..Utilities: flux_surface_samples
 import IMASdd
 
 # --- Constants ---
