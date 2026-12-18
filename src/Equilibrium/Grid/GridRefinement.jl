@@ -11,7 +11,7 @@ Knot spacing follows the cubic spline *derivative* error model err(f′) ≈ h³
 (the stability physics consumes spline derivatives), so knot counts scale as psi_accuracy^(-1/3).
 The curvature |f''''| comes from three sources:
 
- 1. *Measured* (mid-radius and edge): 5-point divided differences of the pass-1 nodal values.
+ 1. *Measured* (mid-radius and edge): 5-point divided differences on physical-stride ρ stencils.
  2. *Separatrix model* (edge floor, ψ ≥ 0.9): q ≈ −A·ln(1−ψ) gives geometric packing in log(1−ψ),
     independent of A; applied only when `edge_q_law` finds a diverging edge.
  3. *Axis model* (core, ψ ≤ 0.03): a power law in ψ gives geometric packing in log(ψ). It replaces
@@ -23,9 +23,9 @@ mapped back to a ψ density through dψ/dρ = 2√ψ_N.
 
 # Cubic spline derivative interpolation error constant: err(f′) ≈ h³|f''''|/24
 const CUBIC_DERIV_ERR_CONST = 24.0
-# |f''''|/f_scale below this is treated as integrator noise, not curvature; on tightly packed sample
-# grids the floor grows as NODE_NOISE_REL/h⁴, since divided differences amplify nodal noise as h⁻⁴.
-const D4_NOISE_FLOOR = 1e3
+# |f''''|/f_scale below max(D4_NOISE_FLOOR, NODE_NOISE_REL/hst⁴) is treated as noise; 1.0 matches
+# NODE_NOISE_REL/Δρ⁴ at the coarse Δρ = 0.01 stride so NODE_NOISE_REL/hst⁴ governs tighter stencils.
+const D4_NOISE_FLOOR = 1.0
 const NODE_NOISE_REL = 1e-8
 # Relative span below which a channel is constant/roundoff noise and skipped by curvature refinement
 const CHANNEL_FLAT_REL = 1e-12
@@ -142,9 +142,15 @@ const RATIONAL_RES_SPACING = 5.0e-4
 const RATIONAL_RES_RADIUS = 5.0e-3
 # Cap on the refined pass-2 interval count (density integral is clamped to this).
 const REFINED_N_CAP = 1024
-# Pass-1 interval count for the two-pass auto grid. The curvature estimate grows with this grid, so a
-# larger pass 1 also enlarges pass 2.
-const PASS1_INTERVALS = 1024
+# Physical-stride ρ targets (dr_max, edge_frac) for 5-point curvature stencils, canonical core/edge
+# log-quadrature subintervals, and pass-1 interval count (pass 2 is grid-invariant above ~256).
+const D4_STRIDE_SCALES = ((0.002, 0.2), (0.01, 0.0))
+const D4_STRIDE_MIN = 1.0e-6
+const CDF_LOG_SUBINTERVALS = 128
+# Canonical-grid step across discontinuous zone edges, and smaller dedup/patch-edge tolerance (< CDF_STEP_EPS).
+const CDF_STEP_EPS = 1.0e-11
+const CDF_DEDUP_EPS = 1.0e-13
+const PASS1_INTERVALS = 256
 
 """
     wants_two_pass(config::EquilibriumConfig) -> Bool
@@ -171,57 +177,73 @@ function _validate_psi_nodes(psi_nodes::Vector{Float64}, psilow::Real, psihigh::
     return psi_nodes
 end
 
-"""
-    _fourth_derivative_nodes(xs, ys) -> Vector{Float64}
+@inline _step_l(xs, k, dx) = k > 1 ? min(searchsortedlast(xs, xs[k] - dx), k - 1) : 0
+@inline _step_r(xs, n, k, dx) = k < n ? max(searchsortedfirst(xs, xs[k] + dx), k + 1) : n + 1
 
-Estimate |f''''| at each node of a (possibly nonuniform) grid by 5-point Newton divided
-differences: f'''' ≈ 4!·f[x_{i-2},…,x_{i+2}]. The two nodes at each boundary reuse the
-nearest interior stencil. Returns zeros when fewer than 5 nodes are available.
 """
-function _fourth_derivative_nodes(xs::AbstractVector{<:Real}, ys::AbstractVector{<:Real})
+    _fourth_derivative_nodes(xs, ys; dx_max=0.0, edge_frac=0.0) -> (d4, hst)
+
+Estimate `|f''''|` and mean stencil spacing `hst = (x₄ - x₀)/4` by 5-point Newton divided differences
+on nodes spaced by at least `min(dx_max, max(D4_STRIDE_MIN, edge_frac*(1 - x)))` (adjacent when `dx_max = 0`).
+"""
+function _fourth_derivative_nodes(xs::AbstractVector{Float64}, ys::AbstractVector{<:Real}; dx_max::Float64=0.0, edge_frac::Float64=0.0)
     n = length(xs)
     d4 = zeros(Float64, n)
-    n < 5 && return d4
+    hst = zeros(Float64, n)
+    n < 5 && return d4, hst
+    c = Vector{Float64}(undef, 5)
     @inbounds for i in 1:n
-        j = clamp(i - 2, 1, n - 4)  # stencil start: centered where possible, one-sided at ends
-        # Newton divided-difference table over xs[j:j+4]
-        c = Float64[ys[j+k] for k in 0:4]
-        for order in 1:4
-            for k in 4:-1:order
-                c[k+1] = (c[k+1] - c[k]) / (xs[j+k] - xs[j+k-order])
-            end
+        dx = edge_frac > 0.0 ? min(dx_max, max(D4_STRIDE_MIN, edge_frac * (1.0 - xs[i]))) : dx_max
+        l1 = _step_l(xs, i, dx)
+        l2 = _step_l(xs, l1, dx)
+        r1 = _step_r(xs, n, i, dx)
+        r2 = _step_r(xs, n, r1, dx)
+        idx = if l2 < 1
+            p2 = _step_r(xs, n, 1, dx)
+            p3 = _step_r(xs, n, p2, dx)
+            p4 = _step_r(xs, n, p3, dx)
+            p5 = _step_r(xs, n, p4, dx)
+            p5 <= n ? (1, p2, p3, p4, p5) : (1, 2, 3, 4, 5)
+        elseif r2 > n
+            p4 = _step_l(xs, n, dx)
+            p3 = _step_l(xs, p4, dx)
+            p2 = _step_l(xs, p3, dx)
+            p1 = _step_l(xs, p2, dx)
+            p1 >= 1 ? (p1, p2, p3, p4, n) : (n - 4, n - 3, n - 2, n - 1, n)
+        else
+            (l2, l1, i, r1, r2)
+        end
+        for k in 1:5
+            c[k] = Float64(ys[idx[k]])
+        end
+        for order in 1:4, k in 4:-1:order
+            c[k+1] = (c[k+1] - c[k]) / (xs[idx[k+1]] - xs[idx[k+1-order]])
         end
         d4[i] = abs(24.0 * c[5])
+        hst[i] = (xs[idx[5]] - xs[idx[1]]) / 4.0
     end
-    return d4
+    return d4, hst
 end
 
 """
-    _density_from_curvature!(rho, d4, f_scale, tau; xs=nothing)
+    _density_from_curvature!(rho, rs, xs, vals, f_scale, tau) -> rho
 
-Accumulate (in place, by max) the knot density implied by the h³ derivative error model
-for one quantity: ρ = 1/h_target with h_target = (24·τ·f_scale/|f''''|)^(1/3), clamped to
-[`H_TARGET_MIN`, `H_TARGET_MAX`]. Normalized curvature below the noise floor is ignored;
-when `xs` is given the floor grows as `NODE_NOISE_REL`/h_local⁴ on tightly packed sample
-grids, where divided differences amplify nodal noise.
+Accumulate (in place, by max over `D4_STRIDE_SCALES`) the ρ = √ψ_N knot density `1/h` from the h³
+derivative error model above `max(D4_NOISE_FLOOR, NODE_NOISE_REL/hst⁴)`, skipping `ψ ≤ CORE_MODEL_PSI_MAX`.
 """
-function _density_from_curvature!(rho::Vector{Float64}, d4::Vector{Float64}, f_scale::Float64, tau::Float64;
-    xs::Union{Nothing,Vector{Float64}}=nothing, psi_xs::Union{Nothing,Vector{Float64}}=nothing)
+function _density_from_curvature!(rho::Vector{Float64}, rs::Vector{Float64}, xs::Vector{Float64},
+    vals::AbstractVector{<:Real}, f_scale::Float64, tau::Float64)
     n = length(rho)
-    @inbounds for i in 1:n
-        noise_floor = D4_NOISE_FLOOR
-        if xs !== nothing
-            h_loc = (xs[min(i + 2, n)] - xs[max(i - 2, 1)]) / 4
-            noise_floor = max(noise_floor, NODE_NOISE_REL / h_loc^4)
+    for (dr_max, edge_frac) in D4_STRIDE_SCALES
+        d4, hst = _fourth_derivative_nodes(rs, vals; dx_max=dr_max, edge_frac)
+        @inbounds for i in 1:n
+            xs[i] <= CORE_MODEL_PSI_MAX && continue
+            d4n = d4[i] / f_scale
+            d4n < max(D4_NOISE_FLOOR, NODE_NOISE_REL / hst[i]^4) && continue
+            jac = 2.0 * rs[i]
+            h = clamp((CUBIC_DERIV_ERR_CONST * tau / d4n)^(1 / 3), min_knot_spacing(xs[i], H_TARGET_MIN) / jac, H_TARGET_MAX / jac)
+            rho[i] = max(rho[i], 1.0 / h)
         end
-        d4n = d4[i] / f_scale
-        d4n < noise_floor && continue
-        # The spacing clamps are ψ_N spacings; with `psi_xs` given, `xs` is ρ = √ψ_N and dψ = 2ρ dρ.
-        psi_xs !== nothing && psi_xs[i] <= 0.0 && continue
-        jac = psi_xs === nothing ? 1.0 : 2.0 * sqrt(psi_xs[i])
-        h_lo = (psi_xs === nothing ? H_TARGET_MIN : min_knot_spacing(psi_xs[i], H_TARGET_MIN)) / jac
-        h = clamp((CUBIC_DERIV_ERR_CONST * tau / d4n)^(1 / 3), h_lo, H_TARGET_MAX / jac)
-        rho[i] = max(rho[i], 1.0 / h)
     end
     return rho
 end
@@ -246,14 +268,12 @@ function _channel_scale(vals; kind::Symbol=:general, b_ref2::Float64=0.0)
 end
 
 """
-    _knot_density(equil::PlasmaEquilibrium; tau, kin=nothing) -> Vector{Float64}
+    _knot_density(equil::PlasmaEquilibrium; tau, kin=nothing, mandatory=Float64[]) -> (xs, rho)
 
-Knot density ρ(ψ) (knots per unit ψ_N) at the pass-1 nodes `equil.profiles.xs`: the max of the
-measured curvature density of the 1D profiles (F, P, dV/dψ, q), the four rzphi geometry channels
-(every `THETA_STRIDE`-th θ-line), and the kinetic profiles when `kin` is given, smoothed by a running
-max over ±1 node, then the core and edge model regions and a τ-scaled background floor.
+Knot density ρ(ψ) on a canonical quadrature grid `xs` (pass-1 nodes augmented with geometric
+core/edge subintervals and rational-surface patch edges so trapezoid integration is pass-1 invariant).
 """
-function _knot_density(equil::PlasmaEquilibrium; tau::Float64, kin::Union{Nothing,KineticProfileSplines}=nothing)
+function _knot_density(equil::PlasmaEquilibrium; tau::Float64, kin::Union{Nothing,KineticProfileSplines}=nothing, mandatory::Vector{Float64}=Float64[])
     xs = equil.profiles.xs
     n = length(xs)
     # Curvature is measured against ρ = √ψ (regular at the axis) and converted to a ψ density at the end.
@@ -267,7 +287,7 @@ function _knot_density(equil::PlasmaEquilibrium; tau::Float64, kin::Union{Nothin
         vals = spl.y
         f_scale = _channel_scale(vals; kind, b_ref2)
         f_scale == 0.0 && continue
-        _density_from_curvature!(rho_r, _fourth_derivative_nodes(rs, vals), f_scale, tau; xs=rs, psi_xs=xs)
+        _density_from_curvature!(rho_r, rs, xs, vals, f_scale, tau)
     end
 
     # 2D geometry channels: per-θ-line curvature along ρ, max over θ, plane-wide scale
@@ -277,7 +297,7 @@ function _knot_density(equil::PlasmaEquilibrium; tau::Float64, kin::Union{Nothin
         f_scale = _channel_scale(vals2d; kind, b_ref2)
         f_scale == 0.0 && continue
         for itheta in 1:THETA_STRIDE:size(vals2d, 2)
-            _density_from_curvature!(rho_r, _fourth_derivative_nodes(rs, @view(vals2d[:, itheta])), f_scale, tau; xs=rs, psi_xs=xs)
+            _density_from_curvature!(rho_r, rs, xs, @view(vals2d[:, itheta]), f_scale, tau)
         end
     end
 
@@ -289,17 +309,17 @@ function _knot_density(equil::PlasmaEquilibrium; tau::Float64, kin::Union{Nothin
             vals = spl.y
             f_scale = _channel_scale(vals)
             f_scale == 0.0 && continue
-            _density_from_curvature!(rho_kin, _fourth_derivative_nodes(rs_kin, vals), f_scale, tau; xs=rs_kin, psi_xs=kin.xs)
+            _density_from_curvature!(rho_kin, rs_kin, kin.xs, vals, f_scale, tau)
         end
-        kin_itp = cubic_interp(rs_kin, rho_kin; extrap=ExtendExtrap())
+        kin_vals = linear_interp(rs_kin, rho_kin; extrap=ClampExtrap()).(rs)
         @inbounds for i in 1:n
             (rs_kin[1] <= rs[i] <= rs_kin[end]) || continue
-            rho_r[i] = max(rho_r[i], kin_itp(rs[i]))
+            rho_r[i] = max(rho_r[i], kin_vals[i])
         end
     end
 
     # Convert the ρ-space density to ψ space: ρ_ψ(ψ) = ρ_ρ(ρ)·dρ/dψ = ρ_ρ/(2√ψ)
-    rho = [rho_r[i] / (2.0 * rs[i]) for i in 1:n]
+    rho = [rs[i] > 0.0 ? rho_r[i] / (2.0 * rs[i]) : 0.0 for i in 1:n]
 
     # Running max over ±1 node
     rho_s = copy(rho)
@@ -308,12 +328,38 @@ function _knot_density(equil::PlasmaEquilibrium; tau::Float64, kin::Union{Nothin
         i < n && (rho_s[i] = max(rho_s[i], rho[i+1]))
     end
 
+    # Canonical quadrature grid resolving core/edge log models and rational patch edges independently of pass 1
+    lo, hi = xs[1], xs[end]
+    edge_diverges = edge_q_law(equil) !== nothing
+    pts = copy(xs)
+    if lo > 0.0 && lo < CORE_MODEL_PSI_MAX
+        c_hi = min(hi, CORE_MODEL_PSI_MAX)
+        append!(pts, (lo * (c_hi / lo)^(j / CDF_LOG_SUBINTERVALS) for j in 1:CDF_LOG_SUBINTERVALS))
+        c_hi + CDF_STEP_EPS < hi && push!(pts, c_hi + CDF_STEP_EPS)
+    end
+    if edge_diverges && hi < 1.0 && hi > EDGE_MODEL_PSI_MIN
+        e_lo = max(lo, EDGE_MODEL_PSI_MIN)
+        e_lo - CDF_STEP_EPS > lo && push!(pts, e_lo - CDF_STEP_EPS)
+        append!(pts, (1.0 - (1.0 - e_lo) * ((1.0 - hi) / (1.0 - e_lo))^(j / CDF_LOG_SUBINTERVALS) for j in 0:(CDF_LOG_SUBINTERVALS-1)))
+    end
+    for m in mandatory
+        lo < m < hi || continue
+        l, r = clamp(m - RATIONAL_RES_RADIUS, lo, hi), clamp(m + RATIONAL_RES_RADIUS, lo, hi)
+        push!(pts, max(lo, l - CDF_STEP_EPS), l, r, min(hi, r + CDF_STEP_EPS))
+    end
+    sort!(pts)
+    xq = Float64[pts[1]]
+    @inbounds for j in 2:length(pts)
+        pts[j] - xq[end] > CDF_DEDUP_EPS && push!(xq, pts[j])
+    end
+    xq[end] = hi
+    rho_s = linear_interp(xs, rho_s; extrap=ClampExtrap()).(xq)
+    xs = xq
+
     # Model regions: geometric core (replaces measurement) and geometric edge floor.
     dlog = (4.0 * tau)^(1 / 3)
     h_max = clamp(SMOOTH_H_MAX_REF * (tau / SMOOTH_TAU_REF)^(1 / 3), 2.0 / REFINED_N_CAP, H_TARGET_MAX)
-    # The edge floor assumes a diverging edge q, so it applies only when the edge law fits.
-    edge_diverges = edge_q_law(equil) !== nothing
-    @inbounds for i in 1:n
+    @inbounds for i in eachindex(xs)
         if xs[i] <= CORE_MODEL_PSI_MAX
             rho_s[i] = 1.0 / (dlog * xs[i])
         elseif edge_diverges && xs[i] >= EDGE_MODEL_PSI_MIN
@@ -322,7 +368,7 @@ function _knot_density(equil::PlasmaEquilibrium; tau::Float64, kin::Union{Nothin
         rho_s[i] = max(rho_s[i], 1.0 / h_max)
     end
 
-    return rho_s
+    return xs, rho_s
 end
 
 """
@@ -500,14 +546,13 @@ function refined_psi_grid(equil::PlasmaEquilibrium;
     bracket_coef::Float64=BRACKET_COEF,
     min_spacing::Float64=MIN_KNOT_SPACING,
     N_cap::Int=REFINED_N_CAP)
-    xs = equil.profiles.xs
-    rho = _knot_density(equil; tau, kin)
+    xs, rho = _knot_density(equil; tau, kin, mandatory)
     # Fixed fine patch around each rational surface (see RATIONAL_RES_SPACING).
     if !isempty(mandatory)
         @inbounds for m in mandatory
             h_rat = max(RATIONAL_RES_SPACING, min_knot_spacing(m, min_spacing))
             for i in eachindex(xs)
-                abs(xs[i] - m) <= RATIONAL_RES_RADIUS && (rho[i] = max(rho[i], 1.0 / h_rat))
+                abs(xs[i] - m) <= RATIONAL_RES_RADIUS + CDF_DEDUP_EPS && (rho[i] = max(rho[i], 1.0 / h_rat))
             end
         end
     end
@@ -530,7 +575,6 @@ Knot count the density model implies for a formed equilibrium; a post-refinement
 flags a pass-1 grid that under- or over-sampled a feature.
 """
 function implied_knot_count(equil::PlasmaEquilibrium; tau::Float64, kin::Union{Nothing,KineticProfileSplines}=nothing)
-    xs = equil.profiles.xs
-    rho = _knot_density(equil; tau, kin)
+    xs, rho = _knot_density(equil; tau, kin)
     return ceil(Int, sum(0.5 * (rho[i] + rho[i-1]) * (xs[i] - xs[i-1]) for i in 2:length(xs)))
 end
