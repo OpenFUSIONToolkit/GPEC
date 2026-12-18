@@ -78,7 +78,7 @@ using GeneralizedPerturbedEquilibrium
 
     @testset "Second-order gradient is exact for quadratics on a non-uniform grid" begin
         x = [0.0, 0.1, 0.25, 0.3, 0.5, 0.8, 0.85, 1.0]
-        @test BC._gradient(x, 3 .* x .^ 2 .- 2 .* x .+ 1) ≈ 6 .* x .- 2 rtol = 1e-12
+        @test Eq._gradient(x, 3 .* x .^ 2 .- 2 .* x .+ 1) ≈ 6 .* x .- 2 rtol = 1e-12
     end
 
     @testset "End to end on a DIII-D-like equilibrium with kinetic profiles" begin
@@ -86,7 +86,7 @@ using GeneralizedPerturbedEquilibrium
         inputs = TOML.parsefile(joinpath(dir, "gpec.toml"))
         equil = Eq.PlasmaEquilibrium(GPEC.equilibrium_config(inputs, dir))
         x = collect(range(0.05, 0.95; length=91))
-        r = BC.bootstrap_current(equil; psi_N=x)
+        r = Eq.bootstrap_current(equil; psi_N=x)
         @test all(isfinite, r.jdotB)
         @test all(0 .< r.f_t .< 1)
         @test all(r.eps .> 0)
@@ -103,30 +103,30 @@ using GeneralizedPerturbedEquilibrium
         @test 0.02 < frac < 0.8
         # The trapped fraction is the shared exact one by default; TokaMaker's form is an option and differs by about a percent of f_t
         tf = GPEC.Utilities.TrappedFraction
-        g = BC.surface_moments(equil, x[46])
+        g = Eq.surface_moments(equil, x[46])
         @test r.f_t[46] == tf.trapped_fraction(g.B, g.weights)
-        rl = BC.bootstrap_current(equil; psi_N=x, trapped_fraction_method=tf.LinLiuMiller())
+        rl = Eq.bootstrap_current(equil; psi_N=x, trapped_fraction_method=tf.LinLiuMiller())
         @test rl.f_t[46] == tf.trapped_fraction(g.B, g.weights, tf.LinLiuMiller())
         @test all(abs.(rl.f_t .- r.f_t) .< 0.03 .* r.f_t)
         # One surface with spline gradients agrees with the profile's finite differences on a fine grid
         xf = collect(range(0.05, 0.95; length=361))
-        rf = BC.bootstrap_current(equil; psi_N=xf)
+        rf = Eq.bootstrap_current(equil; psi_N=xf)
         for k in (61, 181, 301, 353)   # ψ_N = 0.2, 0.5, 0.8 and 0.93, the last in the pedestal
-            s1 = BC.bootstrap_current_surface(equil, xf[k])
+            s1 = Eq.bootstrap_current_surface(equil, xf[k])
             @test s1.f_t == rf.f_t[k]
             @test s1.jdotB ≈ rf.jdotB[k] rtol = 1e-2
             @test s1.geometry.F == rf.F[k]
         end
-        @test_throws ArgumentError BC.bootstrap_current_surface(equil, 1.0)
-        @test_throws ArgumentError BC.bootstrap_current(equil; psi_N=[0.2, 0.5])
-        @test_throws ArgumentError BC.bootstrap_current(equil; psi_N=[0.5, 0.3, 0.7])
-        @test_throws ArgumentError BC.bootstrap_current(equil; psi_N=[0.0, 0.5, 0.9])
+        @test_throws ArgumentError Eq.bootstrap_current_surface(equil, 1.0)
+        @test_throws ArgumentError Eq.bootstrap_current(equil; psi_N=[0.2, 0.5])
+        @test_throws ArgumentError Eq.bootstrap_current(equil; psi_N=[0.5, 0.3, 0.7])
+        @test_throws ArgumentError Eq.bootstrap_current(equil; psi_N=[0.0, 0.5, 0.9])
         # The default spans the equilibrium's own surfaces, so it reaches the pedestal; psi_N past them is refused.
         lo, hi = prof.xs[1] > 0 ? prof.xs[1] : prof.xs[2], prof.xs[end]
-        rd = BC.bootstrap_current(equil)
+        rd = Eq.bootstrap_current(equil)
         @test (rd.psi_N[1], rd.psi_N[end], length(rd.psi_N)) == (lo, hi, 91)
         @test rd.psi_N[end] > 0.95 && maximum(abs, rd.jdotB) >= maximum(abs, r.jdotB)
-        @test_throws r"outside the equilibrium's surfaces" BC.bootstrap_current(equil; psi_N=[0.5, 0.9, (hi + 1) / 2])
-        @test_throws r"outside the equilibrium's surfaces" BC.bootstrap_current_surface(equil, lo / 2)
+        @test_throws r"outside the equilibrium's surfaces" Eq.bootstrap_current(equil; psi_N=[0.5, 0.9, (hi + 1) / 2])
+        @test_throws r"outside the equilibrium's surfaces" Eq.bootstrap_current_surface(equil, lo / 2)
     end
 end
