@@ -292,6 +292,11 @@ using GeneralizedPerturbedEquilibrium.Equilibrium
         # The deck's composition overrides the dd's
         deck_species = [Equilibrium.IonSpecies(; z=1, m=1, fraction=1.0)]
         @test PlasmaEquilibrium(dd; kw..., ion_species=deck_species).kinetic.ion_species == deck_species
+        # A lumped main ion (eg. FUSE's DT, a ≈ 2.515) is rounded, with a warning
+        dd_dt, _ = with_core_profiles!(imas_dd())
+        dd_dt.core_profiles.profiles_1d[1].ion[1].element[1].a = 2.515
+        kin_dt = @test_logs (:warn, r"non-integer mass") match_mode = :any PlasmaEquilibrium(dd_dt; kw...).kinetic
+        @test kin_dt.ion_species[1].m == 3
         @test PlasmaEquilibrium(imas_dd(); kw...).kinetic === nothing   # no core_profiles
 
         # psi_norm is required with an inverse grid, and must match it

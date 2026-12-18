@@ -258,7 +258,13 @@ end
 
 # Main-ion species and impurity of the dd, as KineticProfileData keywords (the defaults where the dd gives none)
 function _imas_composition(ions, main, n_main)
-    mass(ion) = round(Int, getproperty(ion.element[1], :a, 2.0))
+    function mass(ion)
+        a = getproperty(ion.element[1], :a, 2.0)
+        m = round(Int, a)
+        abs(a - m) > 0.1 && @warn "IMAS ion $(getproperty(ion, :label, "")) has non-integer mass a = $a (e.g. lumped DT); " *
+              "rounding to m = $m. Override via `ion_species` if needed."
+        return m
+    end
     label(ion, k) = (l = getproperty(ion, :label, ""); isempty(l) ? "ion$k" : l)
     composition = if length(main) == 1
         (; ion_species=[IonSpecies(; z=1, m=mass(main[1]), fraction=1.0)])
