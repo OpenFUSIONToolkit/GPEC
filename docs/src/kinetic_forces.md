@@ -62,7 +62,6 @@ With a wall and a free-boundary response, an orbit that returns is kept and driv
 - a single toroidal mode number.
 
 Orbits that strike the wall are dropped from the torque and counted in `exterior_fraction`.
-For a fast-ion source, [`first_orbit_loss`](@ref GeneralizedPerturbedEquilibrium.KineticForces.first_orbit_loss) counts the births on orbits that strike the wall and returns the torque of the return current that balances their loss, which does not depend on the applied field.
 
 ## Running it
 

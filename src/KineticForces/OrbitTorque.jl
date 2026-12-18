@@ -370,10 +370,15 @@ function _exterior_split!(acc, strikes, ext_max, il, rz, g, psi, theta0, lam, sv
         if o.status in (:trapped, :passing)
             acc[1] += w
             ext_max[] = isnan(ext_max[]) ? o.psi_range[2] : max(ext_max[], o.psi_range[2])
-        elseif o.status == :wall
+            continue
+        end
+        # A lost orbit leaves through the end the machine's particle reaches, which is its other end when bt_sign < 0.
+        status, Rend, Zend = rz.time_reversed ? machine_orbit_end(rz, R0, Z0, lam, u^2 * T_s, sv; mass, chrg, rtol=ORBIT_RTOL) :
+                             (o.status, o.sol.u[end][1], o.sol.u[end][2])
+        if status == :wall
             acc[2] += w
-            push!(strikes, (il, o.sol.u[end][1], o.sol.u[end][2], w))
-        elseif o.status == :box
+            push!(strikes, (il, Rend, Zend, w))
+        elseif status == :box
             acc[3] += w
         end
     end
@@ -416,7 +421,10 @@ function _sample_segment(orbit, neighbour, measure, action!, psi0::Float64, pass
         end
         x = u^2
         dj = zeros(nh)
-        action!(dj, o, x)
+        if action!(dj, o, x) === false   # the action could not be evaluated: dropped like an orbit of another class
+            nstatus[6] += 1
+            return nothing
+        end
         wd = (-o.wphi + (passing ? o.dir_theta * q * o.wb : 0.0) - (potential ? welec : 0.0)) / x
         # ∂ψ̄/∂ψ₀ at fixed (E, μ): each side takes the largest step of ORBIT_DPSI_STEPS whose neighbour keeps the class; a
         # three-point difference where both sides do, else one-sided, else the sample is dropped.

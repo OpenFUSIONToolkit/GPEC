@@ -38,13 +38,17 @@ end
 
 The perturbed field outside the control surface, tabulated for the drive of `forb` orbits that cross it: complex
 amplitudes of δB ∝ e^{i(mθ − nϕ)} on ϕ = 0 (as `PerturbedEquilibrium.harmonics`), each as cubic interpolants of its real
-and imaginary parts on an (R, Z) grid over the wall's box.
+and imaginary parts on an (R, Z) grid over the wall's box. The field steps at the control surface, where its
+representation changes, so each side has its own interpolants, continued smoothly across the surface, and no spline
+straddles the step.
 
 ## Fields
 
   - `n`: toroidal mode number
-  - `BR`, `Bphi`, `BZ`: (real, imaginary) interpolants of the R, ϕ and Z amplitudes in T
+  - `BR`, `Bphi`, `BZ`: (real, imaginary) interpolants of the R, ϕ and Z amplitudes in T outside the control surface
+  - `BR_in`, `Bphi_in`, `BZ_in`: the same inside it
   - `psi_switch`: ψ_N at which the drive switches from Lagrangian to Eulerian (`orbit_switch_surface`, just inside ψ_lim)
+  - `psi_lim`: ψ_N of the control surface
   - `nan_nodes`: grid nodes outside the wall where the coil field is singular, set to zero
 """
 struct ExteriorDrive{I}
@@ -52,18 +56,58 @@ struct ExteriorDrive{I}
     BR::NTuple{2,I}
     Bphi::NTuple{2,I}
     BZ::NTuple{2,I}
+    BR_in::NTuple{2,I}
+    Bphi_in::NTuple{2,I}
+    BZ_in::NTuple{2,I}
     psi_switch::Float64
+    psi_lim::Float64
     nan_nodes::Int
+end
+# One field on both sides of the control surface.
+ExteriorDrive(n::Int, BR, Bphi, BZ, psi_switch::Float64, nan_nodes::Int) =
+    ExteriorDrive(n, BR, Bphi, BZ, BR, Bphi, BZ, psi_switch, psi_switch, nan_nodes)
+
+# Values of the nodes outside `keep` filled from their kept neighbours, layer by layer, so a spline of the result
+# continues the kept field smoothly past the edge of its region. Each layer takes the linear continuation along grid
+# lines through two kept nodes (exact for a linear field), and a neighbour's value only where no node has two.
+function _continue_region(A::AbstractMatrix{T}, keep::AbstractMatrix{Bool}) where {T}
+    B, have = copy(A), copy(keep)
+    any(have) || return zero(B)
+    nR, nZ = size(A)
+    ok(i, j) = 1 <= i <= nR && 1 <= j <= nZ && have[i, j]
+    dirs = ((1, 0), (-1, 0), (0, 1), (0, -1))
+    while !all(have)
+        newly = Tuple{Int,Int,T}[]
+        for linear in (true, false)
+            for j in 1:nZ, i in 1:nR
+                have[i, j] && continue
+                acc, k = zero(T), 0
+                for (di, dj) in dirs
+                    ok(i + di, j + dj) || continue
+                    two = ok(i + 2di, j + 2dj)
+                    linear && !two && continue
+                    acc += two ? 2B[i+di, j+dj] - B[i+2di, j+2dj] : B[i+di, j+dj]
+                    k += 1
+                end
+                k > 0 && push!(newly, (i, j, acc / k))
+            end
+            isempty(newly) || break
+        end
+        for (i, j, x) in newly
+            B[i, j], have[i, j] = x, true
+        end
+    end
+    return B
 end
 
 """
-    exterior_drive(pe, c::CylindricalOrbitField, psi_switch; spacing=0.01) → ExteriorDrive
+    exterior_drive(pe, c::CylindricalOrbitField, psi_switch; psi_lim, spacing=0.01) → ExteriorDrive
 
 Tabulate the total perturbed field of `pe` (plasma response and coils) on an (R, Z) grid of `spacing` m over the box of
-the wall of `c`, padded by two cells, for orbits lost in flux coordinates at `psi_switch` (the orbit field's `psi_max`).
-Errors if a node inside the wall is not finite.
+the wall of `c`, padded by two cells, for orbits lost in flux coordinates at the control surface `psi_lim` and driven
+Eulerian beyond `psi_switch`. Errors if a node inside the wall is not finite.
 """
-function exterior_drive(pe, c::CylindricalOrbitField, psi_switch::Float64; spacing::Float64=0.01)
+function exterior_drive(pe, c::CylindricalOrbitField, psi_switch::Float64; psi_lim::Float64, spacing::Float64=0.01)
     c.wall === nothing && throw(ArgumentError("exterior_drive needs a wall in the orbit field"))
     ffs = pe.response.ffs
     ffs.npert == 1 || throw(ArgumentError("exterior_drive supports a single toroidal mode"))
@@ -76,6 +120,8 @@ function exterior_drive(pe, c::CylindricalOrbitField, psi_switch::Float64; spaci
     col = findfirst(==(ffs.nlow), H.n_modes)
     col === nothing && error("exterior_drive: no n = $(ffs.nlow) in the perturbed field")
     nbad = 0
+    outside = reshape(H.region .== 1, length(Rs), length(Zs))
+    spl(A) = (cubic_interp((Rs, Zs), real.(A)), cubic_interp((Rs, Zs), imag.(A)))
     comps = map((H.B_R, H.B_ϕ, H.B_Z)) do B
         A = reshape(B[:, col], length(Rs), length(Zs))
         for k in eachindex(A)
@@ -85,12 +131,18 @@ function exterior_drive(pe, c::CylindricalOrbitField, psi_switch::Float64; spaci
             A[k] = 0
             nbad += 1
         end
-        (cubic_interp((Rs, Zs), real.(A)), cubic_interp((Rs, Zs), imag.(A)))
+        (spl(_continue_region(A, outside)), spl(_continue_region(A, .!outside)))
     end
-    return ExteriorDrive(ffs.nlow, comps..., psi_switch, nbad ÷ 3)
+    return ExteriorDrive(ffs.nlow, first.(comps)..., last.(comps)..., psi_switch, psi_lim, nbad ÷ 3)
 end
 
 _ext_field(I::NTuple{2}, R, Z) = complex(I[1]((R, Z)), I[2]((R, Z)))
+# The field components (R, ϕ, Z) at (R, Z), from the interpolants of the side of the control surface the point is on.
+function _ext_fields(ext::ExteriorDrive, c::CylindricalOrbitField, R, Z, ψN)
+    inside = ψN < ext.psi_lim && _inside_lcfs(c, ψN, Z)
+    I = inside ? (ext.BR_in, ext.Bphi_in, ext.BZ_in) : (ext.BR, ext.Bphi, ext.BZ)
+    return _ext_field(I[1], R, Z), _ext_field(I[2], R, Z), _ext_field(I[3], R, Z)
+end
 
 # (ψ_N, θ) of the point (R, Z) on the flux-coordinate map of `g`, by Newton from (ψ, θ); θ in turns.
 function _flux_point(g::GuidingCenterField, R::Float64, Z::Float64, ψ::Float64, θ::Float64)
@@ -109,15 +161,15 @@ function _flux_point(g::GuidingCenterField, R::Float64, Z::Float64, ψ::Float64,
     return ψ, mod(θ, 1.0), hypot(g.R((ψ, θ)) - R, g.Z((ψ, θ)) - Z)
 end
 
-# The same, retried from the nearest of 64 seeds on the surface ψ when Newton from θ does not converge.
+# The same, retried from the nearest of 64 seeds on the surface ψ when Newton from θ does not converge; `nothing` if
+# that fails too.
 function _flux_point_robust(g::GuidingCenterField, R::Float64, Z::Float64, ψ::Float64, θ::Float64)
     r = _flux_point(g, R, Z, ψ, θ)
     r[3] < 1e-8 && return r
     θs = (0:63) ./ 64
     θ1 = θs[argmin([hypot(g.R((ψ, t)) - R, g.Z((ψ, t)) - Z) for t in θs])]
     r = _flux_point(g, R, Z, ψ, θ1)
-    r[3] < 1e-8 || error("forb exterior: no flux coordinates for (R, Z) = ($R, $Z), residual $(r[3]) m")
-    return r
+    return r[3] < 1e-8 ? r : nothing
 end
 
 # Inside the response domain: closed flux surfaces below the switch surface.
@@ -137,7 +189,8 @@ end
 |δJ_ℓ|² of a closed (R, Z) orbit `o` that crosses ψ_lim, in the normalization of `_orbit_action!`. The orbit is sampled
 at `nsample` uniform times plus every crossing of ψ_lim, each crossing found to 1e-12 of the period on the dense
 solution, and the action is the trapezoid sum over these nodes: Lagrangian inside, Eulerian plus the gauge term outside
-(file header), so the integrand is smooth within each piece.
+(file header), so the integrand is smooth within each piece. Returns `false`, and the sample is dropped, if a point
+inside does not invert to flux coordinates.
 """
 function _orbit_action_rz!(out, o::GuidingCenterOrbit, g::GuidingCenterField, c::CylindricalOrbitField, ext::ExteriorDrive,
     intr, lam::Float64, energy::Float64, mass::Float64, chrg::Float64, n::Int, lmax::Int, divxfac::Float64, flip::Bool,
@@ -168,9 +221,15 @@ function _orbit_action_rz!(out, o::GuidingCenterOrbit, g::GuidingCenterField, c:
     m1 = first(intr.mfac)
     dbob, divx, xs = zeros(ComplexF64, intr.mpert), zeros(ComplexF64, intr.mpert), zeros(ComplexF64, intr.mpert)
     θprev = Ref(atan(sol.u[1][2] - c.zo, sol.u[1][1] - c.ro) / twopi)
+    failed = Ref(false)
     # Inside: the Lagrangian amplitude A e^{inν} and G = Ze s psio ξ^ψ e^{inν}/(in), at (R, Z) via (ψ, θ).
     function lagrangian(u, ψN)
-        ψ, θ, _ = _flux_point_robust(g, u[1], u[2], ψN, θprev[])
+        fp = _flux_point_robust(g, u[1], u[2], ψN, θprev[])
+        if fp === nothing
+            failed[] = true
+            return zero(ComplexF64), zero(ComplexF64), ψN
+        end
+        ψ, θ, _ = fp
         θprev[] = θ
         w = u[4]
         if ψ < intr.psilow
@@ -194,20 +253,16 @@ function _orbit_action_rz!(out, o::GuidingCenterOrbit, g::GuidingCenterField, c:
         A = (w^2 * divxfac * sd + (w^2 - 0.5 * lam * g.B((ψ, θ)) / g.bo) * sb) * eν
         return A, chrg * c.s * c.psio * sx * eν / (im * n), ψ
     end
-    # Eulerian drive −(μ b·δB − Ze v_gc·δA + Ze δΦ)/(2E) on ϕ = 0, without the gauge term. Ze δΦ = −ZeΦ′ξ^ψ is added only
-    # with `potential` and where ξ^ψ exists; the action evaluates it outside the switch surface, where δΦ is taken as zero.
-    function eulerian(u; potential::Bool=true)
+    # Eulerian drive −(μ b·δB − Ze v_gc·δA)/(2E) on ϕ = 0, without the gauge term. It is evaluated only outside the
+    # switch surface, where δΦ is taken as zero (file header).
+    function eulerian(u)
         R, Z = u[1], u[2]
         f = cylindrical_field(c, R, Z)
         _gc_rhs_rz!(du, u, p, 0.0)
         sc = v / c.ro
         VR, VZ = du[1] * sc, du[2] * sc
-        XR, Xφ, XZ = _ext_field(ext.BR, R, Z), _ext_field(ext.Bphi, R, Z), _ext_field(ext.BZ, R, Z)
+        XR, Xφ, XZ = _ext_fields(ext, c, R, Z, f.ψN)
         AP = mu * (f.BR * XR + f.Bφ * Xφ + f.BZ * XZ) / f.B + chrg * R / (im * n) * (VZ * XR - VR * XZ)
-        if potential && g.phi !== nothing && f.ψN < ext.psi_switch && _inside_lcfs(c, f.ψN, Z)
-            _, G, ψ = lagrangian(u, f.ψN)
-            AP -= _dphi(g, ψ) * G * (im * n) / (c.s * c.psio)
-        end
         return -AP / (2 * energy)
     end
     # Values on the nodes: (τ, integrand without the gauge term, G at the node), one per side at a crossing.
@@ -222,12 +277,13 @@ function _orbit_action_rz!(out, o::GuidingCenterOrbit, g::GuidingCenterField, c:
             push!(vals, (τ, eulerian(u), zero(ComplexF64), false))
         else
             A, G = lagrangian(u, min(ψN, ext.psi_switch))
-            P = eulerian(u; potential=false)
+            P = eulerian(u)
             # order the two sides along the orbit
             wasin = isempty(vals) ? true : vals[end][4]
             wasin ? (push!(vals, (τ, A, G, true)); push!(vals, (τ, P, G, false))) : (push!(vals, (τ, P, G, false)); push!(vals, (τ, A, G, true)))
         end
     end
+    failed[] && return false
     # Phase: e^{−inϕ} along the orbit, with the mean advance taken out as in `_orbit_action!`.
     u0, uend = sol.u[1], sol.u[end]
     Δφ = uend[3] - u0[3]
@@ -281,5 +337,5 @@ function _orbit_action_rz!(out, o::GuidingCenterOrbit, g::GuidingCenterField, c:
         end
         out[i] = wbbar * abs2(I * g.ro) / 2 / g.ro^2
     end
-    return nothing
+    return true
 end

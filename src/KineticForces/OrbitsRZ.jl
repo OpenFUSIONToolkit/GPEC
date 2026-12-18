@@ -5,7 +5,17 @@ The same Littlejohn equations and constants of motion as `Orbits.jl`, with the f
 equilibrium instead of the flux-coordinate tables, which are singular on the separatrix. With (R, φ, Z) right-handed
 and φ the geometric toroidal angle of `Orbits.jl`, B = s psio ∇φ×∇ψ_N + F∇φ, so P_φ = m v∥ F/B − Z e s psio ψ_N is
 the same constant. F is the vacuum F(1) outside the last closed flux surface.
+
+This field has F > 0 and the poloidal sign that makes q > 0, so it is the machine field with B_φ flipped when
+bt_sign < 0 and with the poloidal field flipped when the helicity is negative. Flipping the poloidal field alone is a
+mirror image of the machine (φ → −φ), whose orbits trace the same (R, Z) paths in the same direction. Flipping B_φ
+alone is that mirror image with time reversed (B → −B), whose orbits trace the same paths backwards. So when
+bt_sign < 0 the machine's particle runs each orbit in the opposite direction: closed orbits, and so the torque, are
+unchanged, but a lost orbit leaves through its other end, which [`machine_orbit_end`](@ref) follows.
 """
+
+# Points per integration step at which the wall, box and section events are checked.
+const ORBIT_RZ_EVENT_POINTS = 8
 
 """
     CylindricalOrbitField
@@ -24,6 +34,7 @@ Equilibrium field for guiding-center orbits in (R, Z), from ψ(R, Z) of a direct
   - `box`: (R_min, R_max, Z_min, Z_max) of the ψ grid, outside which ψ is extrapolated
   - `s`, `psio`, `bo`, `ro`, `zo`: sign in B^θ = s psio/𝒥, flux per radian, axis field, magnetic axis
   - `q`: safety factor q(ψ_N), for the field-line advance of a passing orbit
+  - `time_reversed`: whether the machine's particles run the orbits of this field backwards (bt_sign < 0)
 """
 struct CylindricalOrbitField{P,S,D,Q,W,QS}
     psi::P
@@ -41,6 +52,7 @@ struct CylindricalOrbitField{P,S,D,Q,W,QS}
     ro::Float64
     zo::Float64
     q::QS
+    time_reversed::Bool
 end
 
 """
@@ -57,7 +69,7 @@ function cylindrical_orbit_field(equil, g::GuidingCenterField; wall=nothing)
     psi_phi = Float64(last(equil.rzphi_xs))
     q = equil.profiles.q_spline
     return CylindricalOrbitField(psi, g.F, g.dFdpsi, g.F(1.0), zlcfs, g.phi, psi_phi, wall === nothing ? nothing : WallPolygon(wall),
-        (first(xs), last(xs), first(ys), last(ys)), g.s, g.psio, g.bo, g.ro, equil.zo, q)
+        (first(xs), last(xs), first(ys), last(ys)), g.s, g.psio, g.bo, g.ro, equil.zo, q, equil.params.bt_sign < 0)
 end
 
 """
@@ -217,7 +229,7 @@ end
 
 function _rz_event!(integ, idx, up::Bool)
     p = integ.p
-    if idx == 1 && integ.t > 1e-6
+    if idx == 1 && abs(integ.t) > 1e-6
         k = round(Int, integ.u[6] - p.theta0)
         dir = (up ? 1.0 : -1.0) * (isodd(k) ? -1.0 : 1.0)
         p.ncross += 1
@@ -242,7 +254,7 @@ end
 
 Integrate the orbit through (`R0`, `Z0`) with kinetic energy `energy` (J) there, pitch `lambda` = μB₀/E and sign
 `sigma` of v∥, until it closes, crosses the wall (`:wall`), leaves the ψ grid (`:box`), or `tau_max` (in R₀/v) passes.
-Returns `nothing` if the start point is forbidden. The orbit closes on its return to the ray from the magnetic axis
+Returns `nothing` if the start point is forbidden. A negative `tau_max` integrates backwards in time. The orbit closes on its return to the ray from the magnetic axis
 through the start point, at the start ψ_N and in the start direction, as in `guiding_center_orbit`. The solution's
 state is (R, Z, φ, v∥/v, ∫ψ_N dτ, ϑ) in τ = t v/R₀, ϑ the poloidal angle about the axis in turns.
 """
@@ -258,10 +270,12 @@ function guiding_center_orbit_rz(c::CylindricalOrbitField, R0::Real, Z0::Real, l
     p = _RZOrbitParams(c, Float64(mass), Float64(chrg), mu, v, theta0, f0.ψN, 0.0, 0, 0, :unclosed, (Ref(1), Ref(1)))
     du = similar(u0)
     _gc_rhs_rz!(du, u0, p, 0.0)
-    p.dir0 = sign(du[6])
+    p.dir0 = sign(du[6]) * sign(tau_max)
     H0, P0 = _energy_rz(c, p, u0), _pphi_rz(c, p, u0)
+    # The event functions are also checked at points inside each step, so a step that grazes the wall (out and back in
+    # within one step) is not missed.
     cb = VectorContinuousCallback(_rz_condition!, (i, idx) -> _rz_event!(i, idx, true),
-        (i, idx) -> _rz_event!(i, idx, false), 3; save_positions=(false, false), interp_points=0)
+        (i, idx) -> _rz_event!(i, idx, false), 3; save_positions=(false, false), interp_points=ORBIT_RZ_EVENT_POINTS)
     prob = ODEProblem(_gc_rhs_rz!, u0, (0.0, Float64(tau_max)), p)
     sol = solve(prob, Vern9(); reltol=rtol, abstol=rtol * 1e-2, callback=cb, dense, save_everystep=dense)
     uend, τn = sol.u[end], sol.t[end]
@@ -271,4 +285,20 @@ function guiding_center_orbit_rz(c::CylindricalOrbitField, R0::Real, Z0::Real, l
     return GuidingCenterOrbit(p.status, tau, twopi / tau, uend[3] / tau, (uend[3] - turn) / tau, uend[5] / τn, extrema(psis),
         p.status == :passing ? Float64(p.winding) : p.dir0, p.ncross, abs(_energy_rz(c, p, uend) / H0 - 1),
         abs(_pphi_rz(c, p, uend) - P0) / abs(chrg * c.psio), sol)
+end
+
+"""
+    machine_orbit_end(c, R0, Z0, lambda, energy, sigma; mass, chrg, rtol=1e-10) → (status, R, Z)
+
+Where the machine's particle on the orbit through (`R0`, `Z0`) goes: the orbit integrated forwards, or backwards when
+`c.time_reversed`, returning its status (`:trapped`, `:passing`, `:wall`, `:box`, `:unclosed`) and end point. Use it
+for the outcome and wall strike of a lost orbit; a closed orbit is the same in either direction.
+"""
+function machine_orbit_end(c::CylindricalOrbitField, R0::Real, Z0::Real, lambda::Real, energy::Real, sigma::Real;
+    mass::Real, chrg::Real, rtol::Real=1e-10, tau_max::Real=2e4)
+    o = guiding_center_orbit_rz(c, R0, Z0, lambda, energy, sigma; mass, chrg, rtol, tau_max=c.time_reversed ? -tau_max : tau_max,
+        dense=false)
+    o === nothing && return nothing
+    uend = o.sol.u[end]
+    return (o.status, uend[1], uend[2])
 end
