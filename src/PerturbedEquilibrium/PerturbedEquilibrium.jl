@@ -252,10 +252,35 @@ function materialize_forcing_modes(ffs::ForceFreeStatesResult, field::ForcingTer
     return sources, ForcingTerms.CoilSet[], replay
 end
 
+# Saturated magnetization of each element of `material` along B₀ at its centroid. Material inside the control surface, or
+# off a g-file's flux map (where ψ(R, Z) would be extrapolated), is refused.
+function _material_magnetization(material::ForcingTerms.MagneticMaterial, B0::MagneticField, equil::Equilibrium.PlasmaEquilibrium)
+    V, c = material.vertices, material.centroid
+    R = hypot.(V[1, :], V[2, :])
+    ing = equil.ingest
+    if ing isa Equilibrium.DirectIngest
+        k = findfirst(i -> !(ing.rmin <= R[i] <= ing.rmax && ing.zmin <= V[3, i] <= ing.zmax), eachindex(R))
+        k === nothing || error(
+            @sprintf(
+                "magnetic material \"%s\": vertex %d at (R, Z) = (%.3f, %.3f) m lies outside the equilibrium's flux grid R ∈ [%.3f, %.3f], Z ∈ [%.3f, %.3f] m; re-export the equilibrium on a grid that covers it",
+                material.name, k, R[k], V[3, k], ing.rmin, ing.rmax, ing.zmin, ing.zmax)
+        )
+    end
+    k = findfirst(==(0), B0(field_points(R, atan.(V[2, :], V[1, :]), V[3, :])).region)
+    k === nothing || throw(
+        ArgumentError(
+            @sprintf("magnetic material \"%s\": vertex %d at (R, Z) = (%.3f, %.3f) m lies inside the control surface; check its units and frame",
+                material.name, k, R[k], V[3, k])
+        )
+    )
+    return ForcingTerms.saturated_magnetization(material, B0(field_points(hypot.(c[1, :], c[2, :]), atan.(c[2, :], c[1, :]), c[3, :])))
+end
+
 function materialize_forcing_modes(ffs::ForceFreeStatesResult, field::ForcingTerms.ForcingMagneticMaterial; verbose::Bool=false, kwargs...)
     equil = ffs.equil
     labels = [isempty(g) ? m.name : g for (m, g) in zip(field.materials, field.groups)]
-    magnetizations = [ForcingTerms.saturated_magnetization(material, equil) for material in field.materials]
+    B0 = equilibrium_field(ffs)
+    magnetizations = [_material_magnetization(material, B0, equil) for material in field.materials]
     cfg = ForcingTerms.CoilConfig(; mtheta_coil=field.mtheta, nzeta_coil=field.nzeta)
     per_set = [ForcingMode[] for _ in field.materials]
     for n in ffs.nlow:ffs.nhigh

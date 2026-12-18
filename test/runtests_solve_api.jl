@@ -1029,7 +1029,7 @@ include("display_check.jl")
                 _stage_deck(dir;
                     extra_sections=Dict{String,Any}(
                         "TJAnalytic" => Dict{String,Any}("solver" => "direct"),
-                        "ForcingTerms" => Dict{String,Any}("forcing_data_format" => "coil", "mtheta_coil" => 128, "nzeta_coil" => 32,
+                        "ForcingTerms" => Dict{String,Any}("mtheta_coil" => 128, "nzeta_coil" => 32,
                             "coil_set" => [hoop]),
                         "PerturbedEquilibrium" => Dict{String,Any}("compute_singular_coupling" => true),
                         "PerturbedFields" => Dict{String,Any}("mtheta" => 72, "nR" => 8, "nZ" => 10, "R_range" => [7.5, 12.5],

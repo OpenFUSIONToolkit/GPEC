@@ -180,6 +180,7 @@ sphere_points(d; c=zeros(3)) = reduce(hcat, [c .+ d .* [sin(t) * cos(p), sin(t) 
     @testset "saturated along the equilibrium field, driving only n = k·N from a ring" begin
         EQ = GeneralizedPerturbedEquilibrium.Equilibrium
         FT = GeneralizedPerturbedEquilibrium.ForcingTerms
+        PE = GeneralizedPerturbedEquilibrium.PerturbedEquilibrium
         gfile = joinpath(@__DIR__, "..", "examples", "DIIID-like_ideal_example", "TkMkr_D3Dlike_Hmode.geqdsk")
         equil = EQ.PlasmaEquilibrium(
             EQ.EquilibriumConfig(; eq_filename=gfile, eq_type="efit", jac_type="hamada",
@@ -189,27 +190,27 @@ sphere_points(d; c=zeros(3)) = reduce(hcat, [c .+ d .* [sin(t) * cos(p), sin(t) 
         R0, Z0, hb = 2.38, equil.zo, [0.015, 0.04, 0.05]     # outboard, between the separatrix and the flux grid's edge
         ring(N) = box_material([(hb, rot(φ) * [R0, 0.0, Z0], rot(φ)) for φ in 2π .* (0:N-1) ./ N]; saturation_field=1.6, fill_fraction=0.8)
 
+        B0 = PE.equilibrium_field(equil)
+        magnetize(m) = PE._material_magnetization(m, B0, equil)
         one = box_material([(hb, [R0, 0.0, Z0], I(3))]; saturation_field=1.6, fill_fraction=0.8)
-        M = saturated_magnetization(one, equil)
-        B0 = EQ.equilibrium_field(equil, [R0], [Z0])
+        M = magnetize(one)
+        B = B0(PE.field_points([R0], [0.0], [Z0]))
         @test norm(M) ≈ 0.8 * 1.6 / MU0
-        @test M[:, 1] ./ norm(M) ≈ normalize([B0.B_R[1], B0.B_phi[1], B0.B_Z[1]])     # at φ = 0, (x, y, z) = (R, φ, Z)
+        @test M[:, 1] ./ norm(M) ≈ normalize([B.B_R[1], B.B_φ[1], B.B_Z[1]])     # at φ = 0, (x, y, z) = (R, φ, Z)
         inside = box_material([(hb, [equil.ro + 0.3, 0.0, equil.zo], I(3))])
-        @test_throws "inside the plasma" saturated_magnetization(inside, equil)
+        @test_throws "inside the control surface" magnetize(inside)
         # The private-flux region below the X-point has ψ_N < 1 too but holds no plasma.
         law = EQ.separatrix_q_law(equil)
         rx, zx = law.r_x[1], law.z_x[1]
         d = hypot(rx - equil.ro, zx - equil.zo)
         below = [rx + 0.06 * (rx - equil.ro) / d, 0.0, zx + 0.06 * (zx - equil.zo) / d]
-        private = box_material([([0.01, 0.01, 0.01], below, I(3))])
-        @test EQ.equilibrium_field(equil, [hypot(below[1], below[2])], [below[3]]).psi_norm[1] < 1
-        @test all(isfinite, saturated_magnetization(private, equil))
-        @test_throws "outside the equilibrium's flux grid" saturated_magnetization(box_material([(hb, [3.0, 0.0, 0.0], I(3))]), equil)
+        @test all(isfinite, magnetize(box_material([([0.01, 0.01, 0.01], below, I(3))])))
+        @test_throws "outside the equilibrium's flux grid" magnetize(box_material([(hb, [3.0, 0.0, 0.0], I(3))]))
 
         # Axisymmetric B₀ makes every element of a ring identical up to rotation, so only n = k·N survives.
         N = 8
         mats = [ring(N)]
-        mags = [saturated_magnetization(mats[1], equil)]
+        mags = [magnetize(mats[1])]
         cfg = FT.CoilConfig(; mtheta_coil=128)
         psi = equil.rzphi_xs[end]
         peak(n) = maximum(abs(mode.amplitude) for mode in material_forcing_modes(mats, mags, equil, cfg, n, -10, 20; psi))
@@ -217,7 +218,7 @@ sphere_points(d; c=zeros(3)) = reduce(hcat, [c .+ d .* [sin(t) * cos(p), sin(t) 
         @test peak(1) < 1e-8 * peak(N) && peak(3) < 1e-8 * peak(N)
         # Breaking the ring by removing one element drives n = 1.
         broken = box_material([(hb, rot(φ) * [R0, 0.0, Z0], rot(φ)) for φ in 2π .* (1:N-1) ./ N]; saturation_field=1.6, fill_fraction=0.8)
-        @test maximum(abs(m.amplitude) for m in material_forcing_modes([broken], [saturated_magnetization(broken, equil)], equil, cfg, 1, -10, 20; psi)) >
+        @test maximum(abs(m.amplitude) for m in material_forcing_modes([broken], [magnetize(broken)], equil, cfg, 1, -10, 20; psi)) >
               1e-3 * peak(N)
     end
 

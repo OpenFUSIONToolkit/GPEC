@@ -418,7 +418,8 @@ function perturbed_fields_from_deck(inputs::AbstractDict, path::AbstractString,
         :points_file => String, :parts => Vector{Symbol}, :singular_surfaces => Bool)
     kwargs = section_keywords(_deck_paths(inputs["PerturbedFields"], path, ("points_file",)), "PerturbedFields", fields)
     get(kwargs, :mtheta, 1) > 0 || throw(ArgumentError("[PerturbedFields] mtheta must be > 0"))
-    file, coil = pop!(kwargs, :points_file, nothing), forcing.forcing_data_format == "coil"
+    coil = !isempty(forcing.coil_sets_raw) && isempty(forcing.forcing_data_file) && isempty(forcing.magnetic_materials_raw) && isempty(forcing.thincurr_raw)
+    file = pop!(kwargs, :points_file, nothing)
     parts = PerturbedEquilibrium._check_parts(pop!(kwargs, :parts, coil ? [:plasma, :coil, :total] : [:plasma]))
     singular_surfaces = pop!(kwargs, :singular_surfaces, false)
     operators, grid = filter(p -> p.first == :mtheta, kwargs), filter(p -> p.first != :mtheta, kwargs)
@@ -429,7 +430,7 @@ function perturbed_fields_from_deck(inputs::AbstractDict, path::AbstractString,
         (size(pts, 2) == 2 && all(>(0), @view(pts[:, 1]))) || throw(ArgumentError("[PerturbedFields] points_file must have two R > 0, Z columns"))
         (pts[:, 1], pts[:, 2])
     end
-    :coil in parts && !coil && error("[PerturbedFields] part \"coil\" needs [ForcingTerms] forcing_data_format = \"coil\"")
+    :coil in parts && !coil && error("[PerturbedFields] part \"coil\" needs a [ForcingTerms] of coil sets only")
     singular_surfaces && !get(get(inputs, "PerturbedEquilibrium", Dict{String,Any}()), "compute_singular_coupling", true) &&
         error("[PerturbedFields] singular_surfaces needs [PerturbedEquilibrium] compute_singular_coupling = true")
     singular_surfaces && haskey(inputs, "Match") &&

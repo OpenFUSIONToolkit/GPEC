@@ -291,30 +291,19 @@ function _check_toroidal_resolution(material::MagneticMaterial, grid)
 end
 
 """
-    saturated_magnetization(material, equil) -> Matrix{Float64}
+    saturated_magnetization(material, B0) -> Matrix{Float64}
 
-Magnetization `[3, nelement]` in A/m (Cartesian) of each element of `material`, saturated along the equilibrium
-field at its centroid: M = f μ₀M_s B̂₀ / μ₀ with f the fill fraction. Every vertex must lie inside the equilibrium's flux
-grid and outside the last closed flux surface; material in the private-flux region below an X-point is allowed.
+Magnetization `[3, nelement]` in A/m (Cartesian) of each element of `material`, saturated along the equilibrium field
+`B0 = (; B_R, B_φ, B_Z)` at its centroid (machine cylindrical components at the centroid's toroidal angle):
+M = f μ₀M_s B̂₀ / μ₀ with f the fill fraction.
 """
-function saturated_magnetization(material::MagneticMaterial, equil::Equilibrium.PlasmaEquilibrium)
-    V = material.vertices
-    at_vertices = Equilibrium.equilibrium_field(equil, hypot.(V[1, :], V[2, :]), V[3, :])
-    k = findfirst(at_vertices.inside_lcfs)
-    k === nothing || throw(
-        ArgumentError(
-            @sprintf(
-                "magnetic material \"%s\": vertex %d at (R, Z) = (%.3f, %.3f) m lies inside the plasma (ψ_N = %.4f); check its units and frame",
-                material.name, k, hypot(V[1, k], V[2, k]), V[3, k], at_vertices.psi_norm[k])
-        )
-    )
+function saturated_magnetization(material::MagneticMaterial, B0)
     c = material.centroid
     φ = atan.(c[2, :], c[1, :])
-    B = Equilibrium.equilibrium_field(equil, hypot.(c[1, :], c[2, :]), c[3, :])
-    Bx, By = B.B_R .* cos.(φ) .- B.B_phi .* sin.(φ), B.B_R .* sin.(φ) .+ B.B_phi .* cos.(φ)
+    Bx, By = B0.B_R .* cos.(φ) .- B0.B_φ .* sin.(φ), B0.B_R .* sin.(φ) .+ B0.B_φ .* cos.(φ)
     Ms = material.fill_fraction * material.saturation_field / (4π * MU0_OVER_4PI)
-    Bmag = sqrt.(Bx .^ 2 .+ By .^ 2 .+ B.B_Z .^ 2)
-    return Ms .* vcat((Bx ./ Bmag)', (By ./ Bmag)', (B.B_Z ./ Bmag)')
+    Bmag = sqrt.(Bx .^ 2 .+ By .^ 2 .+ B0.B_Z .^ 2)
+    return Ms .* vcat((Bx ./ Bmag)', (By ./ Bmag)', (B0.B_Z ./ Bmag)')
 end
 
 """

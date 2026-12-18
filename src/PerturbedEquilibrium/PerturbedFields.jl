@@ -102,13 +102,12 @@ end
 function _coil_terms(pe::PerturbedEquilibriumState)
     ffs = pe.response.ffs
     terms = ForcingTerms._field_terms(pe.forcing)
-    coils = Vector{_CoilTerm}(undef, length(terms))
-    for (i, t) in enumerate(terms)
-        cfg = ForcingTerms.CoilConfig(t.ctrl)
-        sets = length(terms) == 1 && !isempty(pe.coil_sets) ? pe.coil_sets : ForcingTerms.load_coil_sets(cfg, ffs.nlow; equil=ffs.equil)
-        coils[i] = _CoilTerm(t.scale, cfg, sets, ForcingTerms._wire_samples(sets))
+    # pe.coil_sets lists the coil sets leaf by leaf, as materialized.
+    offsets = cumsum([0; [length(t.config.coil_sets) for t in terms]])
+    return map(enumerate(terms)) do (i, t)
+        sets = length(pe.coil_sets) == offsets[end] ? pe.coil_sets[offsets[i]+1:offsets[i+1]] : ForcingTerms.load_coil_sets(t.config, ffs.nlow; equil=ffs.equil)
+        _CoilTerm(t.scale, t.config, sets, ForcingTerms._wire_samples(sets))
     end
-    return coils
 end
 
 function _coil_harmonics(coils::Vector{_CoilTerm}, equil::Equilibrium.PlasmaEquilibrium, n_modes::Vector{Int}, R, Z)
@@ -439,11 +438,11 @@ end
 
 _surface_source(f::MagneticField) = only(src for src in f.sources if src isa _SurfaceSource)
 
-# Exterior B_ext exists off-surface only when every forcing term carries 3D coil geometry (file/spectrum modes live only on psilim).
-_has_coils(field::ForcingTerms.ForcingField) = all(t -> t isa ForcingTerms.ForcingSource && t.ctrl.forcing_data_format == "coil", ForcingTerms._field_terms(field))
+# Exterior B_ext exists off-surface only when every forcing source is a coil set (other sources are evaluated only on psilim).
+_has_coils(field::ForcingTerms.ForcingField) = all(t -> t isa ForcingTerms.ForcingCoils, ForcingTerms._field_terms(field))
 _has_coils(::Nothing) = false
 
-_is_replayable_coil(f) = f isa ForcingTerms.ForcingSource && f.scale == 1 && f.ctrl.forcing_data_format == "coil"
+_is_replayable_coil(f) = f isa ForcingTerms.ForcingCoils && f.scale == 1
 _is_replayable_coil(δB::PerturbedField) = δB.coil !== nothing && any(s -> s isa _CoilSource && s.replayable, δB.coil.sources)
 
 @inline function _rz(equil, psi, theta, hint=(Ref(1), Ref(1)))
