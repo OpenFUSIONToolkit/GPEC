@@ -59,10 +59,10 @@ end
 @inline function _arclength_refine_normal(R::Float64, Z::Float64, psi0::Float64, params::FieldLineDerivParams)
     rc, zc = R, Z
     tol_psi = 1e-13 * max(abs(params.psio), 1e-30)
-    for _ in 1:6
+    for _ in 1:10
         direct_get_bfield!(params.bfield, rc, zc, params.psi_in, params.sq_in, params.sq_in_deriv, params.psio; derivs=1)
         f = params.bfield.psi - psi0
-        abs(f) <= tol_psi && break
+        abs(f) <= tol_psi && return rc, zc
         g2 = params.bfield.psir^2 + params.bfield.psiz^2
         g2 <= 1e-28 && break
         step = f / g2
@@ -70,6 +70,8 @@ end
         zc -= step * params.bfield.psiz
         abs(step) * sqrt(g2) <= 1e-13 * max(abs(rc), 1.0) && break
     end
+    df = params.psi_in((rc, zc)) - psi0
+    !(abs(df) <= 1e-9 * max(abs(params.psio), 1e-30)) && _refine_convergence_error(psi0, df, params.psio)
     return rc, zc
 end
 

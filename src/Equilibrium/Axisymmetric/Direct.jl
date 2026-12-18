@@ -497,6 +497,9 @@ function direct_fieldline_der!(dy, y, params::FieldLineDerivParams, eta)
     dy[4] = dy[1] * jac
 end
 
+@noinline _refine_convergence_error(psi0::Float64, df::Float64, psio::Float64) =
+    error("Flux-surface projection onto ψ = $psi0 failed to converge (|Δψ| = $(abs(df)), |ψ_axis| = $(abs(psio)))")
+
 """
     direct_refine(rfac, eta, psi0, params) -> Float64
 
@@ -506,18 +509,20 @@ Newton-refines the distance `rfac` from the axis at geometric angle `eta` onto t
     cos_eta, sin_eta = cos(eta), sin(eta)
     r_cur = rfac
     tol_psi = 1e-13 * max(abs(params.psio), 1e-30)
-    for _ in 1:6
+    for _ in 1:10
         r = params.ro + r_cur * cos_eta
         z = params.zo + r_cur * sin_eta
         direct_get_bfield!(params.bfield, r, z, params.psi_in, params.sq_in, params.sq_in_deriv, params.psio; derivs=1)
         f = params.bfield.psi - psi0
-        abs(f) <= tol_psi && break
+        abs(f) <= tol_psi && return r_cur
         fp = params.bfield.psir * cos_eta + params.bfield.psiz * sin_eta
         abs(fp) <= 1e-30 && break
         dr = -f / fp
         r_cur += dr
         abs(dr) <= 1e-13 * max(abs(r_cur), 1e-12) && break
     end
+    df = params.psi_in((params.ro + r_cur * cos_eta, params.zo + r_cur * sin_eta)) - psi0
+    !(abs(df) <= 1e-9 * max(abs(params.psio), 1e-30)) && _refine_convergence_error(psi0, df, params.psio)
     return r_cur
 end
 
@@ -558,7 +563,7 @@ Direct equilibrium driver: locates the axis, traces each flux surface with `fiel
     pb = equil_params.power_b
     pr = equil_params.power_r
     prc = equil_params.power_rc
-    is_pest = pbp == 0 && pb == 0 && pr == 2 && prc == 0
+    is_pest = equil_params.jac_type == "pest"
     need_bf = pbp != 0 || pb != 0
     sq_in_deriv_j = need_bf ? deriv1(raw_profile.sq_in) : nothing
     bf_j = DirectBField()
