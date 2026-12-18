@@ -109,12 +109,12 @@ function assert_counterclockwise(x::AbstractVector{<:Real}, z::AbstractVector{<:
 end
 
 """
-    distribute_to_equal_arc_grid(xin, zin)
+    distribute_to_equal_arc_grid(xin, zin, n=length(xin))
 
-Resample the closed curve `(xin, zin)` (endpoint not repeated) to the same number of points equally spaced
-in arc length, returning `(xout, zout)`. Same role as Fortran `eqarcw`, using periodic cubic splines.
+Resample the closed curve `(xin, zin)` (endpoint not repeated) to `n` points equally spaced in arc length,
+returning `(xout, zout)`. Same role as Fortran `eqarcw`, using periodic cubic splines.
 """
-function distribute_to_equal_arc_grid(xin::Vector{Float64}, zin::Vector{Float64})
+function distribute_to_equal_arc_grid(xin::Vector{Float64}, zin::Vector{Float64}, n::Int=length(xin))
 
     mtheta = length(xin)
     dθ = 2π / mtheta
@@ -136,7 +136,7 @@ function distribute_to_equal_arc_grid(xin::Vector{Float64}, zin::Vector{Float64}
     end
 
     # Interpolate the original (x, z) at equal arc-length targets
-    arc_length_targets = range(; start=0, length=mtheta, step=arc_length[end] / mtheta)
+    arc_length_targets = range(; start=0, length=n, step=arc_length[end] / n)
     # arc_length is an uneven grid so we have to specify the period explicitly
     periodic_bc = PeriodicBC(; endpoint=:exclusive, period=arc_length[end])
     xout = cubic_interp(arc_length[1:(end-1)], xin, arc_length_targets; bc=periodic_bc)

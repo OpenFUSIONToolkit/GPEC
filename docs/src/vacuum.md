@@ -36,9 +36,17 @@ shape = "mod_dee"         # the same shape placed by minor_radius instead of sta
 minor_radius = 0.3
 
 [Wall]
-shape = "file"            # a wall contour read from a file
-file = "wall.dat"
+shape = "file"            # a wall contour or 3D wall surface read from an HDF5 file
+file = "wall.h5"
 ```
+
+A wall file is HDF5 with `x`, `y`, `z` in metres (flat with θ varying fastest, or `(mtheta, nzeta)` arrays) and integer
+`mtheta`, `nzeta`, on a grid that excludes the 2π endpoint. With `nzeta = 1` it is a poloidal contour at one toroidal
+angle, used by the 2D vacuum and revolved for an axisymmetric 3D one; any point count is resampled to `mtheta` by
+periodic cubic splines (evenly in arc length when `equal_arc_wall`, else in point index), so the contour should be smooth.
+With `nzeta ≥ 4` it is a full-torus surface for the 3D vacuum, resampled onto the vacuum grid by a periodic bicubic;
+its θ and ζ may run either way, and it must share the plasma's `nfp` symmetry when `nfp > 1`. The wall must enclose the
+plasma, which is checked.
 
 `examples/Solovev_ideal_example` holds a near-marginal kink by a conformal wall; the DIII-D-like examples run without one.
 In a script the shapes are `ConformalWall`, `EllipticalWall`, `DeeWall`, `ModDeeWall` and `FileWall`, passed as the `wall` keyword of the solve (`nothing` for no wall), and the response itself is

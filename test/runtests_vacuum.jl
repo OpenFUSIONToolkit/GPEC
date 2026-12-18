@@ -1,6 +1,14 @@
 using GeneralizedPerturbedEquilibrium: Vacuum
 using QuadGK: quadgk
+using HDF5: h5open
+using AdaptiveArrayPools: @with_pool, ones!
 using GeneralizedPerturbedEquilibrium.Vacuum: ConformalWall, EllipticalWall, DeeWall, ModDeeWall, FileWall
+
+# A FileWall HDF5 file from θ-fastest coordinates (nzeta = 1: a poloidal contour)
+write_wall_h5(path, x, y, z, mtheta, nzeta) =
+    h5open(path, "w") do f
+        f["x"], f["y"], f["z"], f["mtheta"], f["nzeta"] = vec(x), vec(y), vec(z), mtheta, nzeta
+    end
 
 @testset "Vacuum.jl Unit Tests" begin
 
@@ -36,7 +44,7 @@ using GeneralizedPerturbedEquilibrium.Vacuum: ConformalWall, EllipticalWall, Dee
             @test Vacuum.parse_wall(nothing) === nothing
             for (shape, T) in Vacuum.WALL_SHAPES
                 params = Dict{String,Any}("shape" => shape)
-                shape == "file" && (params["file"] = "wall.dat")
+                shape == "file" && (params["file"] = "wall.h5")
                 @test Vacuum.parse_wall(params) isa T
                 params["unused"] = 1
                 err = try
@@ -451,10 +459,9 @@ using GeneralizedPerturbedEquilibrium.Vacuum: ConformalWall, EllipticalWall, Dee
                 inputs = VacuumInput(; x=first.(p.(θ)), z=last.(p.(θ)), ν=zeros(M), mtheta_in=M, m_modes=ms, n_modes=[1], mtheta=M)
                 # No non-Hermitian warning: the solve itself is accurate, not just symmetrized
                 wv_of(u; ea=false) =
-                    mktemp() do path, io
-                        println(io, M, "\n1.7\ni R Z")
-                        foreach(((k, t),) -> println(io, k, " ", join(wallpt(t, g), " ")), enumerate(u))
-                        close(io)
+                    mktempdir() do dir
+                        path = joinpath(dir, "wall.h5")
+                        write_wall_h5(path, first.(wallpt.(u, g)), zeros(M), last.(wallpt.(u, g)), M, 1)
                         @test_logs min_level = Base.CoreLogging.Warn compute_vacuum_response(inputs, FileWall(; file=path, equal_arc_wall=ea)).wv
                     end
                 wvs = [wv_of(θ), wv_of(θ .+ π / M), wv_of(θ .+ 0.3 .* sin.(θ)), wv_of(θ; ea=true)]
@@ -464,10 +471,9 @@ using GeneralizedPerturbedEquilibrium.Vacuum: ConformalWall, EllipticalWall, Dee
 
                 # The wall is checked against the plasma when built: a crossing throws, a gap under a tenth of a cell warns
                 wall_of(gap) =
-                    mktemp() do path, io
-                        println(io, M, "\n1.7\ni R Z")
-                        foreach(((k, t),) -> println(io, k, " ", join(wallpt(t, gap), " ")), enumerate(θ))
-                        close(io)
+                    mktempdir() do dir
+                        path = joinpath(dir, "wall.h5")
+                        write_wall_h5(path, first.(wallpt.(θ, gap)), zeros(M), last.(wallpt.(θ, gap)), M, 1)
                         Vacuum.WallGeometry(inputs, PlasmaGeometry(inputs), FileWall(; file=path, equal_arc_wall=false))
                     end
                 @test_throws ArgumentError wall_of(-g)
@@ -777,10 +783,49 @@ using GeneralizedPerturbedEquilibrium.Vacuum: ConformalWall, EllipticalWall, Dee
             end
         end
 
+        @testset "WallGeometry3D from a FileWall surface" begin
+            # nfp = 3 with k = 1, 2 classes only, so the walled k = 0 nullspace stays out
+            θ, ζ = range(; start=0, length=24, step=2π / 24), (0:11) .* (2π / 36)
+            R = [1.7 + 0.3cos(t) + 0.04cos(t + 3φ) for t in θ, φ in ζ]
+            Z = [0.3sin(t) + 0.04sin(t + 3φ) for t in θ, φ in ζ]
+            inputs_red = VacuumInput(; x=vec(R .* cos.(ζ')), y=vec(R .* sin.(ζ')), z=vec(Z), mtheta_in=24, nzeta_in=12,
+                m_modes=[1, 2], n_modes=[1, 2], mtheta=24, nzeta=12, nfp=3)
+            inputs = Vacuum.expand_field_periods(inputs_red)
+            plasma = Vacuum.PlasmaGeometry3D(inputs)
+            conformal = ConformalWall(; standoff_fraction=0.2, equal_arc_wall=false)
+            G = reshape(Vacuum.WallGeometry3D(inputs, plasma, conformal).r, 24, 36, 3)
+            torus(m, n) = [
+                (c == 3 ? 0.5sin(t) : (1.7 + 0.5cos(t)) * (c == 1 ? cos(φ) : sin(φ))) for t in range(; start=0, length=m, step=2π / m),
+                φ in range(; start=0, length=n, step=2π / n), c in 1:3
+            ]
+            mktempdir() do dir
+                path = joinpath(dir, "wall.h5")
+                save(A) = write_wall_h5(path, A[:, :, 1], A[:, :, 2], A[:, :, 3], size(A, 1), size(A, 2))
+                file_wv() = compute_vacuum_response(inputs_red, FileWall(; file=path)).wv
+
+                # The conformal wall read back with θ and ζ both reversed gives the conformal wall's operator
+                save(G[[1; 24:-1:2], [1; 36:-1:2], :])
+                @test file_wv() ≈ compute_vacuum_response(inputs_red, conformal).wv
+
+                # A surface on a finer grid is resampled onto the vacuum grid
+                save(torus(48, 72))
+                @test Vacuum.WallGeometry3D(inputs, plasma, FileWall(; file=path)).r ≈ reshape(torus(24, 36), :, 3) atol = 1e-10
+
+                # A wall inside the plasma, one without the plasma's nfp = 3 symmetry, and a poloidal contour are rejected
+                asym = copy(G)
+                asym[:, 1:4, 1] .+= 0.05
+                for (bad, msg) in ((2 .* reshape(plasma.r, 24, 36, 3) .- G, "not outside the plasma"), (asym, "3-field-period symmetric"),
+                    (G[:, 1:1, :], "poloidal contour"))
+                    save(bad)
+                    @test_throws msg file_wv()
+                end
+            end
+        end
+
         @testset "WallGeometry3D non-axisymmetric error paths" begin
             inputs = _make_3d_periodic_inputs(; mtheta=24, nzeta=24)
             plasma = GeneralizedPerturbedEquilibrium.Vacuum.PlasmaGeometry3D(inputs)
-            for settings in (EllipticalWall(), DeeWall(), ModDeeWall(), FileWall(; file="some_wall_file.dat"))
+            for settings in (EllipticalWall(), DeeWall(), ModDeeWall())
                 @test_throws ErrorException GeneralizedPerturbedEquilibrium.Vacuum.WallGeometry3D(inputs, plasma, settings)
             end
             # equal_arc_wall has no meaning without a 2D contour and is ignored with a notice. It defaults to
@@ -845,7 +890,12 @@ using GeneralizedPerturbedEquilibrium.Vacuum: ConformalWall, EllipticalWall, Dee
         @testset "compute_vacuum_response 3D nowall" begin
             inputs = _make_3d_inputs(; mtheta=32, nzeta=32, mtheta_eq=17)
             wall_settings = nothing
-            (; wv, I_v, plasma_pts, wall_pts) = compute_vacuum_response(inputs, wall_settings)
+            (; wv, I_v, plasma_pts, wall_pts) = @with_pool outer begin
+                held_f, held_c = ones!(outer, Float64, 8), ones!(outer, ComplexF64, 8)
+                res = compute_vacuum_response(inputs, wall_settings)
+                @test all(==(1.0), held_f) && all(==(1.0 + 0.0im), held_c)
+                res
+            end
 
             numpoints = inputs.mtheta * inputs.nzeta
             num_modes = length(inputs.m_modes) * length(inputs.n_modes)
@@ -1021,16 +1071,44 @@ using GeneralizedPerturbedEquilibrium.Vacuum: ConformalWall, EllipticalWall, Dee
             Rw, Zw = 1.7 .+ 0.6 .* cos.(θ), 0.8 .* sin.(θ)
             wall_response(x, z) =
                 mktempdir() do dir
-                    path = joinpath(dir, "wall.dat")
-                    open(path, "w") do io
-                        println(io, mtheta, "\n", 1.7, "\nindex R Z")
-                        foreach(i -> println(io, i, " ", x[i], " ", z[i]), 1:mtheta)
-                    end
+                    path = joinpath(dir, "wall.h5")
+                    write_wall_h5(path, x, zeros(mtheta), z, mtheta, 1)
                     compute_vacuum_response(make(collect(R), collect(Z)), FileWall(; file=path, equal_arc_wall=false))
                 end
             ccw = wall_response(Rw, Zw)
             cw = @test_logs (:warn, r"runs clockwise") match_mode = :any wall_response(circshift(reverse(Rw), 1), circshift(reverse(Zw), 1))
             @test cw.wv ≈ ccw.wv
+        end
+
+        @testset "FileWall contours" begin
+            mtheta = 64
+            θ(n) = range(; start=0, length=n, step=2π / n)
+            inputs = VacuumInput(; x=collect(1.7 .+ 0.3 .* cos.(θ(mtheta))), z=collect(0.4 .* sin.(θ(mtheta))), ν=zeros(mtheta),
+                mtheta_in=mtheta, nzeta_in=1, m_modes=collect(-2:2), n_modes=[1], mtheta, nzeta=1)
+            plasma = PlasmaGeometry(inputs)
+            mktempdir() do dir
+                path = joinpath(dir, "wall.h5")
+                save(x, z) = write_wall_h5(path, x, zeros(length(x)), z, length(x), 1)
+                file_wall = FileWall(; file=path, equal_arc_wall=false)
+                contour() = (w = Vacuum.WallGeometry(inputs, plasma, file_wall); hcat(w.x, w.z))
+
+                # A contour written from a built-in shape reproduces that shape's operator
+                conformal = ConformalWall(; standoff_fraction=0.3, equal_arc_wall=false)
+                built = Vacuum.WallGeometry(inputs, plasma, conformal)
+                save(built.x, built.z)
+                @test compute_vacuum_response(inputs, file_wall).wv ≈ compute_vacuum_response(inputs, conformal).wv
+
+                # The file's point count does not matter: a 4× oversampled contour resamples to the mtheta-point one
+                save(1.7 .+ 0.6 .* cos.(θ(mtheta)), 0.8 .* sin.(θ(mtheta)))
+                ref = contour()
+                save(1.7 .+ 0.6 .* cos.(θ(4mtheta)), 0.8 .* sin.(θ(4mtheta)))
+                @test contour() ≈ ref
+
+                # A 3D wall surface cannot serve the 2D vacuum
+                φ = θ(4)'
+                write_wall_h5(path, (1.7 .+ 0.6 .* cos.(θ(mtheta))) .* cos.(φ), (1.7 .+ 0.6 .* cos.(θ(mtheta))) .* sin.(φ), 0.8 .* sin.(θ(mtheta)) .+ 0 .* φ, mtheta, 4)
+                @test_throws "poloidal contour" contour()
+            end
         end
 
         @testset "compute_vacuum_response 3D conformal wall on a non-axisymmetric boundary" begin

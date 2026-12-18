@@ -165,12 +165,12 @@ end
                 doctored = joinpath(out_dir, "source.h5")
                 cp(source_h5, doctored)
                 kinetic = GeneralizedPerturbedEquilibrium.Equilibrium.read_kinetic_file(joinpath(@__DIR__, "..", "examples", "TJ_kinetic_NTV_example", "kinetic.dat"))
-                wall_text = "3\n1.0\nindex R Z\n1 2.0 0.0\n2 1.5 0.5\n3 1.5 -0.5\n"
+                wall_bytes = UInt8[0x89, 0x48, 0x44, 0x46, 0x0d, 0x0a, 0x1a, 0x0a]  # replayed byte for byte, not parsed
                 h5open(doctored, "r+") do h5
                     inputs = TOML.parse(read(h5, "Input/gpec_toml_raw"))
                     # Neither file exists: the replay must take both from the snapshot.
                     inputs["Equilibrium"]["kinetic_file"] = joinpath(out_dir, "gone.dat")
-                    inputs["Wall"] = Dict{String,Any}("shape" => "file", "file" => joinpath(out_dir, "gone_wall.dat"))
+                    inputs["Wall"] = Dict{String,Any}("shape" => "file", "file" => joinpath(out_dir, "gone_wall.h5"))
                     delete_object(h5, "Input/gpec_toml_raw")
                     h5["Input/gpec_toml_raw"] = sprint(TOML.print, inputs)
                 end
@@ -179,12 +179,12 @@ end
                     GeneralizedPerturbedEquilibrium.Equilibrium.write_kinetic_group!(create_group(h5, "Input/RawInputs/Kinetic"), kinetic)
                 end
                 @test_throws r"records no Input/RawInputs/Wall" GeneralizedPerturbedEquilibrium.build_inputs_from_h5([doctored, "--output-dir", out_dir])
-                h5open(h5 -> h5["Input/RawInputs/Wall/wall_file_raw"] = wall_text, doctored, "r+")
+                h5open(h5 -> h5["Input/RawInputs/Wall/wall_file_raw"] = wall_bytes, doctored, "r+")
                 inputs = first(GeneralizedPerturbedEquilibrium.build_inputs_from_h5([doctored, "--output-dir", out_dir]))
                 @test inputs["Equilibrium"]["kinetic_file"] == "source_rerun_kinetic.h5"
                 @test GeneralizedPerturbedEquilibrium.Equilibrium.read_kinetic_file(joinpath(out_dir, "source_rerun_kinetic.h5")).n_e == kinetic.n_e
-                @test inputs["Wall"]["file"] == "source_rerun_wall.dat"
-                @test read(joinpath(out_dir, "source_rerun_wall.dat"), String) == wall_text
+                @test inputs["Wall"]["file"] == "source_rerun_wall.h5"
+                @test read(joinpath(out_dir, "source_rerun_wall.h5")) == wall_bytes
             end
         end
 

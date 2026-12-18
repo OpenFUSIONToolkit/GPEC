@@ -5,6 +5,7 @@ using FastInterpolations
 using FastGaussQuadrature: gausslegendre
 using StaticArrays: SVector
 using SparseArrays
+using HDF5: h5open, ishdf5
 using AdaptiveArrayPools
 
 import ..Equilibrium
@@ -231,6 +232,18 @@ class operator real and splitting a self-conjugate class into two half-size bloc
     full = expand_field_periods(inputs)
     plasma_surf = PlasmaGeometry3D(full)
     wall = WallGeometry3D(full, plasma_surf, wall_settings)
+    if nfp > 1 && wall_settings isa FileWall
+        tol = 1e-3 * maximum(abs, wall.r)
+        for d in 1:(nfp-1)
+            s, c = sincos(2π * d / nfp)
+            for p in 1:(mtheta*nzeta)
+                q = p + d * mtheta * nzeta
+                x, y, z = wall.r[p, 1], wall.r[p, 2], wall.r[p, 3]
+                hypot(c * x - s * y - wall.r[q, 1], s * x + c * y - wall.r[q, 2], z - wall.r[q, 3]) <= tol ||
+                    error("3D wall surface is not $nfp-field-period symmetric; expand the boundary to the full torus (nfp = 1) for an asymmetric wall.")
+            end
+        end
+    end
 
     num_points_per_fp = mtheta * nzeta
     mpert = length(m_modes)
@@ -377,6 +390,9 @@ class operator real and splitting a self-conjugate class into two half-size bloc
                 @views vac_data.I_v[mode_cols, mode_cols] .= Iv_block
             end
         end
+        # The kernel's finished @threads tasks capture these vectors; empty them so idle threads don't keep the N² blocks alive
+        empty!(grad_blocks)
+        empty!(green_blocks)
         rewind!(pool)
     end
 
@@ -411,6 +427,8 @@ function compute_vacuum_response!(vac_data::VacuumResponse, inputs::VacuumInput,
         _compute_vacuum_response_2d!(vac_data, inputs, wall_settings; compute_Iv)
     else
         _compute_vacuum_response_3d!(vac_data, inputs, wall_settings; compute_Iv)
+        # The 3D solve's pooled buffers are O(n_obs²); release them rather than keep them cached in the task-local pool
+        trim!(get_task_local_pool(), Float64, ComplexF64)
     end
 end
 end

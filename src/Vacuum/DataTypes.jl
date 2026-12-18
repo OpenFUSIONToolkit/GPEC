@@ -190,8 +190,8 @@ Every shape carries `equal_arc_wall::Bool` (default `true`), which redistributes
 to equal arc length. Plasma–wall near pairs are found by distance, so any node placement works;
 it is ignored for `nzeta_in > 1` walls, as it re-parameterizes a 2D contour.
 
-A non-axisymmetric boundary (`nzeta_in > 1`) supports only [`ConformalWall`](@ref); the other
-shapes are poloidal contours that get revolved and so need `nzeta_in == 1`.
+A non-axisymmetric boundary (`nzeta_in > 1`) supports [`ConformalWall`](@ref) and a surface [`FileWall`](@ref);
+the other shapes are poloidal contours that get revolved and so need `nzeta_in == 1`.
 """
 abstract type WallSettings end
 
@@ -282,8 +282,10 @@ end
 """
     FileWall(; file, equal_arc_wall=true)
 
-Wall contour read from a text file: the point count, a reference major radius and a header line,
-then one `index R Z` row per point, with at least `mtheta` points.
+Wall read from an HDF5 file holding `x`, `y`, `z` in metres (flat θ-fastest vectors or `(mtheta, nzeta)` arrays) and
+integer `mtheta`, `nzeta`, on a grid excluding 2π. `nzeta = 1` is a smooth poloidal contour, resampled to the vacuum
+`mtheta` by periodic cubic splines and revolved where needed; `nzeta ≥ 4` is a full-torus surface for the 3D vacuum, resampled by a periodic
+bicubic (`equal_arc_wall` ignored).
 
 ## Fields
 
@@ -293,6 +295,34 @@ then one `index R Z` row per point, with at least `mtheta` points.
 @kwdef struct FileWall <: WallSettings
     file::String
     equal_arc_wall::Bool = true
+end
+
+"""
+    read_wall_file(file) -> (x, y, z)
+
+Coordinates of a [`FileWall`](@ref) file as `mtheta × nzeta` matrices, after checking its datasets and grid.
+"""
+function read_wall_file(file::AbstractString)
+    isfile(file) || error("Wall file $file does not exist. Please set the FileWall file parameter to a valid file path.")
+    ishdf5(file) || error("Wall file $file is not HDF5; a FileWall holds datasets x, y, z, mtheta and nzeta.")
+    return h5open(file, "r") do f
+        for k in ("mtheta", "nzeta", "x", "y", "z")
+            haskey(f, k) || error("Wall file $file is missing dataset '$k'.")
+        end
+        mθ, nζ = Int(only(read(f, "mtheta"))), Int(only(read(f, "nzeta")))
+        (mθ >= 4 && (nζ == 1 || nζ >= 4)) || error("Wall file $file needs mtheta ≥ 4 and nzeta = 1 or ≥ 4, got ($mθ, $nζ).")
+        xyz = map(("x", "y", "z")) do name
+            raw = read(f, name)
+            (ndims(raw) == 1 && length(raw) == mθ * nζ || size(raw) == (mθ, nζ)) ||
+                error("Wall file $file dataset '$name' has size $(size(raw)); expected $(mθ * nζ) (θ fastest) or ($mθ, $nζ).")
+            reshape(Float64.(raw), mθ, nζ)
+        end
+        all(c -> all(isfinite, c), xyz) && all(>(0.0), hypot.(xyz[1], xyz[2])) ||
+            error("Wall file $file contains non-finite or R <= 0 coordinates.")
+        (all(c -> c[1, :] ≈ c[end, :], xyz) || nζ > 1 && all(c -> c[:, 1] ≈ c[:, end], xyz)) &&
+            error("Wall file $file repeats the 2π endpoint; its (θ, ζ) grid must exclude it.")
+        xyz
+    end
 end
 
 const WALL_SHAPES = Dict("conformal" => ConformalWall, "elliptical" => EllipticalWall, "dee" => DeeWall, "mod_dee" => ModDeeWall, "file" => FileWall)
@@ -611,41 +641,26 @@ function WallGeometry(inputs::VacuumInput, plasma_surf::PlasmaGeometry, wall_set
         end
 
     else
-        filepath = wall_settings.file
-        if !isfile(filepath)
-            error(
-                "Wall geometry file $filepath does not exist. " *
-                "Please set the FileWall file parameter to a valid file path."
-            )
-        end
+        x, y, z = read_wall_file(wall_settings.file)
+        size(x, 2) == 1 ||
+            error("Wall file $(wall_settings.file) is a 3D wall surface (nzeta = $(size(x, 2))); an axisymmetric wall needs a poloidal contour, nzeta = 1.")
+        x_wall, z_wall = vec(hypot.(x, y)), vec(z)
 
-        wcentr = 0.0
-        open(wall_settings.file, "r") do io
-            npots0 = parse(Int, readline(io))  # Number of points in file
-            wcentr = parse(Float64, readline(io))
-            readline(io) # Skip header/comment line
-
-            npots0 < mtheta && error("Wall geometry file $filepath contains fewer points ($npots0) than mtheta ($mtheta).")
-
-            for i in 1:mtheta
-                line = split(readline(io))
-                # Assumes file format: [index  R_coord  Z_coord]
-                x_wall[i] = parse(Float64, line[2])
-                z_wall[i] = parse(Float64, line[3])
-            end
-        end
-        # Wall files written for the old clockwise convention are turned round, keeping their first point
+        # Clockwise contours are turned round, keeping their first point
         if signed_area(x_wall, z_wall) < 0
-            @warn "Wall file $filepath runs clockwise; reversing its point order to GPEC's counter-clockwise θ."
+            @warn "Wall file $(wall_settings.file) runs clockwise; reversing its point order to GPEC's counter-clockwise θ."
             reverse!(@view x_wall[2:end])
             reverse!(@view z_wall[2:end])
         end
     end
 
-    # Re-parameterize to equal arc length spacing
+    # Periodic cubic splines take the contour (a file's may have any point count) to mtheta points, in arc length when asked
     if wall_settings.equal_arc_wall
         @info "Re-distributing wall points to equal arc length spacing (assumes closed, toroidal wall)."
-        x_wall, z_wall = distribute_to_equal_arc_grid(x_wall, z_wall)
+        x_wall, z_wall = distribute_to_equal_arc_grid(x_wall, z_wall, mtheta)
+    elseif length(x_wall) != mtheta
+        θ_file, bc = range(; start=0, length=length(x_wall), step=2π / length(x_wall)), PeriodicBC(; endpoint=:exclusive)
+        x_wall, z_wall = (cubic_interp(θ_file, c, range(; start=0, length=mtheta, step=2π / mtheta); bc) for c in (x_wall, z_wall))
     end
 
     # R ≤ 0 walls would need the extra kernel singularity handling of Chance's Fortran code
@@ -718,7 +733,8 @@ Expects a full-torus boundary on the same `mtheta`/`nzeta` grid as `plasma_surf`
 # Notes
 
   - Axisymmetric boundaries (`nzeta_in == 1`) take `nothing` (no wall), `ConformalWall`, `EllipticalWall`,
-    `DeeWall`, `ModDeeWall` or `FileWall`; non-axisymmetric boundaries take `nothing` or `ConformalWall`
+    `DeeWall`, `ModDeeWall` or `FileWall`; non-axisymmetric boundaries take `nothing`, `ConformalWall` or a
+    surface `FileWall` (`nzeta ≥ 4`), which either boundary may take
   - The non-axisymmetric conformal wall displaces each plasma point along its own normal, so wall grid
     index `(i, j)` is the closest wall point to plasma index `(i, j)`. The revolved branch does not share
     this: the wall sits on the geometric angle ϕ while `PlasmaGeometry3D` places the plasma on ζ = ϕ − ν(θ),
@@ -775,10 +791,30 @@ function WallGeometry3D(inputs::VacuumInput, plasma_surf::PlasmaGeometry3D, wall
         )
     end
 
-    # Plasma-wall separation at each grid point, measured the way each branch makes exact
+    # Plasma-wall separation and paired wall node at each plasma grid point
     gap = zeros(num_points)
+    near_wall = collect(1:num_points)
+    file_xyz = wall_settings isa FileWall ? read_wall_file(wall_settings.file) : nothing
+    surface_wall = file_xyz !== nothing && size(file_xyz[1], 2) > 1
 
-    if inputs.nzeta_in == 1
+    if surface_wall
+        # Wall surface on its own full-torus (θ, ζ) grid, resampled onto the vacuum grid by a periodic bicubic
+        @info "Loading 3D wall surface from $(wall_settings.file)"
+        xyz = file_xyz
+        mθ_w, nζ_w = size(xyz[1])
+        ϕ_w = atan.(xyz[2], xyz[1])
+        dϕ_sum = sum(rem2pi(ϕ_w[i, mod1(j + 1, nζ_w)] - ϕ_w[i, j], RoundNearest) for i in 1:mθ_w, j in 1:nζ_w)
+        abs(abs(dϕ_sum) - 2π * mθ_w) < 1e-6 * mθ_w ||
+            error("Wall file $(wall_settings.file) does not wind once around the torus; it must span the full torus [0, 2π) in metres, θ fastest.")
+        dϕ_sum < 0 && foreach(c -> reverse!(@view(c[:, 2:end]); dims=2), xyz)
+        θ_w = range(; start=0, length=mθ_w, step=2π / mθ_w)
+        ζ_w = range(; start=0, length=nζ_w, step=2π / nζ_w)
+        bc = PeriodicBC(; endpoint=:exclusive)
+        grid_points = (repeat(range(; start=0, length=mtheta, step=dθ), nzeta), repeat(ϕ_grid; inner=mtheta))
+        for k in 1:3
+            r[:, k] = cubic_interp((θ_w, ζ_w), xyz[k]; bc=(bc, bc))(grid_points)
+        end
+    elseif inputs.nzeta_in == 1
         # Axisymmetric boundary: build the 2D poloidal contour and revolve it toroidally
         surf_2D = PlasmaGeometry(inputs)
         wall_2D = WallGeometry(inputs, surf_2D, wall_settings)
@@ -791,7 +827,8 @@ function WallGeometry3D(inputs::VacuumInput, plasma_surf::PlasmaGeometry3D, wall
         for idx in axes(plasma_surf.r, 1)
             R_p = hypot(plasma_surf.r[idx, 1], plasma_surf.r[idx, 2])
             Z_p = plasma_surf.r[idx, 3]
-            gap[idx] = minimum(hypot(R_p - wall_2D.x[i], Z_p - wall_2D.z[i]) for i in 1:mtheta)
+            gap[idx], iw = findmin(hypot(R_p - wall_2D.x[i], Z_p - wall_2D.z[i]) for i in 1:mtheta)
+            near_wall[idx] = iw + ((idx - 1) ÷ mtheta) * mtheta
         end
     elseif wall_settings isa ConformalWall
         # Displace every plasma point outward along its own normal
@@ -813,6 +850,8 @@ function WallGeometry3D(inputs::VacuumInput, plasma_surf::PlasmaGeometry3D, wall
 
         # Every point moves exactly offset_gap along its own normal, so the separation needs no search
         fill!(gap, offset_gap)
+    elseif wall_settings isa FileWall
+        error("Wall file $(wall_settings.file) is a poloidal contour (nzeta = 1); a non-axisymmetric boundary (nzeta_in > 1) needs a full-torus wall surface.")
     else
         error("Wall shape $(nameof(typeof(wall_settings))) is not available for a non-axisymmetric boundary (nzeta_in > 1).")
     end
@@ -856,21 +895,39 @@ function WallGeometry3D(inputs::VacuumInput, plasma_surf::PlasmaGeometry3D, wall
                   "(0° when resolved), where a sharp convex edge of the plasma fans out across the gap. Refine mtheta and nzeta until this is below 2°, or reduce the wall distance a."
     end
 
+    if surface_wall
+        # Each surface must lie on the vacuum side of the other (both normals point out of the vacuum), checked at the closest point
+        # of the other's interpolated surface by the kernel's own search on a 9×9 upsampled patch
+        wall = WallGeometry3D(nowall, mtheta, nzeta, r, dr_dθ, dr_dζ, normal, normal_orient)
+        patch = fill(zero(SurfacePoint), 9, 9)
+        for (obs, src, what) in ((r, plasma_surf, "is not outside the plasma"), (plasma_surf.r, wall, "does not enclose the plasma"))
+            quad = SourceQuadrature(src, [1.0], 2, 2, CROSS_INTERP_ORDER)
+            for idx in axes(obs, 1)
+                x = SVector{3}(@view obs[idx, :])
+                node = nearest_source_node(quad, x)
+                cp = closest_source_point!(patch, quad, x, node.i, node.j)
+                q = interpolate_patch(patch, cp.U, cp.V, quad.cross_order)[1]
+                dot(x - q.r, src.normal_orient * cross(q.rθ, q.rζ)) < 0 || error("Wall file $(wall_settings.file) $what near (x, y, z) = $(Tuple(x)).")
+                src === wall && ((gap[idx], near_wall[idx]) = (cp.d, cp.i + mtheta * (cp.j - 1)))
+            end
+        end
+    end
+
     # The closest-point patch of `add_near_correction!` resolves the double-layer kernel down to MIN_WALL_GAP_CELLS cells of the
-    # coarser grid. Taken pointwise, so an under-resolved patch is not averaged away by the rest of the surface.
-    node_norm(A, idx) = hypot(A[idx, 1], A[idx, 2], A[idx, 3])
-    cells_per_point = [
-        gap[idx] / max(
-            max(node_norm(dr_dθ, idx), node_norm(plasma_surf.dr_dθ, idx)) * dθ,
-            max(node_norm(dr_dζ, idx), node_norm(plasma_surf.dr_dζ, idx)) * dζ
-        ) for idx in axes(r, 1)
-    ]
-    cells, worst = findmin(cells_per_point)
+    # coarser grid. Taken pointwise at the paired wall location so an under-resolved patch is not averaged away.
+    cells, worst, worst_hθ, worst_hζ = Inf, 1, 0.0, 0.0
+    for idx in axes(r, 1)
+        kw = near_wall[idx]
+        hθ = max(hypot(dr_dθ[kw, 1], dr_dθ[kw, 2], dr_dθ[kw, 3]), hypot(plasma_surf.dr_dθ[idx, 1], plasma_surf.dr_dθ[idx, 2], plasma_surf.dr_dθ[idx, 3])) * dθ
+        hζ = max(hypot(dr_dζ[kw, 1], dr_dζ[kw, 2], dr_dζ[kw, 3]), hypot(plasma_surf.dr_dζ[idx, 1], plasma_surf.dr_dζ[idx, 2], plasma_surf.dr_dζ[idx, 3])) * dζ
+        c = gap[idx] / max(hθ, hζ)
+        if c < cells
+            cells, worst, worst_hθ, worst_hζ = c, idx, hθ, hζ
+        end
+    end
     if cells < MIN_WALL_GAP_CELLS
-        h_θ = max(node_norm(dr_dθ, worst), node_norm(plasma_surf.dr_dθ, worst)) * dθ
-        h_ζ = max(node_norm(dr_dζ, worst), node_norm(plasma_surf.dr_dζ, worst)) * dζ
         @warn "Plasma–wall gap $((@sprintf "%.2e" gap[worst])) m spans only $((@sprintf "%.2f" cells)) cells of the coarser grid " *
-              "at its worst-resolved point (h_θ=$((@sprintf "%.2e" h_θ)) m, h_ζ=$((@sprintf "%.2e" h_ζ)) m). The double-layer " *
+              "at its worst-resolved point (h_θ=$((@sprintf "%.2e" worst_hθ)) m, h_ζ=$((@sprintf "%.2e" worst_hζ)) m). The double-layer " *
               "near-field quadrature loses accuracy below a tenth of a cell. Refine the coarser of mtheta/nzeta, or move the wall out."
     end
 
