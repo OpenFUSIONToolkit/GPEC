@@ -293,7 +293,7 @@ _labelled(sources) = [(lbl, _load(src)) for (lbl, src) in sources]
     plot_coil_sensitivities(source; kwargs...)
 
 Plot each coil set's dominant-mode sensitivity as a stem and dot per row, across runs matched by coil set name.
-`quantity` is `:shift` (per millimetre of rigid in-plane shift), `:tilt` (per degree), `:rim` (the same tilt as rim
+`quantity` is `:shift` (per millimetre of in-plane shift), `:tilt` (per degree), `:rim` (the same tilt as rim
 displacement, the unit mechanical tolerances arrive in), `:as_designed` (`|δ|` as built), or `:fraction` (the resonant
 share of the coil's own applied spectrum, `100·|δ|·B_T0/‖b̃‖` in percent). `coils` restricts and orders the coil sets
 shown; a name a source does not carry is an error. `yscale = :log10` puts the values on a log axis. Coil sets whose
@@ -403,7 +403,7 @@ end
     plot_linearity_residuals(sources; at=:tolerance, coils=nothing, tolerances=nothing, fd_step_shift_m=nothing, fd_step_tilt_deg=nothing, yscale=:log10, save_path=nothing)
     plot_linearity_residuals(source; kwargs...)
 
-Plot how linear each coil set's field is in its rigid motions: for the six taps (shift and tilt about `x`, `y`, `z`)
+Plot how linear each coil set's field is in its shifts and tilts: for the six taps (shift and tilt about `x`, `y`, `z`)
 the ratio of the central second difference to the largest first difference among the set's taps, as stored in
 `ErrorFields/CoilSensitivities/*_linearity_residual`. `at = :step` shows it at the finite-difference steps;
 `at = :tolerance` rescales each tap by `tolerance / step` to the coil's own tolerance range. Tolerances come from the
