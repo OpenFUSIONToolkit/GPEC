@@ -11,6 +11,7 @@ import ..Equilibrium
 const EDGE_POWER_FRACTION_OUTER = 0.65
 const EDGE_POWER_FRACTION_CONDUCTED = 0.8
 const EDGE_POWER_FRACTION_ELECTRON = 0.8
+# Effective charge at the separatrix: a choice, between the 1.5 of Silvagni et al. and more impure edges.
 const EDGE_ZEFF_SEPARATRIX = 2.0
 # Line-averaged density as a fraction of the Greenwald density, and separatrix over line-averaged density.
 const EDGE_GREENWALD_FRACTION = 0.5
@@ -29,8 +30,9 @@ plasma from its size, field and current (MA), with the intermediate quantities.
     with the connection length `π R q_cyl` of its Sect. 3 and the heat-flux width `λ_q = 0.63 B_p,omp^-1.19` mm of
     Eich et al., Nucl. Fusion 53, 093031 (2013), regression 14.
   - `n_e` is `EDGE_SEPARATRIX_DENSITY_RATIO` of that line-averaged density. With the power and the density taken from
-    the same Greenwald fraction, `chi` varies only as its -0.28 power.
-  - `chi` carries `p_sol` across the boundary surface `S` down the conduction-limited temperature width `7/2 λ_q`,
+    the same Greenwald fraction `f`, `chi ∝ P / (n T)` varies only as `f^-0.49`.
+  - `chi` carries `p_sol` across the boundary surface `S` down the conduction-limited temperature width `7/2 λ_q`
+    of the outboard midplane, applied over the whole surface,
     `p_sol (7/2) λ_q / (2 n_e T_e S)`, capped at the Bohm value `T_e / (16 B)` at the outboard field.
 
 `bp_omp` is the poloidal field at the outboard midplane in T; without it the surface average over 0.75 is used.

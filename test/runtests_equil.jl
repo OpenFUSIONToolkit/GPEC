@@ -47,7 +47,7 @@ using TOML
         @test plasma_eq_efit.params.psihigh_resolved == plasma_eq_efit.rzphi_xs[end]
         @test plasma_eq_efit.params.psihigh_resolved == 0.994
 
-        # Requesting the separatrix itself must leave the request intact on the config
+        # psihigh = 1 on a fixed grid leaves the request intact on the config and forms the default edge
         edge_config = GeneralizedPerturbedEquilibrium.Equilibrium.EquilibriumConfig(;
             eq_filename=joinpath(data_dir, "EQDSK_COCOS_02"),
             eq_type="efit",
@@ -58,7 +58,7 @@ using TOML
         )
         plasma_eq_edge = GeneralizedPerturbedEquilibrium.Equilibrium.PlasmaEquilibrium(edge_config)
         @test edge_config.psihigh == 1.0
-        @test plasma_eq_edge.params.psihigh_resolved <= 1.0
+        @test plasma_eq_edge.params.psihigh_resolved == GeneralizedPerturbedEquilibrium.Equilibrium.DEFAULT_PSIHIGH
         @test plasma_eq_edge.params.psihigh_resolved == plasma_eq_edge.rzphi_xs[end]
     end
 

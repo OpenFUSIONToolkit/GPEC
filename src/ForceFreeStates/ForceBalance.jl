@@ -235,7 +235,8 @@ X-point lies more than `LIMITED_PLASMA_GAP` beyond ψ = 1 (a limited plasma) has
 itself; a diverted plasma's is the first pass's. The resistive-layer overlap scan is taken out to that edge and kept on
 `intr` as the domain cap. Where it binds, the domain end `sing_lim!` gives is located and the equilibrium is formed
 `AUTO_EDGE_MARGIN` of a rational spacing past it. Where it does not, a limited plasma's domain ends at its boundary
-and a diverted plasma's at the last rational surface inside the first pass.
+and a diverted plasma's where `sing_lim!` ends it inside the first pass: at the rational offset for a single n, at the
+first pass's edge otherwise.
 """
 function auto_edge!(intr::ForceFreeStatesInternal, ctrl::ForceFreeStatesControl, equil::Equilibrium.PlasmaEquilibrium)
     # q diverges at the X-point flux, not at ψ = 1: a boundary that keeps clear of it is an ordinary surface.
@@ -249,17 +250,20 @@ function auto_edge!(intr::ForceFreeStatesInternal, ctrl::ForceFreeStatesControl,
     sing_lim!(trial, ctrl, equil; psilim_cap=scan === nothing ? nothing : scan.psihigh)
     if limited && trial.psilim >= psi_formed
         @info "Automatic edge: limited plasma with no layer overlap; equilibrium formed and domain ended at the plasma boundary ψ = 1"
+        distance = minimum(abs(n * trial.qlim - round(n * trial.qlim)) for n in intr.nlow:intr.nhigh)
+        distance < ctrl.singfac_min &&
+            @warn "The plasma boundary lies within singfac_min of a rational surface (|m - nq| = $(@sprintf("%.2g", distance))): " *
+                  "the free-boundary energies are sensitive to the edge q. Set psihigh or qhigh to end the domain elsewhere."
         return 1.0
     end
-    psi_max = psi_formed
     q = equil.profiles.q_spline
-    q_target = trial.qlim + sign(trial.qlim) * AUTO_EDGE_MARGIN / intr.nhigh
+    q_target = trial.qlim + AUTO_EDGE_MARGIN / abs(intr.nhigh)
     intr.qlim_cap = trial.qlim
-    psi_edge = psi_max
-    if trial.psilim < psi_max && (q(trial.psilim) - q_target) * (q(psi_max) - q_target) < 0
-        psi_edge = find_zero(psi -> q(psi) - q_target, (trial.psilim, psi_max), Roots.Brent())
+    psi_edge = psi_formed
+    if trial.psilim < psi_formed && (q(trial.psilim) - q_target) * (q(psi_formed) - q_target) < 0
+        psi_edge = find_zero(psi -> q(psi) - q_target, (trial.psilim, psi_formed), Roots.Brent())
     end
-    reason = psi_edge < psi_max ? "$(AUTO_EDGE_MARGIN) of a rational spacing past the domain end" : "the closest approach to the separatrix"
+    reason = psi_edge < psi_formed ? "$(AUTO_EDGE_MARGIN) of a rational spacing past the domain end" : "the closest approach to the separatrix"
     @info "Automatic edge: domain ends at ψ = $(@sprintf("%.6f", min(trial.psilim, psi_edge))) (q = $(@sprintf("%.3f", trial.qlim))); " *
           "equilibrium formed to ψ = $(@sprintf("%.6f", psi_edge)) ($reason)"
     return psi_edge

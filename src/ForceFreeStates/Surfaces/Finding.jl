@@ -110,7 +110,14 @@ function edge_shear_step(profiles, psilim::Real)
     last_interval = clamp(searchsortedlast(xs, psilim), 1, length(xs) - 1)
     hint = Ref(1)
     shear = [profiles.q_deriv(xs[i]; hint=hint) for i in max(1, last_interval - 1):(last_interval+1)]
-    return maximum(abs(shear[i+1] / shear[i] - 1) for i in 1:(length(shear)-1))
+    return maximum(abs(shear[i+1] - shear[i]) / max(abs(shear[i]), floatmin(Float64)) for i in 1:(length(shear)-1))
+end
+
+# q the given fraction of the way from the last rational surface of the toroidal numbers `ns` below `q_bound` to the next one.
+function offset_past_last_rational(q_bound::Real, ns, fraction::Real)
+    below = maximum(floor((q_bound - 1e-6) * n) / n for n in ns)
+    above = minimum((floor(below * n + 1e-6) + 1) / n for n in ns)
+    return below + fraction * (above - below)
 end
 
 """
@@ -130,13 +137,6 @@ domain past `qmax`, `qhigh` or the cap. A bound that falls exactly on, or less t
 above, a rational excludes that rational. If `qlim < qmax`, a Newton iteration finds the matching
 `psilim` (outer crossing on a reversed-shear profile); otherwise the equilibrium edge values are used.
 """
-# q the given fraction of the way from the last rational surface of the toroidal numbers `ns` below `q_bound` to the next one.
-function offset_past_last_rational(q_bound::Real, ns, fraction::Real)
-    below = maximum(floor((q_bound - 1e-6) * n) / n for n in ns)
-    above = minimum((floor(below * n + 1e-6) + 1) / n for n in ns)
-    return below + fraction * (above - below)
-end
-
 function sing_lim!(intr::ForceFreeStatesInternal, ctrl::ForceFreeStatesControl, equil::Equilibrium.PlasmaEquilibrium;
     psilim_cap::Union{Nothing,Real}=nothing)
 

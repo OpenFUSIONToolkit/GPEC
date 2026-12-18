@@ -99,13 +99,12 @@ function save_to_hdf5(
             lo.psihigh === nothing ? NaN : lo.psihigh
         out_h5["ForceFreeStates/LayerOverlap/first_overlap_index"] =
             lo.first_overlap === nothing ? -1 : lo.first_overlap
-        # "applied" records that the bound was active going into sing_lim!, not that it set
-        # the final psilim -- rational_offset_fraction/qhigh may truncate deeper inside it.
+        # "applied" records that the bound was handed to sing_lim!, not that it set the final psilim: the rational offset or
+        # qhigh may truncate deeper. The automatic edge always hands it over and then forms the equilibrium just past it.
         out_h5["ForceFreeStates/LayerOverlap/applied"] =
             Int(lo.psihigh !== nothing &&
                 (lo.psihigh < equil.params.psihigh_resolved || Equilibrium.wants_auto_edge(equil.config)))
-        out_h5["ForceFreeStates/LayerOverlap/stand_in"] =
-            any(contains("separatrix estimate"), lo.caveats) ? 2 : any(contains("held flat"), lo.caveats) ? 1 : 0
+        out_h5["ForceFreeStates/LayerOverlap/stand_in"] = lo.stand_in
     end
 
     # Write integration data: the ψ trace and integrator diagnostics from the raw ODE state,

@@ -396,6 +396,20 @@ end
         @test scan.psihigh < 1.0
     end
 
+    # Left at its default, psihigh hands the edge to the stability step: with no kinetic profiles the overlap is scored
+    # on the separatrix estimate, and the equilibrium is re-formed once, a fixed margin in q past the domain end.
+    GPEC = GeneralizedPerturbedEquilibrium
+    auto_dir = joinpath(dirname(@__DIR__), "examples", "DIIID-like_auto_edge_example")
+    auto_eq = Equilibrium.PlasmaEquilibrium(GPEC.equilibrium_config(TOML.parsefile(joinpath(auto_dir, "gpec.toml")), auto_dir), nothing)
+    @test GPEC.Equilibrium.wants_auto_edge(auto_eq.config) && auto_eq.params.psihigh_resolved == 1 - GPEC.Equilibrium.AUTO_EDGE_GAP
+    auto = GPEC.solve(auto_eq, GPEC.ForceFreeStates.Riccati(); nn=1, delta_mlow=4, delta_mhigh=4, vac_flag=false, verbose=false)
+    formed_edge = auto.equil.profiles.xs[end]
+    @test auto.layer_overlap.stand_in == 2 && auto.layer_overlap.psihigh !== nothing
+    @test auto.psilim < formed_edge < auto_eq.params.psihigh_resolved
+    @test auto.equil.profiles.q_spline(formed_edge) ≈ auto.qlim + GPEC.ForceFreeStates.AUTO_EDGE_MARGIN rtol = 1e-3
+    @test abs(auto.qlim - round(auto.qlim)) ≈ 0.2 atol = 1e-6
+    @test auto_eq.profiles.xs[end] == 1 - GPEC.Equilibrium.AUTO_EDGE_GAP
+
     # No 2D flux, no X-point: an analytic equilibrium is not extrapolated.
     sol_dir = joinpath(dirname(@__DIR__), "examples", "Solovev_ideal_example")
     sol_inputs = TOML.parsefile(joinpath(sol_dir, "gpec.toml"))

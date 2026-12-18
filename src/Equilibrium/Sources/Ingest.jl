@@ -111,7 +111,7 @@ mutable struct DirectRunInput{S<:FastInterpolations.CubicSeriesInterpolant,I2D}
     psihigh_resolved::Float64
 end
 
-# Readers construct without a resolved psihigh; it starts at the request until `resolve_psihigh!` clamps it
+# Readers construct without a resolved psihigh; it starts at `requested_psihigh(config)`
 DirectRunInput(config::EquilibriumConfig, sq_in, psi_in, psi_in_xs, psi_in_ys,
     rmin, rmax, zmin, zmax, psio, bt_sign, ip_sign, ingest) =
     DirectRunInput(config, sq_in, psi_in, psi_in_xs, psi_in_ys,

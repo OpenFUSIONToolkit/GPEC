@@ -46,6 +46,8 @@ against surface separations in ψ.
   - `caveats` -- reasons the verdict itself is qualified: an overlap that could not be
     established or excluded, or one decided by a surface placed on the separatrix law
   - `notes` -- per-surface and bookkeeping detail that does not qualify the verdict
+  - `stand_in` -- plasma the widths were scored on: 0 the run's kinetic profiles, 1 those profiles held flat beyond
+    their last point, 2 the separatrix estimate made from the equilibrium
 """
 struct LayerOverlapScan
     m::Vector{Int}
@@ -64,15 +66,16 @@ struct LayerOverlapScan
     first_overlap::Union{Int,Nothing}
     caveats::Vector{String}
     notes::Vector{String}
+    stand_in::Int
 end
 
 # Keyword constructor, so an empty scan names only the fields it sets.
 LayerOverlapScan(; m=Int[], n=Int[], psi=Float64[], rs=Float64[], delta_s_m=Float64[],
     width_delta_s=Float64[], width_visco=Float64[], width_dr=Float64[], extrapolated=Bool[],
     psihigh_delta_s=nothing, psihigh_visco=nothing, psihigh_dr=nothing, psihigh=nothing,
-    first_overlap=nothing, caveats=String[], notes=String[]) =
+    first_overlap=nothing, caveats=String[], notes=String[], stand_in=0) =
     LayerOverlapScan(m, n, psi, rs, delta_s_m, width_delta_s, width_visco, width_dr, extrapolated,
-        psihigh_delta_s, psihigh_visco, psihigh_dr, psihigh, first_overlap, caveats, notes)
+        psihigh_delta_s, psihigh_visco, psihigh_dr, psihigh, first_overlap, caveats, notes, stand_in)
 
 # Real q spline of an inverse equilibrium, which carries q out to ψ = 1 (the direct path traces q only to psihigh).
 _inverse_q_spline(ingest::InverseIngest) =
@@ -348,7 +351,7 @@ function resistive_layer_overlap(equil, profiles::KineticProfiles;
             "against $(ms[k_dr])/$n_tor), not by one traced inside the grid")
 
     return LayerOverlapScan(ms, ns, psis, rss, dels_m, w_dels, w_visc, w_dr, extraps,
-        ph_dels, ph_visc, ph_dr, recommended, k_dr, caveats, notes)
+        ph_dels, ph_visc, ph_dr, recommended, k_dr, caveats, notes, 0)
 end
 
 # Walk outward and return (recommended psilim, index of first overlapping surface).
@@ -437,9 +440,11 @@ function layer_overlap_scan(equil, model::SLAYERModel, ns; nominal::Bool=false)
     nominal || data !== nothing ||
         error("psilim_from_layer_overlap needs kinetic profiles: set kinetic_file in [Equilibrium] or attach_kinetic_profiles!")
     stand_in = String[]
+    stand_in_code = 0
     if nominal && data === nothing
         estimate = separatrix_plasma_estimate(equil)
         data = nominal_edge_plasma(estimate)
+        stand_in_code = 2
         push!(stand_in, "no kinetic profiles: layer widths use a separatrix estimate from the equilibrium (T = $(@sprintf("%.0f", estimate.T_e)) eV, " *
                         "n_e = $(@sprintf("%.1e", estimate.n_e)) m⁻³, " *
                         "χ⊥ = $(@sprintf("%.2g", estimate.chi)) m²/s)")
@@ -447,10 +452,11 @@ function layer_overlap_scan(equil, model::SLAYERModel, ns; nominal::Bool=false)
         if data.psi[end] < NOMINAL_PROFILE_END
             push!(stand_in, "kinetic profiles end at ψ = $(data.psi[end]); held flat beyond it for the layer widths")
             data = flat_extended(data, NOMINAL_PROFILE_END)
+            stand_in_code = 1
         end
         if data.chi_i === nothing && data.chi_i_default === nothing && model.P_perp_model in (:chi_perp_i, :D_perp)
             chi = separatrix_plasma_estimate(equil).chi
-            push!(stand_in, "no ion diffusivity in the kinetic profiles: layer widths use the gyro-Bohm estimate χ⊥,i = $(@sprintf("%.2g", chi)) m²/s")
+            push!(stand_in, "no ion diffusivity in the kinetic profiles: layer widths use the separatrix estimate χ⊥,i = $(@sprintf("%.2g", chi)) m²/s")
             data = KineticProfileData(data; chi_i_default=chi)
         end
     end
@@ -464,6 +470,7 @@ function layer_overlap_scan(equil, model::SLAYERModel, ns; nominal::Bool=false)
             resistivity_model=_build_resistivity_model(data.resistivity_model), lnLambda_form=data.lnLambda_form)
         for n in ns
     ]
+    scans = [LayerOverlapScan((f === :stand_in ? stand_in_code : getfield(scan, f) for f in fieldnames(LayerOverlapScan))...) for scan in scans]
     for (n, scan) in zip(ns, scans)
         append!(scan.caveats, stand_in)
         foreach(msg -> @warn("Layer-overlap scan (n = $n): $msg"), scan.caveats)
