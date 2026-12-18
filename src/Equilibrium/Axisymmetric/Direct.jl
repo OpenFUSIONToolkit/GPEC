@@ -318,11 +318,7 @@ function direct_position!(raw_profile::DirectRunInput)
 
     # Renormalize psi based on the value at the magnetic axis
     direct_get_bfield!(bfield, ro, zo, raw_profile.psi_in, raw_profile.sq_in, sq_in_deriv, raw_profile.psio; derivs=0)
-    x_coords = raw_profile.psi_in_xs
-    y_coords = raw_profile.psi_in_ys
-    # partials[1, :, :] holds the nodal ψ values
-    new_psi_fs = raw_profile.psi_in.nodal_derivs.partials[1, :, :] .* raw_profile.psio / bfield.psi
-    raw_profile.psi_in = cubic_interp((x_coords, y_coords), new_psi_fs; extrap=ExtendExtrap())
+    rescale_psi_to_axis!(raw_profile, bfield.psi)
 
     rs1 = _separatrix_crossing(raw_profile, bfield, sq_in_deriv, ro, zo, raw_profile.rmin, "inboard")
     rs2 = _separatrix_crossing(raw_profile, bfield, sq_in_deriv, ro, zo, raw_profile.rmax, "outboard")
@@ -561,6 +557,8 @@ Direct equilibrium driver: locates the axis, traces each flux surface with `fiel
     ff_val = zeros!(pool, Float64, 4)
     ff_deriv_val = zeros!(pool, Float64, 4)
 
+    is_pest = equil_params.power_bp == 0 && equil_params.power_b == 0 && equil_params.power_r == 2 && equil_params.power_rc == 0
+
     for ipsi in (mpsi+1):-1:1  # outermost to innermost
         # Every tracer returns the surface sampled at theta_nodes, so all surfaces share SFL abscissae.
         y_out, bfield = fieldline_int(psi_nodes[ipsi], raw_profile, ro, zo, rs2, theta_nodes)
@@ -569,7 +567,11 @@ Direct equilibrium driver: locates the axis, traces each flux surface with `fiel
         ff_fs_nodes = acquire!(pool, Float64, mtheta + 1, 4)
         @. ff_fs_nodes[:, 1] = @view(y_out[:, 3])^2
         @. ff_fs_nodes[:, 2] = @view(y_out[:, 1]) / (2π) - ff_x_nodes
-        @. ff_fs_nodes[:, 3] = bfield.f * (@view(y_out[:, 4]) - ff_x_nodes * y_out[end, 4])
+        if is_pest
+            @views ff_fs_nodes[:, 3] .= 0.0
+        else
+            @. ff_fs_nodes[:, 3] = bfield.f * (@view(y_out[:, 4]) - ff_x_nodes * y_out[end, 4])
+        end
         @. ff_fs_nodes[:, 4] = @view(y_out[:, 2]) / y_out[end, 2] - ff_x_nodes
 
         ff_fs_nodes[end, :] .= ff_fs_nodes[1, :]  # enforce periodic endpoint

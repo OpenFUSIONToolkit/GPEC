@@ -14,6 +14,7 @@ using StaticArrays
 using ..InnerLayer
 using ..InnerLayer: InnerLayerModel, layer_response, ToroidalLayerModel, ToroidalLayerParameters,
     SLAYERModel, SLAYERParameters
+import ...Utilities
 
 include("SurfaceCoupling.jl")
 include("Coupled.jl")

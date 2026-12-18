@@ -941,5 +941,18 @@ include("display_check.jl")
                 end
             end
         end
+
+        @testset "IMAS equilibrium" begin
+            # A deck cannot load an IMAS dd yet (eq_type = "imas" takes one only through the API), so
+            # imas_use_inverse and the kinetic profiles read from core_profiles are API-only for now.
+            mktempdir() do dir
+                _stage_deck(dir; eq_overrides=Dict{String,Any}("eq_type" => "imas", "eq_filename" => "equilibrium.h5"))
+                imas_deck = TOML.parsefile(joinpath(dir, "gpec.toml"))
+                delete!(imas_deck, "TJAnalytic")
+                open(io -> TOML.print(io, imas_deck), joinpath(dir, "gpec.toml"), "w")
+                @test_throws "needs an IMASdd.dd" GPEC.main([dir])   # the gap below, not a malformed deck
+                @test_broken GPEC.main([dir]) !== nothing
+            end
+        end
     end
 end

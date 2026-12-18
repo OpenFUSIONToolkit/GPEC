@@ -141,7 +141,7 @@ function ScenarioParameters(equil::Equilibrium.PlasmaEquilibrium; n_e::Real, b_t
 end
 
 function ScenarioParameters(h5path::AbstractString; n_e::Real, kwargs...)
-    vals = h5open(h5path, "r") do f
+    vals = Utilities.hdf5_open(h5path, "r") do f
         (b_t0=read(f["Equilibrium/B_T_axis"]), r_0=read(f["Equilibrium/R_axis"]), beta_n=read(f["Equilibrium/beta_N"]), l_i=read(f["Equilibrium/l_i_1"]),
             i_p=haskey(f, "Equilibrium/I_p") ? read(f["Equilibrium/I_p"]) : NaN)
     end
@@ -335,7 +335,7 @@ The toroidal mode number whose ITPA threshold scaling applies to a run; errors o
 (see [`single_toroidal_mode`](@ref)).
 """
 function scaling_toroidal_mode(h5path::AbstractString)
-    return h5open(h5path, "r") do f
+    return Utilities.hdf5_open(h5path, "r") do f
         single_toroidal_mode(Int(read(f["Info/nlow"])), Int(read(f["Info/nhigh"])); where=h5path)
     end
 end
@@ -418,12 +418,7 @@ function tolerance_scan(h5path::AbstractString; scales::AbstractVector{<:Real}, 
     ts = read_tolerance_snapshot(h5path)
     ts === nothing && throw(ArgumentError("$h5path carries no tolerance snapshot (the run named no tolerance_file)"))
     table = without_coils(sensitivity_table(h5path; psi_low, psi_high, mode), excluded_coil_names(h5path))
-    coil_sets, _ = h5open(h5path, "r") do f
-        haskey(f, "Input/RawInputs/Coils") || throw(ArgumentError("$h5path has no Input/RawInputs/Coils snapshot"))
-        sets = CoilSet[]
-        ForcingTerms.load_coils_from_h5_group!(sets, f["Input/RawInputs/Coils"])
-        sets, nothing
-    end
+    coil_sets = coil_snapshot(h5path)
     n = scaling_toroidal_mode(h5path)
     sc = threshold_scaling(; n, year=risk_ctrl.year, dataset=risk_ctrl.dataset, fit=risk_ctrl.fit)
     scen = ScenarioParameters(h5path; n_e)

@@ -7,6 +7,7 @@ using HDF5
 using LinearAlgebra
 
 import ..Equilibrium
+import ..Utilities
 import ..Utilities.FourierTransforms
 import ..Utilities.FourierTransforms: compute_fourier_coefficients
 
@@ -198,7 +199,7 @@ function load_forcing_hdf5!(
     if !isfile(filepath)
         error("Forcing data file not found: $filepath")
     end
-    return h5open(file -> load_forcing_from_h5_group!(forcing_modes, file), filepath, "r")
+    return Utilities.hdf5_open(file -> load_forcing_from_h5_group!(forcing_modes, file), filepath, "r")
 end
 
 # Coil-forcing helpers; these depend on ForcingTermsControl and ForcingMode defined above.

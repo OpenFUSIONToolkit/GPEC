@@ -44,7 +44,7 @@ Every stage after `Equilibrium` reads the force-free states, and `KineticForces`
 ### Equilibrium
 
 Reads or constructs the axisymmetric equilibrium, maps it to straight-field-line coordinates (`[Equilibrium] jac_type`), builds the flux-surface splines every later stage evaluates, and locates the rational surfaces q = m/n.
-`[Equilibrium] eq_type` selects a file format: `efit`, `efit_arclength` and `efit_by_inversion` (EFIT g-files, three flux-surface tracing strategies), `chease` and `chease2` (CHEASE binary and ASCII), `ifile` (inverse i-file, as written by TokaMaker) and `imas` (an `IMASdd.dd` passed in from a script).
+`[Equilibrium] eq_type` selects a file format: `efit`, `efit_arclength` and `efit_by_inversion` (EFIT g-files, three flux-surface tracing strategies), `chease` and `chease2` (CHEASE binary and ASCII), `ifile` (inverse i-file, as written by TokaMaker) and `imas` (an `IMASdd.dd` passed in from a script, formed from its inverse flux-surface grid when it has one, else from its rectangular ψ(R,Z) map).
 An analytic equilibrium is selected by its own section instead: `[Solovev]`, `[LargeAspectRatio]` or `[TJAnalytic]`.
 The optional `[Equilibrium] kinetic_file` adds the density, temperature and rotation profiles that the kinetic solve, `KineticForces` and the `SLAYER` layer model need; `[[Equilibrium.ion_species]]` declares the ion composition.
 Outputs: `Equilibrium/` scalars (`beta_N`, `q_axis`, `q_95`, …), `Equilibrium/Profiles/` and `Equilibrium/Geometry/`.

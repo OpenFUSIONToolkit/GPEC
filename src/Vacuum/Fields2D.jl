@@ -281,7 +281,7 @@ function _vacuum_field_2d(
     if num_targets > 0
         num_chunks = min(num_targets, Threads.nthreads())
         chunks = collect(Iterators.partition(1:num_targets, cld(num_targets, num_chunks)))
-        Threads.@threads for chunk in chunks
+        Utilities.@gpec_threads for chunk in chunks
             # Per-thread scratch buffers for target evaluation
             field_buf = zeros(ComplexF64, 3, num_rhs)
             sample_buf = zeros(ComplexF64, 3, num_rhs)
