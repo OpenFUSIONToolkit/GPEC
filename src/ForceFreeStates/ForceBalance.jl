@@ -4,10 +4,10 @@
 # ForceFreeStates, so they reach it through these functions: Tearing adds the `layer_overlap_scan` method for a
 # `SLAYERModel`, and KineticForces the kinetic-model methods.
 """
-    layer_overlap_scan(equil, model, ns; nominal=false)
+    layer_overlap_scan(equil, model, ns)
 
 The binding resistive-layer overlap scan over the toroidal mode numbers `ns`, with `model`'s layer closures; its
-`psihigh` caps the domain. `nominal` lets it stand in a separatrix plasma estimated from the equilibrium for missing kinetic profiles. Methods
+`psihigh` caps the domain. A separatrix plasma estimated from the equilibrium stands in for missing kinetic profiles. Methods
 live in `Tearing`.
 """
 function layer_overlap_scan end
@@ -243,7 +243,7 @@ function auto_edge!(intr::ForceFreeStatesInternal, ctrl::ForceFreeStatesControl,
     limited = Equilibrium.separatrix_gap(equil) > Equilibrium.LIMITED_PLASMA_GAP
     limited && (equil = Equilibrium.reform(equil, [equil.profiles.xs[1:(end-1)]; 1.0]))
     psi_formed = Float64(equil.profiles.xs[end])
-    scan = layer_overlap_scan(equil, overlap_model(ctrl, equil), intr.nlow:intr.nhigh; nominal=true)
+    scan = layer_overlap_scan(equil, overlap_model(ctrl, equil), intr.nlow:intr.nhigh)
     intr.layer_overlap = scan
     intr.domain_to_boundary = limited
     trial = ForceFreeStatesInternal(; nlow=intr.nlow, nhigh=intr.nhigh, domain_to_boundary=limited)
@@ -284,7 +284,7 @@ function prepare_force_free_states!(
     # Resistive-layer overlap: where adjacent rational surfaces' layers run into each other bounds the domain, when asked.
     model = overlap_model(ctrl, equil)
     overlap = intr.layer_overlap !== nothing ? intr.layer_overlap :
-              model === nothing ? nothing : layer_overlap_scan(equil, model, intr.nlow:intr.nhigh; nominal=Equilibrium.wants_auto_edge(equil.config))
+              model === nothing ? nothing : layer_overlap_scan(equil, model, intr.nlow:intr.nhigh)
 
     # psilim and qlim, the integration limits
     sing_lim!(intr, ctrl, equil; psilim_cap=overlap === nothing ? nothing : overlap.psihigh)

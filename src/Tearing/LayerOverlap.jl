@@ -395,7 +395,7 @@ function Base.show(io::IO, ::MIME"text/plain", s::LayerOverlapScan)
     return nothing
 end
 
-# E×B rotation of the edge plasma standing in for kinetic profiles when the automatic edge has none.
+# E×B rotation of the edge plasma standing in for missing kinetic profiles.
 const NOMINAL_EDGE_OMEGA_E = 0.0
 # Flux the stand-in profiles reach, past ψ = 1 so the surface that decides the last one inside is scored.
 const NOMINAL_PROFILE_END = 1.001
@@ -426,29 +426,27 @@ function flat_extended(data::KineticProfileData, psi_end::Real)
 end
 
 """
-    layer_overlap_scan(equil, model::SLAYERModel, ns; nominal=false) -> Union{Nothing,LayerOverlapScan}
+    layer_overlap_scan(equil, model::SLAYERModel, ns) -> Union{Nothing,LayerOverlapScan}
 
 The binding resistive-layer overlap scan over the toroidal mode numbers `ns`: the one with the
 innermost overlap point, or the first scan when none overlaps. Uses the equilibrium's kinetic data
 and `model`'s layer closures, as the SLAYER tearing solve does, in the flux label Fitzpatrick (2025)
-Eq. (100) is anchored to. Caveats are logged as warnings and notes as info. With `nominal`, a run without
+Eq. (100) is anchored to. Caveats are logged as warnings and notes as info. A run without
 kinetic profiles is scored on the [`separatrix_plasma_estimate`](@ref) of its equilibrium, profiles that stop short of
 the edge are held flat beyond their last point, and a missing ion diffusivity takes the estimated one; each is recorded as a caveat.
 """
-function layer_overlap_scan(equil, model::SLAYERModel, ns; nominal::Bool=false)
+function layer_overlap_scan(equil, model::SLAYERModel, ns)
     data = equil.kinetic
-    nominal || data !== nothing ||
-        error("psilim_from_layer_overlap needs kinetic profiles: set kinetic_file in [Equilibrium] or attach_kinetic_profiles!")
     stand_in = String[]
     stand_in_code = 0
-    if nominal && data === nothing
+    if data === nothing
         estimate = separatrix_plasma_estimate(equil)
         data = nominal_edge_plasma(estimate)
         stand_in_code = 2
         push!(stand_in, "no kinetic profiles: layer widths use a separatrix estimate from the equilibrium (T = $(@sprintf("%.0f", estimate.T_e)) eV, " *
                         "n_e = $(@sprintf("%.1e", estimate.n_e)) m⁻³, " *
                         "χ⊥ = $(@sprintf("%.2g", estimate.chi)) m²/s)")
-    elseif nominal
+    else
         if data.psi[end] < NOMINAL_PROFILE_END
             push!(stand_in, "kinetic profiles end at ψ = $(data.psi[end]); held flat beyond it for the layer widths")
             data = flat_extended(data, NOMINAL_PROFILE_END)

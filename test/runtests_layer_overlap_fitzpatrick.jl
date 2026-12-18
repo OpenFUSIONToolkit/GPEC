@@ -287,10 +287,10 @@ end
     no_ni = layer_view(KineticProfileData(kin; n_i=nothing))
     @test no_ni.zeff === nothing && no_ni.zeff_source === :scalar
 
-    # Asked to, the scan stands in a separatrix estimate for missing kinetic profiles and records it.
+    # The scan stands in a separatrix estimate for missing kinetic profiles and records it, whoever sets the edge.
     overlap_mod = GeneralizedPerturbedEquilibrium.Tearing
     equil.kinetic = nothing
-    nominal = @test_logs (:warn, r"separatrix estimate") match_mode = :any overlap_mod.layer_overlap_scan(equil, model, 1:1; nominal=true)
+    nominal = @test_logs (:warn, r"separatrix estimate") match_mode = :any overlap_mod.layer_overlap_scan(equil, model, 1:1)
     @test any(contains("separatrix estimate"), nominal.caveats) && all(isfinite, nominal.width_dr)
     # The estimate follows the two-point scalings: T ∝ P^(2/7), a density of one sixth the Greenwald density,
     # a hotter, higher-field device has the smaller diffusivity, and the diffusivity never exceeds Bohm's.
@@ -314,7 +314,7 @@ end
     # A missing ion diffusivity takes the nominal one instead of stopping the default edge.
     equil.kinetic = KineticProfileData(kin; chi_i=nothing, chi_i_default=nothing)
     d_perp = SLAYERModel(; P_perp_model=:D_perp)
-    @test any(contains("no ion diffusivity"), overlap_mod.layer_overlap_scan(equil, d_perp, 1:1; nominal=true).caveats)
+    @test any(contains("no ion diffusivity"), overlap_mod.layer_overlap_scan(equil, d_perp, 1:1).caveats)
 
     # Multi-n: the innermost overlap point binds; scans with no overlap never do.
     per_n = [scan(KineticProfileData(kin), n:n) for n in 1:2]
@@ -322,11 +322,12 @@ end
     both = scan(KineticProfileData(kin), 1:2)
     @test both.psihigh == (isempty(overlapping) ? nothing : minimum(overlapping))
 
-    # A P_perp_model whose χ⊥,i the profiles lack, and missing profiles, stop the scan.
+    # A P_perp_model whose χ⊥,i the profiles lack, and missing profiles, take the separatrix estimate with a caveat,
+    # the same with psihigh set as under the automatic edge.
     no_chi_i = KineticProfileData(; psi=kin.psi, n_e=kin.n_e, n_i=kin.n_i, T_i=kin.T_i, T_e=kin.T_e, omega_E=kin.omega_E, chi_e=kin.chi_e, chi_phi=kin.chi_phi)
-    @test_throws "needs the ion diffusivity" scan(no_chi_i; m=SLAYERModel(; P_perp_model=:D_perp))
+    @test any(contains("no ion diffusivity"), scan(no_chi_i; m=SLAYERModel(; P_perp_model=:D_perp)).caveats)
     equil.kinetic = nothing
-    @test_throws "needs kinetic profiles" GeneralizedPerturbedEquilibrium.Tearing.layer_overlap_scan(equil, model, 1:1)
+    @test GeneralizedPerturbedEquilibrium.Tearing.layer_overlap_scan(equil, model, 1:1).stand_in == 2
 
     # The no-surfaces path must return an empty scan with a note, not throw (m_max=0 with
     # extrapolation off forces it deterministically).

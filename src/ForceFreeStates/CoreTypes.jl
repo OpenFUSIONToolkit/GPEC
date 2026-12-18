@@ -119,8 +119,8 @@ Physical and workflow controls for a force-balance solve, together with its sele
     q (Solovev, LAR), where it cuts too much edge. Multi-n runs warn and fall back to `qhigh` / `psihigh`.
   - `psilim_from_layer_overlap::Union{Bool,InnerLayer.SLAYERModel}` - Cap `qlim` where adjacent rational surfaces' resistive layers overlap (Fitzpatrick, Nucl. Fusion
     2025 Sect. 5.9); `rational_offset_fraction` / `qhigh` still pick the final surface inside the cap. `true` uses the default `SLAYERModel()` closures, a
-    `SLAYERModel(; ...)` its own (a deck's `[SLAYER]` section). Requires the equilibrium's kinetic data; the result carries the scan as `layer_overlap`. Default `false`; the automatic
-    edge (`psihigh = 1`) applies the cap regardless, standing in a separatrix estimate from the equilibrium when there are no kinetic profiles.
+    `SLAYERModel(; ...)` its own (a deck's `[SLAYER]` section). Uses the equilibrium's kinetic profiles, held flat beyond their last point, or a separatrix estimate from the equilibrium when there are none; the result carries
+    the scan as `layer_overlap`. Default `false`; the automatic edge (`psihigh = 1`) applies the cap regardless.
   - `rational_offset_fraction::Float64` - Distance beyond the last rational surface, in units of 1/n, in [0, 1). Used only when `truncate_at_rational_offset` is true. Default 0.2.
   - `frobenius_order::Int` - Order of the Frobenius expansion at rational surfaces. Default 6.
   - `qhigh::Float64` - Integration terminated at q limit determined by minimum of qhigh and qa from equil

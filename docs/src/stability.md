@@ -122,7 +122,9 @@ With `truncate_at_rational_offset = false` (limited or analytic equilibria with 
 
 Near the separatrix the rational surfaces crowd faster than their resistive layers narrow, and past the point where adjacent layers touch the matched-asymptotic treatment is not defined (the diverted-plasma response paper of Fitzpatrick (2025), listed under [Tearing](citations.md#Tearing)).
 `psilim_from_layer_overlap = true` locates that point: each rational surface of each n in the run, including surfaces beyond the equilibrium grid placed on the logarithmic divergence of q at the X-points, gets a layer width from the kinetic profiles with the closures of `[SLAYER]` (a `SLAYERModel` in a script), and the domain is cut at the last surface before two adjacent layers overlap.
-The cap needs kinetic profiles, acts before the `rational_offset_fraction` step, and can only narrow the domain; `examples/DIIID-like_truncation_example` exercises it.
+The cap acts before the `rational_offset_fraction` step and can only narrow the domain; `examples/DIIID-like_truncation_example` exercises it.
+A run without kinetic profiles scores the layers on a separatrix plasma estimated from the equilibrium (below), profiles that stop short of the edge are held flat beyond their last point, and a missing ion diffusivity takes the estimated one; each is logged as a warning, and the first two are written to `ForceFreeStates/LayerOverlap/stand_in`.
+This holds whether `psihigh` is set or left to the automatic edge.
 
 ### Automatic edge
 
@@ -134,7 +136,7 @@ Where it caps the domain, the `rational_offset_fraction` step gives the domain e
 For several toroidal mode numbers, where the single-n offset does not apply, a binding overlap cap ends the domain the same fraction past the last rational surface of any n inside it, so the domain never ends on a rational surface.
 Where no layers overlap, a limited plasma's domain ends at ψ = 1, whatever `truncate_at_rational_offset` is set to, and a diverted plasma's at the last rational surface inside ``1 - 10^{-5}``.
 The overlap cap is always applied under the automatic edge, whatever `psilim_from_layer_overlap` is set to, with the `[SLAYER]` closures only when that key is `true`.
-A run without kinetic profiles scores the layers on a separatrix plasma estimated from the equilibrium (below), and profiles that stop short of the edge are held flat beyond their last point; both are logged as warnings and written to `ForceFreeStates/LayerOverlap/stand_in`.
+It uses the same stand-ins for missing or short kinetic profiles as the cap above.
 Profiles with no ion diffusivity take the estimate's, with a warning.
 An explicit `psihigh` below 1, a fixed `mpsi`, and every other equilibrium type keep the edge they are given (0.9995 when `psihigh = 1`).
 To turn the automatic edge off, set `psihigh` explicitly; `psihigh = 0.9995` is the edge a default `"efit"` run was formed to before.
