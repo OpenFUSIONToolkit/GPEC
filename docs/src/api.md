@@ -100,7 +100,7 @@ Analytic equilibria take their parameters from a config object, with the `eq_typ
 
 ```julia
 eq = PlasmaEquilibrium(Equilibrium.SolovevConfig(; elongation=1.5); mpsi=0)
-eq = PlasmaEquilibrium(dd; imas_cocos=11)
+eq = PlasmaEquilibrium(dd; imas_cocos=11)    # inverse flux-surface grid if the dd has one, else rectangular ψ(R,Z) map
 ```
 
 Every equilibrium remembers its source, so with `mpsi=0` `solve` re-forms it on the refined two-pass grid the deck uses; `Equilibrium.reform(eq, psi_nodes)` re-forms it on any grid.
@@ -179,6 +179,25 @@ ls = solve(problem, Ballooning(; n_scan=64); verbose=false)
 ls.psi, ls.D_I, ls.D_R, ls.ballooning_Delta_prime     # profiles on the equilibrium ψ grid
 ls.ballooning_psi, ls.alpha, ls.alpha_critical        # the ballooning boundary, NaN outside its scan window
 ```
+
+## Threading and parallel scans
+
+By default (`threading_enabled() == true`), GPEC uses Julia's threads internally for single-run speedups when started with `-t N`. Inside GPEC's internal threaded loops, BLAS is automatically pinned to 1 thread to prevent oversubscription while leaving serial sections (such as large matrix factorizations) free to use your configured BLAS thread count.
+When parallelizing an outer parameter scan or equilibrium sweep across Julia threads (`Threads.@threads` or `Threads.@spawn`) or MPI ranks, disable GPEC's internal threading so cores are not oversubscribed (both `with_threading(false)` and `set_threading!(false)` also pin BLAS to 1 thread by default via `serial_blas=!enabled`; note that the serial-BLAS pin is process-wide because OpenBLAS thread counts apply to the whole process, even when triggered from task-scoped `with_threading(false)` or an internal threaded loop):
+
+```julia
+# Outer-threaded scan: disable GPEC's internal threading per task (also pins BLAS to 1 thread)
+Threads.@threads for p in parameters
+    with_threading(false) do
+        solve(eq, Riccati(); nn=1, rational_offset_fraction=p)
+    end
+end
+
+# MPI / multi-process scan: disable GPEC internal threading (and pin BLAS to 1 thread) globally
+set_threading!(false)
+```
+
+For multi-threaded Julia scans, keeping `OPENBLAS_NUM_THREADS=1` in the environment is still good practice; write each case's HDF5 output to its own file path, and avoid process-global `cd` or `redirect_stdio` (use `Logging.with_logger` per task instead). See [`with_threading`](@ref GeneralizedPerturbedEquilibrium.Utilities.with_threading), [`set_threading!`](@ref GeneralizedPerturbedEquilibrium.Utilities.set_threading!), and [`threading_enabled`](@ref GeneralizedPerturbedEquilibrium.Utilities.threading_enabled).
 
 ## Entry points
 

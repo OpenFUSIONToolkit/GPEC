@@ -59,6 +59,8 @@ specified in the input.
   - `flux_surface_rtol::Float64` - Relative tolerance of the ODE solves that trace each flux surface; their absolute tolerance
     is `equil_abstol(flux_surface_rtol)`, i.e. `flux_surface_rtol` capped at `EQUIL_ABSTOL_MAX`
   - `imas_cocos::Int` - Expected COCOS convention of an IMAS `dd.equilibrium` input (11 = IMAS standard, 2 = GPEC internal)
+  - `imas_use_inverse::Bool` - Form an IMAS equilibrium from its inverse flux-surface grid when it has one (see
+    [`read_imas`](@ref)); `false` forms it from the rectangular flux map
   - `kinetic_file::String` - Kinetic-profile file read once into `PlasmaEquilibrium.kinetic` (see [`read_kinetic_file`](@ref));
     empty for none. Every kinetic consumer (NTV, tearing, the layer-overlap scan, grid refinement) derives its view from it.
   - `kinetic_group::String` - HDF5 group of `kinetic_file` holding the profiles
@@ -67,7 +69,7 @@ specified in the input.
   - `ion_species`, `impurity_charge`, `impurity_mass`, `zeff_default`, `chi_e_default`, `chi_i_default`,
     `chi_phi_default`, `tau_E`, `resistivity_model`, `lnLambda_form` - The plasma composition, profile defaults
     and resistivity closure applied to the profiles of `kinetic_file` (see [`KineticProfileData`](@ref)); `nothing`
-    keeps the `KineticProfileData` default. Setting any of them needs `kinetic_file`.
+    keeps the `KineticProfileData` default. Setting any of them needs `kinetic_file` or an IMAS equilibrium.
 """
 @kwdef struct EquilibriumConfig
     eq_type::String = "efit"
@@ -97,6 +99,7 @@ specified in the input.
     flux_surface_rtol::Float64 = 1e-10
 
     imas_cocos::Int = 11
+    imas_use_inverse::Bool = true
 
     kinetic_file::String = ""
     kinetic_group::String = "/"
@@ -119,7 +122,7 @@ specified in the input.
     function EquilibriumConfig(eq_type, eq_filename, r0_norm, b0_norm, jac_type, _, _, _, _,
         jac_custom_power_bp, jac_custom_power_b, jac_custom_power_r, jac_custom_power_rc,
         grid_type, psilow, psihigh, mpsi, psi_accuracy, mtheta, newq0, flux_surface_rtol,
-        imas_cocos, kinetic_file, kinetic_group, kinetic_format, composition...)
+        imas_cocos, imas_use_inverse, kinetic_file, kinetic_group, kinetic_format, composition...)
         if jac_type == "hamada"
             @info "Forcing hamada coordinate jacobian exponents: power_*"
             power_b = 0
@@ -191,12 +194,12 @@ specified in the input.
             psihigh = PSIHIGH_RESOLVED_MAX
         end
         kinetic_format in KINETIC_FORMATS || error("kinetic_format = \"$kinetic_format\" must be one of $KINETIC_FORMATS")
-        isempty(kinetic_file) && any(!isnothing, composition) &&
-            error("the kinetic composition keys of [Equilibrium] describe the profiles of kinetic_file; set kinetic_file")
+        isempty(kinetic_file) && eq_type != "imas" && any(!isnothing, composition) &&
+            error("the kinetic composition keys of [Equilibrium] describe the profiles of kinetic_file (or of an IMAS dd); set kinetic_file")
         return new(eq_type, eq_filename, r0_norm, b0_norm, jac_type, power_bp, power_b, power_r, power_rc,
             jac_custom_power_bp, jac_custom_power_b, jac_custom_power_r, jac_custom_power_rc,
             grid_type, psilow, psihigh, mpsi, psi_accuracy, mtheta, newq0, flux_surface_rtol,
-            imas_cocos, kinetic_file, kinetic_group, kinetic_format, composition...)
+            imas_cocos, imas_use_inverse, kinetic_file, kinetic_group, kinetic_format, composition...)
     end
 end
 

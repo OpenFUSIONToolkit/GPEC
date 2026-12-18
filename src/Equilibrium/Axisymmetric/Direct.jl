@@ -299,14 +299,6 @@ end
 _psi_nodal_grid(psi_in::FastInterpolations.CubicInterpolantND, _xs, _ys) = psi_in.nodal_derivs.partials[1, :, :]
 _psi_nodal_grid(psi_in, xs, ys) = [Float64(psi_in((r, z))) for r in xs, z in ys]
 
-function _renormalize_psi!(raw_profile::DirectRunInput, psi_axis::Float64)
-    # Analytic flux maps already satisfy ψ(ro, zo) == psio exactly.
-    raw_profile.psi_in isa FastInterpolations.CubicInterpolantND || return raw_profile
-    new_psi_fs = raw_profile.psi_in.nodal_derivs.partials[1, :, :] .* raw_profile.psio / psi_axis
-    raw_profile.psi_in = cubic_interp((raw_profile.psi_in_xs, raw_profile.psi_in_ys), new_psi_fs; extrap=ExtendExtrap())
-    return raw_profile
-end
-
 """
     direct_position!(raw_profile)
 
@@ -329,7 +321,7 @@ function direct_position!(raw_profile::DirectRunInput)
 
     # Renormalize psi based on the value at the magnetic axis
     direct_get_bfield!(bfield, ro, zo, raw_profile.psi_in, raw_profile.sq_in, sq_in_deriv, raw_profile.psio; derivs=0)
-    _renormalize_psi!(raw_profile, bfield.psi)
+    rescale_psi_to_axis!(raw_profile, bfield.psi)
 
     rs1 = _separatrix_crossing(raw_profile, bfield, sq_in_deriv, ro, zo, raw_profile.rmin, "inboard")
     rs2 = _separatrix_crossing(raw_profile, bfield, sq_in_deriv, ro, zo, raw_profile.rmax, "outboard")
@@ -504,6 +496,9 @@ function direct_fieldline_der!(dy, y, params::FieldLineDerivParams, eta)
     dy[4] = dy[1] * jac
 end
 
+@noinline _refine_convergence_error(psi0::Float64, df::Float64, psio::Float64) =
+    error("Flux-surface projection onto ψ = $psi0 failed to converge (|Δψ| = $(abs(df)), |ψ_axis| = $(abs(psio)))")
+
 """
     direct_refine(rfac, eta, psi0, params) -> Float64
 
@@ -513,18 +508,20 @@ Newton-refines the distance `rfac` from the axis at geometric angle `eta` onto t
     cos_eta, sin_eta = cos(eta), sin(eta)
     r_cur = rfac
     tol_psi = 1e-13 * max(abs(params.psio), 1e-30)
-    for _ in 1:6
+    for _ in 1:10
         r = params.ro + r_cur * cos_eta
         z = params.zo + r_cur * sin_eta
         direct_get_bfield!(params.bfield, r, z, params.psi_in, params.sq_in, params.sq_in_deriv, params.psio; derivs=1)
         f = params.bfield.psi - psi0
-        abs(f) <= tol_psi && break
+        abs(f) <= tol_psi && return r_cur
         fp = params.bfield.psir * cos_eta + params.bfield.psiz * sin_eta
         abs(fp) <= 1e-30 && break
         dr = -f / fp
         r_cur += dr
         abs(dr) <= 1e-13 * max(abs(r_cur), 1e-12) && break
     end
+    df = params.psi_in((params.ro + r_cur * cos_eta, params.zo + r_cur * sin_eta)) - psi0
+    !(abs(df) <= 1e-9 * max(abs(params.psio), 1e-30)) && _refine_convergence_error(psi0, df, params.psio)
     return r_cur
 end
 
@@ -562,7 +559,7 @@ Direct equilibrium driver: locates the axis, traces each flux surface with [`dir
     pb = equil_params.power_b
     pr = equil_params.power_r
     prc = equil_params.power_rc
-    is_pest = pbp == 0 && pb == 0 && pr == 2 && prc == 0
+    is_pest = equil_params.jac_type == "pest"
     need_bf = pbp != 0 || pb != 0
     sq_in_deriv_j = need_bf ? deriv1(raw_profile.sq_in) : nothing
     bf_j = DirectBField()

@@ -11,7 +11,7 @@ using ..ForceFreeStates: _find_rational_surfaces, SingType
 using ..InnerLayer.SLAYER: SLAYERParameters, build_slayer_inputs, slayer_algebraic_widths, riccati_del_s,
     surface_minor_radius, surface_da_dpsi, radial_label
 using ..Utilities.NeoclassicalResistivity: NeoResistivityModel, SauterNeoModel
-using ..Equilibrium: separatrix_q_law, separatrix_q, separatrix_q_psi, separatrix_q_dqdpsi, InverseIngest
+using ..Equilibrium: separatrix_q_law, separatrix_q, separatrix_q_psi, separatrix_q_dqdpsi, InverseIngest, CombinedIngest
 using FastInterpolations: cubic_interp, ExtendExtrap, DerivOp
 using Roots: find_zero, Brent
 using Printf: @sprintf
@@ -167,7 +167,8 @@ function resistive_layer_overlap(equil, profiles::KineticProfiles;
     # Surfaces past the grid. An inverse equilibrium already knows its real q out to ψ = 1, so
     # it is read rather than modelled; only the direct path needs the edge law.
     edge_fit = nothing
-    inv_q = (equil.ingest isa InverseIngest) ? _inverse_q_spline(equil.ingest) : nothing
+    inv_ingest = equil.ingest isa CombinedIngest ? equil.ingest.inverse : equil.ingest
+    inv_q = inv_ingest isa InverseIngest ? _inverse_q_spline(inv_ingest) : nothing
     if extrapolate && inv_q !== nothing
         psi_top = 1.0                      # a prescribed boundary, not a separatrix
         m_start = isempty(found) ? 1 : maximum(s.m for s in found) + 1

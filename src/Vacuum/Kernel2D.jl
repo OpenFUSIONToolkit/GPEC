@@ -565,41 +565,21 @@ function Pn_minus_half_2007!(P::AbstractVector{Float64}, s::Real, n::Int; pn_cac
 end
 
 """
-    green(x_obs, z_obs, x_source, z_source, dx_dtheta, dz_dtheta, n; gamma_prefactor, pn_cache, uselegacygreenfunction=false)
-
-Axisymmetric Green's function and its normal-derivative coupling terms, Chance 1997 eqs. 36-42.
-Port of Fortran `green`.
-
-# Arguments
-
-  - `x_obs`: Observation point R-coordinate (Float64)
-  - `z_obs`: Observation point Z-coordinate (Float64)
-  - `x_source`: Source point R-coordinate (Float64)
-  - `z_source`: Source point Z-coordinate (Float64)
-  - `dx_dtheta`: Derivative ∂R'/∂θ at source point (Float64)
-  - `dz_dtheta`: Derivative ∂Z'/∂θ at source point (Float64)
-  - `n`: Toroidal mode number (Int)
-  - `gamma_prefactor`: `2√π · Γ(1/2 - n)` (Chance 1997 eq. 40); tight-loop callers compute it once and pass it in.
-  - `pn_cache`: `get_pn_quad_cache(n)`; takes a lock, so tight-loop callers look it up once and pass it in.
-  - `uselegacygreenfunction::Bool`: Flag to use the 1997 version of the Legendre function (default false, uses 2007 version)
-
-# Returns
-
-  - `G_n`: 2π𝒢ⁿ(θ,θ′) — Green's function value
-  - `coupling_n`: 𝒥 ∇'𝒢ⁿ∇'ℒ — Coupling term for mode n
-  - `coupling_0`: 1/(2π) 𝒥 ∇'𝒢⁰∇'ℒ — Coupling term for mode 0
+Shared core evaluation of the axisymmetric Green's function and its source-side normal derivative, returning the
+intermediates needed by both [`green`](@ref) and [`green_gradients`](@ref).
 """
-@with_pool pool function green(
+@inline function _green_core(
+    pool,
     x_obs::Float64,
     z_obs::Float64,
     x_source::Float64,
     z_source::Float64,
     dx_dtheta::Float64,
     dz_dtheta::Float64,
-    n::Int;
-    gamma_prefactor::Float64=2 * sqrt(π) * gamma(0.5 - n),
+    n::Int,
+    gamma_prefactor::Float64,
     pn_cache::PnQuadEntry,
-    uselegacygreenfunction::Bool=false
+    uselegacygreenfunction::Bool
 )
     x_obs2 = x_obs^2
     x_source2 = x_source^2
@@ -644,8 +624,119 @@ Port of Fortran `green`.
 
     coupling_n = -x_source * (dz_dtheta * dG_dX - dx_dtheta * dG_dZ)
 
+    return (; x_multiple, ζ, ρ2, R4, R5, S, fourXmult, twoXobsD, xSourceE, p0, p1, pn, pnp1, gg, G_n, dG_dZ, coupling_n)
+end
+
+"""
+    green(x_obs, z_obs, x_source, z_source, dx_dtheta, dz_dtheta, n; gamma_prefactor, pn_cache, uselegacygreenfunction=false)
+
+Axisymmetric Green's function and its normal-derivative coupling terms, Chance 1997 eqs. 36-42.
+Port of Fortran `green`.
+
+# Arguments
+
+  - `x_obs`: Observation point R-coordinate (Float64)
+  - `z_obs`: Observation point Z-coordinate (Float64)
+  - `x_source`: Source point R-coordinate (Float64)
+  - `z_source`: Source point Z-coordinate (Float64)
+  - `dx_dtheta`: Derivative ∂R'/∂θ at source point (Float64)
+  - `dz_dtheta`: Derivative ∂Z'/∂θ at source point (Float64)
+  - `n`: Toroidal mode number (Int)
+  - `gamma_prefactor`: `2√π · Γ(1/2 - n)` (Chance 1997 eq. 40); tight-loop callers compute it once and pass it in.
+  - `pn_cache`: `get_pn_quad_cache(n)`; takes a lock, so tight-loop callers look it up once and pass it in.
+  - `uselegacygreenfunction::Bool`: Flag to use the 1997 version of the Legendre function (default false, uses 2007 version)
+
+# Returns
+
+  - `G_n`: 2π𝒢ⁿ(θ,θ′) — Green's function value
+  - `coupling_n`: 𝒥 ∇'𝒢ⁿ∇'ℒ — Coupling term for mode n
+  - `coupling_0`: 1/(2π) 𝒥 ∇'𝒢⁰∇'ℒ — Coupling term for mode 0
+"""
+@with_pool pool function green(
+    x_obs::Float64,
+    z_obs::Float64,
+    x_source::Float64,
+    z_source::Float64,
+    dx_dtheta::Float64,
+    dz_dtheta::Float64,
+    n::Int;
+    gamma_prefactor::Float64=2 * sqrt(π) * gamma(0.5 - n),
+    pn_cache::PnQuadEntry,
+    uselegacygreenfunction::Bool=false
+)
+    core = _green_core(pool, x_obs, z_obs, x_source, z_source, dx_dtheta, dz_dtheta, n, gamma_prefactor, pn_cache, uselegacygreenfunction)
+    (; ζ, R5, S, fourXmult, twoXobsD, xSourceE, p0, p1, G_n, coupling_n) = core
+
     dG_dX0_R5 = twoXobsD * p1 - xSourceE * p0
     dG_dZ0_R5 = ζ * (S * p0 + fourXmult * p1)
     coupling_0 = -x_source * (dz_dtheta * dG_dX0_R5 - dx_dtheta * dG_dZ0_R5) / R5
     return G_n, coupling_n, coupling_0
+end
+
+"""
+    green_gradients(x_obs, z_obs, x_source, z_source, dx_dtheta, dz_dtheta, n; gamma_prefactor, pn_cache, uselegacygreenfunction=false)
+
+Axisymmetric Green's function `K = 2π𝒢ⁿ`, outward normal derivative `D = -2π · coupling_n` (on a counter-clockwise
+source curve), and their observer `(R, Z)` derivatives as `SVector(K, ∂_R K, ∂_Z K, D, ∂_R D, ∂_Z D)`. Returns zero at
+source-observer coincidence. Used for off-surface 2D field evaluation.
+"""
+@with_pool pool function green_gradients(
+    x_obs::Float64,
+    z_obs::Float64,
+    x_source::Float64,
+    z_source::Float64,
+    dx_dtheta::Float64,
+    dz_dtheta::Float64,
+    n::Int;
+    gamma_prefactor::Float64=2 * sqrt(π) * gamma(0.5 - n),
+    pn_cache::PnQuadEntry,
+    uselegacygreenfunction::Bool=false
+)
+    # Guard against source-observer coincidence
+    if (x_obs - x_source)^2 + (z_obs - z_source)^2 < 1e-30
+        return zero(SVector{6,Float64})
+    end
+
+    core = _green_core(pool, x_obs, z_obs, x_source, z_source, dx_dtheta, dz_dtheta, n, gamma_prefactor, pn_cache, uselegacygreenfunction)
+    (; x_multiple, ζ, ρ2, R4, S, fourXmult, pn, pnp1, gg, G_n, dG_dZ, coupling_n) = core
+
+    # Factor K(R, R′, ζ) = h(R, R′) · g(u), where h = 2 / √(R R′) and u = 1 + ρ² / (2 R R′).
+    # Store u - 1 directly to avoid cancellation when ρ ≪ R; then u² - 1 = u_minus_1 * (u_minus_1 + 2).
+    u_minus_1 = ρ2 / (2 * x_multiple)
+    h = 2 / sqrt(x_multiple)
+    g = G_n / h
+
+    # Since ∂_Z K = h · g′(u) · (ζ / (R R′)) = -2π · dG_dZ, divide out ζ analytically so g′(u) stays regular at ζ = 0.
+    dg_du = -gg * x_multiple * ((2n + 1) * S * pn + fourXmult * pnp1) / (h * R4)
+
+    # g(u) ∝ Q_{n - 1/2}(u) obeys the Legendre ODE (u² - 1) g″ + 2u g′ - (n² - 1/4) g = 0, giving g″ without extra special functions.
+    d2g_du2 = ((n^2 - 0.25) * g - 2 * (1 + u_minus_1) * dg_du) / (u_minus_1 * (u_minus_1 + 2))
+
+    # First derivatives of u(R, R′, ζ) and h(R, R′) with respect to observer R, source R′, and ζ = Z - Z′
+    du_dR = (x_obs - x_source - u_minus_1 * x_source) / x_multiple
+    du_dRp = (x_source - x_obs - u_minus_1 * x_obs) / x_multiple
+    du_dζ = ζ / x_multiple
+    dh_dR = -h / (2 * x_obs)
+    dh_dRp = -h / (2 * x_source)
+
+    # First observer derivatives of K = h · g(u)
+    dK_dR = dh_dR * g + h * dg_du * du_dR
+    dK_dZ = -2π * dG_dZ
+
+    # Mixed second derivatives of K needed for ∂_R D and ∂_Z D (using ∂_{Z′} = -∂_ζ)
+    d2K_dRdRp =
+        h / (4 * x_multiple) * g +
+        dh_dR * dg_du * du_dRp +
+        dh_dRp * dg_du * du_dR +
+        h * (d2g_du2 * du_dR * du_dRp - dg_du * (1 / x_source^2 + du_dRp / x_obs))
+    d2K_dRdζ = dh_dR * dg_du * du_dζ + h * (d2g_du2 * du_dR - dg_du / x_obs) * du_dζ
+    d2K_dRpdζ = dh_dRp * dg_du * du_dζ + h * (d2g_du2 * du_dRp - dg_du / x_source) * du_dζ
+    d2K_dζ2 = h * (d2g_du2 * du_dζ^2 + dg_du / x_multiple)
+
+    # Double-layer kernel D = R′ (∂_θ Z′ ∂_{R′} K - ∂_θ R′ ∂_{Z′} K) = R′ (∂_θ Z′ ∂_{R′} K + ∂_θ R′ ∂_ζ K)
+    D_kernel = -2π * coupling_n
+    dD_dR = x_source * (dz_dtheta * d2K_dRdRp + dx_dtheta * d2K_dRdζ)
+    dD_dZ = x_source * (dz_dtheta * d2K_dRpdζ + dx_dtheta * d2K_dζ2)
+
+    return SVector(G_n, dK_dR, dK_dZ, D_kernel, dD_dR, dD_dZ)
 end

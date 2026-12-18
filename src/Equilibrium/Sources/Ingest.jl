@@ -36,8 +36,8 @@ end
     InverseIngest
 
 Raw arrays and scalars captured by an inverse-equilibrium reader (`read_chease_ascii`, `read_chease_binary`,
-`read_ifile`), enough to rebuild an `InverseRunInput`'s splines via `build_inverse_from_ingest`. The inverse
-counterpart of [`DirectIngest`](@ref).
+`read_ifile`, `read_imas`), enough to rebuild an `InverseRunInput`'s splines via `build_inverse_from_ingest`.
+The inverse counterpart of [`DirectIngest`](@ref).
 
 ## Fields
 
@@ -50,6 +50,8 @@ counterpart of [`DirectIngest`](@ref).
   - `ro::Float64` — R of magnetic axis [m]
   - `zo::Float64` — Z of magnetic axis [m]
   - `psio::Float64` — total flux difference |ψ_axis - ψ_boundary| [Wb/rad]
+  - `bt_sign::Int` — sign of the toroidal field (+1 or -1); +1 for sources that do not state it (i-file, CHEASE)
+  - `ip_sign::Int` — sign of the plasma current (+1 or -1); +1 for sources that do not state it
 """
 struct InverseIngest
     sq_xs::Vector{Float64}
@@ -61,11 +63,34 @@ struct InverseIngest
     ro::Float64
     zo::Float64
     psio::Float64
+    bt_sign::Int
+    ip_sign::Int
+end
+
+# Sources without field and current signs (i-file, CHEASE) are taken as positive
+InverseIngest(sq_xs, sq_fs, rz_xs, rz_ys, R_nodes, Z_nodes, ro, zo, psio) =
+    InverseIngest(sq_xs, sq_fs, rz_xs, rz_ys, R_nodes, Z_nodes, ro, zo, psio, 1, 1)
+
+"""
+    CombinedIngest
+
+Both raw forms of one equilibrium, as an IMAS equilibrium with an inverse flux-surface grid and a rectangular
+flux map carries them: the equilibrium is formed from `inverse`, and `direct` gives its `flux_map`.
+
+## Fields
+
+  - `inverse::InverseIngest` — the flux surfaces the equilibrium is formed from
+  - `direct::DirectIngest` — the rectangular flux map, normalized to the same flux (`psio`) as `inverse`
+"""
+struct CombinedIngest
+    inverse::InverseIngest
+    direct::DirectIngest
 end
 
 # Equilibria captured for replay carry one of these; analytic equilibria carry `nothing`
 # and are regenerated from their TOML section instead.
-const EquilibriumIngest = Union{Nothing,DirectIngest,InverseIngest}
+const EquilibriumIngest = Union{Nothing,DirectIngest,InverseIngest,CombinedIngest}
+
 
 """
     DirectRunInput(...)
@@ -118,6 +143,19 @@ DirectRunInput(config::EquilibriumConfig, sq_in, psi_in, psi_in_xs, psi_in_ys,
         rmin, rmax, zmin, zmax, psio, bt_sign, ip_sign, ingest, requested_psihigh(config))
 
 """
+    rescale_psi_to_axis!(input::DirectRunInput, psi_axis) -> input
+
+Rescale the input's ψ(R, Z) map so that it equals `input.psio` at the magnetic axis, where it was `psi_axis`. Used by
+[`direct_position!`](@ref) and to rebuild a stored run's flux map, so both give the same map.
+"""
+function rescale_psi_to_axis!(input::DirectRunInput, psi_axis::Real)
+    input.psi_in isa FastInterpolations.CubicInterpolantND || return input   # an exact map already equals psio at the axis
+    psi = input.psi_in.nodal_derivs.partials[1, :, :] .* input.psio / psi_axis   # partials[1, :, :]: nodal ψ values
+    input.psi_in = cubic_interp((input.psi_in_xs, input.psi_in_ys), psi; extrap=ExtendExtrap())
+    return input
+end
+
+"""
     InverseRunInput(...)
 
 Inputs to `inverse_run`, built by an inverse-equilibrium reader.
@@ -133,6 +171,10 @@ Inputs to `inverse_run`, built by an inverse-equilibrium reader.
   - `ro::Float64` - R-coordinate of magnetic axis [m]
   - `zo::Float64` - Z-coordinate of magnetic axis [m]
   - `psio::Float64` - Total flux difference |ψ_axis - ψ_boundary| [Wb/rad]
+  - `bt_sign::Int` - Sign of the toroidal field (+1 or -1); +1 for sources that do not state it (i-file, CHEASE,
+    analytic)
+  - `ip_sign::Int` - Sign of the plasma current (+1 or -1) as the source states it (IMAS `global_quantities.ip`); +1
+    for sources that do not state it. Sets the helicity `bt_sign × ip_sign` as for a `DirectRunInput`
   - `ingest::EquilibriumIngest` - captured raw arrays for the `gpec.h5` rerun snapshot
     (an [`InverseIngest`](@ref) for file-based reads, or `nothing` for analytic equilibria)
   - `psihigh_resolved::Float64` - outer flux limit the solvers build their ψ grid on: `config.psihigh`, clamped
@@ -148,14 +190,20 @@ mutable struct InverseRunInput{S<:FastInterpolations.CubicSeriesInterpolant,I2D<
     ro::Float64
     zo::Float64
     psio::Float64
+    bt_sign::Int
+    ip_sign::Int
     ingest::EquilibriumIngest
     psihigh_resolved::Float64
 end
 
+# Readers construct without a resolved psihigh; sources without field and current signs are taken as positive
+InverseRunInput(config::EquilibriumConfig, sq_in, rz_in_xs, rz_in_ys, rz_in_R, rz_in_Z,
+    ro, zo, psio, bt_sign::Int, ip_sign::Int, ingest) =
+    InverseRunInput(config, sq_in, rz_in_xs, rz_in_ys, rz_in_R, rz_in_Z,
+        ro, zo, psio, bt_sign, ip_sign, ingest, requested_psihigh(config))
 InverseRunInput(config::EquilibriumConfig, sq_in, rz_in_xs, rz_in_ys, rz_in_R, rz_in_Z,
     ro, zo, psio, ingest) =
-    InverseRunInput(config, sq_in, rz_in_xs, rz_in_ys, rz_in_R, rz_in_Z,
-        ro, zo, psio, ingest, requested_psihigh(config))
+    InverseRunInput(config, sq_in, rz_in_xs, rz_in_ys, rz_in_R, rz_in_Z, ro, zo, psio, 1, 1, ingest)
 
 """
     build_direct_from_ingest(config::EquilibriumConfig, ingest::DirectIngest) -> DirectRunInput
@@ -182,5 +230,19 @@ function build_inverse_from_ingest(config::EquilibriumConfig, ingest::InverseIng
     rz_in_R = cubic_interp((ingest.rz_xs, ingest.rz_ys), ingest.R_nodes; opts2d...)
     rz_in_Z = cubic_interp((ingest.rz_xs, ingest.rz_ys), ingest.Z_nodes; opts2d...)
     return InverseRunInput(config, sq_in, ingest.rz_xs, ingest.rz_ys, rz_in_R, rz_in_Z,
-        ingest.ro, ingest.zo, ingest.psio, ingest)
+        ingest.ro, ingest.zo, ingest.psio, ingest.bt_sign, ingest.ip_sign, ingest)
+end
+
+"""
+    build_from_ingest(config::EquilibriumConfig, ingest) -> DirectRunInput or InverseRunInput
+
+Rebuild the run input of a stored ingest: a [`CombinedIngest`](@ref) forms the equilibrium from its inverse
+part and keeps the whole ingest, so the flux map survives a re-form or rerun.
+"""
+build_from_ingest(config::EquilibriumConfig, ingest::DirectIngest) = build_direct_from_ingest(config, ingest)
+build_from_ingest(config::EquilibriumConfig, ingest::InverseIngest) = build_inverse_from_ingest(config, ingest)
+function build_from_ingest(config::EquilibriumConfig, ingest::CombinedIngest)
+    input = build_inverse_from_ingest(config, ingest.inverse)
+    input.ingest = ingest
+    return input
 end

@@ -23,13 +23,13 @@ mapped back to a ψ density through dψ/dρ = 2√ψ_N.
 
 # Cubic spline derivative interpolation error constant: err(f′) ≈ h³|f''''|/24
 const CUBIC_DERIV_ERR_CONST = 24.0
-# |f''''|/f_scale below this is treated as integrator noise, not curvature; on tightly packed sample
-# grids the floor grows as NODE_NOISE_REL/h⁴, since divided differences amplify nodal noise as h⁻⁴.
+# |f''''|/f_scale below max(D4_NOISE_FLOOR, NODE_NOISE_REL/hst⁴) is treated as noise; 1.0 matches
+# NODE_NOISE_REL/Δρ⁴ at the coarse Δρ = 0.01 stride so NODE_NOISE_REL/hst⁴ governs tighter stencils.
 const D4_NOISE_FLOOR = 1.0
 const NODE_NOISE_REL = 1e-8
 # Relative span below which a channel is constant/roundoff noise and skipped by curvature refinement
 const CHANNEL_FLAT_REL = 1e-12
-# Smooth-equilibrium background spacing floor: h_max = min(H_TARGET_MAX, SMOOTH_H_MAX_REF * (tau/SMOOTH_TAU_REF)^(1/3))
+# Smooth-equilibrium ψ spacing ceiling (~100 intervals at τ = 1e-3 when d⁴/dρ⁴ is small), floored at 2/REFINED_N_CAP
 const SMOOTH_H_MAX_REF = 0.01
 const SMOOTH_TAU_REF = 1e-3
 # Per-quantity target spacing clamp (ψ_N units)
@@ -119,11 +119,10 @@ end
 # A knot inside the stencil makes the cubic 3rd derivative jump mid-stencil and Δ′ non-convergent;
 # > 1 leaves margin for the pass-1 → pass-2 shift of ψ_s.
 const BRACKET_COEF = 4.0
-# Global minimum knot spacing ceiling in the interior; near axis/separatrix `min_knot_spacing` scales
-# down as 0.02·min(ψ, 1−ψ) floored at 1e-7 so edge-packed grids stay resolved at psihigh ≥ 0.9995.
-# The floor keeps knot spacing nine decades above the round-off of ψ near 1, so node noise stays small against the spline's increments.
+# Global minimum knot spacing ceiling in the interior (0.005 ≤ ψ ≤ 0.995); tapers toward axis and separatrix.
 const MIN_KNOT_SPACING = 1.0e-4
 const MIN_KNOT_SPACING_EDGE = 1.0e-7
+# ~8× below the τ = 1e-3 core/edge log-model spacing dlog = (4τ)^(1/3) ≈ 0.16, joining 1e-4 at min(ψ, 1−ψ) = 0.005.
 const MIN_KNOT_SPACING_EDGE_FRAC = 0.02
 # Outermost flux at which knots can still follow profiles that vary on the distance to the separatrix: beyond it the
 # floor exceeds 0.02·(1−ψ). A diverted equilibrium is not formed past it.
@@ -132,11 +131,13 @@ const PSIHIGH_RESOLVED_MAX = 1.0 - MIN_KNOT_SPACING_EDGE / MIN_KNOT_SPACING_EDGE
 """
     min_knot_spacing(psi::Real, hmin::Real=MIN_KNOT_SPACING) -> Float64
 
-Minimum knot spacing at normalized flux `psi`: `hmin` in the interior, tapering as
-`0.02·min(psi, 1 - psi)` near the axis and separatrix with floor `1e-7`.
+Minimum knot spacing at normalized flux `psi`: `hmin` in the interior (`0.005 ≤ psi ≤ 0.995`),
+tapering linearly with `hmin` as `(hmin / 0.005)·min(psi, 1 - psi)` near the axis and separatrix (floored at `1e-7`).
 """
-min_knot_spacing(psi::Real, hmin::Real=MIN_KNOT_SPACING) =
-    min(Float64(hmin), max(MIN_KNOT_SPACING_EDGE, MIN_KNOT_SPACING_EDGE_FRAC * min(Float64(psi), 1.0 - Float64(psi))))
+function min_knot_spacing(psi::Real, hmin::Real=MIN_KNOT_SPACING)
+    h = Float64(hmin)
+    return min(h, max(MIN_KNOT_SPACING_EDGE, ((h / MIN_KNOT_SPACING) * MIN_KNOT_SPACING_EDGE_FRAC) * min(Float64(psi), 1.0 - Float64(psi))))
+end
 
 # Fixed (τ-independent) knot spacing within RATIONAL_RES_RADIUS of each rational surface, so Δ′ gets the
 # local resolution it needs at any accuracy target.
@@ -149,6 +150,9 @@ const REFINED_N_CAP = 1024
 const D4_STRIDE_SCALES = ((0.002, 0.2), (0.01, 0.0))
 const D4_STRIDE_MIN = 1.0e-6
 const CDF_LOG_SUBINTERVALS = 128
+# Canonical-grid step across discontinuous zone edges, and smaller dedup/patch-edge tolerance (< CDF_STEP_EPS).
+const CDF_STEP_EPS = 1.0e-11
+const CDF_DEDUP_EPS = 1.0e-13
 const PASS1_INTERVALS = 256
 
 """
@@ -373,22 +377,22 @@ function _knot_density(equil::PlasmaEquilibrium; tau::Float64, kin::Union{Nothin
     if lo > 0.0 && lo < CORE_MODEL_PSI_MAX
         c_hi = min(hi, CORE_MODEL_PSI_MAX)
         append!(pts, (lo * (c_hi / lo)^(j / CDF_LOG_SUBINTERVALS) for j in 1:CDF_LOG_SUBINTERVALS))
-        c_hi + 1e-11 < hi && push!(pts, c_hi + 1e-11)
+        c_hi + CDF_STEP_EPS < hi && push!(pts, c_hi + CDF_STEP_EPS)
     end
     if edge_diverges && hi < 1.0 && hi > EDGE_MODEL_PSI_MIN
         e_lo = max(lo, EDGE_MODEL_PSI_MIN)
-        e_lo - 1e-11 > lo && push!(pts, e_lo - 1e-11)
+        e_lo - CDF_STEP_EPS > lo && push!(pts, e_lo - CDF_STEP_EPS)
         append!(pts, (1.0 - (1.0 - e_lo) * ((1.0 - hi) / (1.0 - e_lo))^(j / CDF_LOG_SUBINTERVALS) for j in 0:(CDF_LOG_SUBINTERVALS-1)))
     end
     for m in mandatory
         lo < m < hi || continue
         l, r = clamp(m - RATIONAL_RES_RADIUS, lo, hi), clamp(m + RATIONAL_RES_RADIUS, lo, hi)
-        push!(pts, max(lo, l - 1e-11), l, r, min(hi, r + 1e-11))
+        push!(pts, max(lo, l - CDF_STEP_EPS), l, r, min(hi, r + CDF_STEP_EPS))
     end
     sort!(pts)
     xq = Float64[pts[1]]
     @inbounds for j in 2:length(pts)
-        pts[j] - xq[end] > 1e-13 && push!(xq, pts[j])
+        pts[j] - xq[end] > CDF_DEDUP_EPS && push!(xq, pts[j])
     end
     xq[end] = hi
     rho_s = linear_interp(xs, rho_s; extrap=ClampExtrap()).(xq)
@@ -396,7 +400,7 @@ function _knot_density(equil::PlasmaEquilibrium; tau::Float64, kin::Union{Nothin
 
     # Model regions: geometric core (replaces measurement) and geometric edge floor.
     dlog = (4.0 * tau)^(1 / 3)
-    h_max = min(H_TARGET_MAX, SMOOTH_H_MAX_REF * (tau / SMOOTH_TAU_REF)^(1 / 3))
+    h_max = clamp(SMOOTH_H_MAX_REF * (tau / SMOOTH_TAU_REF)^(1 / 3), 2.0 / REFINED_N_CAP, H_TARGET_MAX)
     @inbounds for i in eachindex(xs)
         if xs[i] <= CORE_MODEL_PSI_MAX
             rho_s[i] = 1.0 / (dlog * xs[i])
@@ -590,7 +594,7 @@ function refined_psi_grid(equil::PlasmaEquilibrium;
         @inbounds for m in mandatory
             h_rat = max(RATIONAL_RES_SPACING, min_knot_spacing(m, min_spacing))
             for i in eachindex(xs)
-                abs(xs[i] - m) <= RATIONAL_RES_RADIUS + 1e-13 && (rho[i] = max(rho[i], 1.0 / h_rat))
+                abs(xs[i] - m) <= RATIONAL_RES_RADIUS + CDF_DEDUP_EPS && (rho[i] = max(rho[i], 1.0 / h_rat))
             end
         end
     end
