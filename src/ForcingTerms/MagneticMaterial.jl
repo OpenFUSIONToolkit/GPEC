@@ -168,7 +168,7 @@ so one machine file can also hold `coils/`.
 """
 function read_magnetic_material_h5(filepath::AbstractString; group::String="magnetic_material", set::Union{Nothing,String}=nothing)
     isfile(filepath) || throw(ArgumentError("magnetic material file not found: $filepath"))
-    return h5open(filepath, "r") do file
+    return Utilities.hdf5_open(filepath, "r") do file
         haskey(file, group) || throw(ArgumentError("$filepath has no '$group' group"))
         materials = load_magnetic_material_from_h5_group!(MagneticMaterial[], file[group])
         isempty(materials) && throw(ArgumentError("no magnetic material sets under '$group' in $filepath"))
@@ -185,7 +185,7 @@ end
 Write `materials` to a new HDF5 file under `group`, one subgroup per set.
 """
 function write_magnetic_material_h5(filepath::AbstractString, materials::Vector{MagneticMaterial}; group::String="magnetic_material")
-    h5open(file -> save_magnetic_material_to_h5(materials, create_group(file, group)), filepath, "w")
+    Utilities.hdf5_open(file -> save_magnetic_material_to_h5(materials, create_group(file, group)), filepath, "w")
     return filepath
 end
 
@@ -217,7 +217,7 @@ function compute_magnetic_material_field!(
     size(magnetization) == (3, nelement) || throw(DimensionMismatch("magnetization must be 3 × $nelement, got $(size(magnetization))"))
     faces = _charged_faces(material, magnetization)
     lo, hi = _element_boxes(material)
-    Threads.@threads for i in 1:nobs
+    Utilities.@gpec_threads for i in 1:nobs
         sp, cp = sincos(obs_phi[i])
         r = SVector(obs_R[i] * cp, obs_R[i] * sp, obs_Z[i])
         _check_outside(material, lo, hi, r)

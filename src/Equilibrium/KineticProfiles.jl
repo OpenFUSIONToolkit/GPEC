@@ -120,7 +120,7 @@ Read the GPEC HDF5 kinetic schema. Only `psi` is required; other standard datase
 optional and surfaced as-is. Non-standard `n_*` datasets become named per-species densities.
 """
 function _read_kinetic_h5(path::AbstractString; group::AbstractString="/")
-    h5open(f -> _read_kinetic_group(group == "/" ? f : f[group], "kinetic HDF5 '$path' group '$group'"), path, "r")
+    Utilities.hdf5_open(f -> _read_kinetic_group(group == "/" ? f : f[group], "kinetic HDF5 '$path' group '$group'"), path, "r")
 end
 
 # The kinetic profiles in the open HDF5 file or group `g`; `label` names it in errors.
@@ -179,7 +179,7 @@ with `read_kinetic_file`. The group carries `schema_version` and `provenance` at
 function write_kinetic_h5(path::AbstractString, data::KineticProfileData;
     group::AbstractString="/", schema_version::AbstractString="1.0",
     provenance::AbstractString=data.provenance)
-    h5open(f -> write_kinetic_group!(group == "/" ? f : create_group(f, group), data; schema_version, provenance), path, "w")
+    Utilities.hdf5_open(f -> write_kinetic_group!(group == "/" ? f : create_group(f, group), data; schema_version, provenance), path, "w")
     return path
 end
 

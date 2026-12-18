@@ -76,8 +76,8 @@ function PlasmaEquilibrium(eq_config::EquilibriumConfig, source=nothing; overrid
 
     # Forward the captured ingest so the gpec.h5 writer can snapshot it (nothing for analytic).
     plasma_equilibrium.ingest = eq_input.ingest
-    # Analytic configs are still mutable; copy so later edits by the caller cannot change a re-form.
-    source isa AnalyticEquilibriumConfig && (plasma_equilibrium.analytic = source)
+    # Snapshot analytic configs so caller mutations cannot affect a later re-form.
+    source isa AnalyticEquilibriumConfig && (plasma_equilibrium.analytic = deepcopy(source))
     plasma_equilibrium.kinetic = kinetic === nothing ? configured_kinetic_profiles(eq_config) : kinetic
 
     equilibrium_global_parameters!(plasma_equilibrium)

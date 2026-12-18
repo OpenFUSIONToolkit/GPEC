@@ -6,7 +6,7 @@ The error-field assessment of a plasma response, from [`error_fields`](@ref). Pr
 
 ## Fields
 
-  - `sensitivities::CoilSensitivities` - The coil sets' rigid-body sensitivities on the control surface.
+  - `sensitivities::CoilSensitivities` - The coil sets' placement sensitivities on the control surface.
   - `dominant::DominantCoupling` - The singular modes of the resonant coupling the overlaps project on.
   - `tolerances::Union{Nothing,ToleranceSet}` - The manufacturing tolerances, validated against the coil sets.
   - `monte_carlo::Union{Nothing,MonteCarloResult}` - The tolerance Monte Carlo; needs `tolerances`.

@@ -90,6 +90,8 @@ include("error_fields_fixture.jl")
             @test size(sens.tilt_sensitivity_per_deg) == (N, 3, 3)
             @test sens.b_t0 == ffs.equil.params.bt0
             @test sens.peak_current == [2.0e3, 2.0e3, 2.0e3]
+            @test all(<(1e-2), sens.shift_linearity_residual)
+            @test all(<(1e-2), sens.tilt_linearity_residual)
 
             # These coils are the run's forcing: the nominal spectra sum to the run's own b̃.
             @test vec(sum(sens.field_as_designed; dims=2)) ≈ pe.forcing_b_rootarea rtol = 1e-10
@@ -261,6 +263,44 @@ include("error_fields_fixture.jl")
             @test maximum(filter(!isnan, small.relative_error)) < maximum(finite)
             @test_throws ArgumentError EF.linearity_check(ctx_plot, plot_sets, snapshot; scales=(0.0,))
 
+            # At n = 2 the taps of sets around the axis are the n-fold elongation and saddle, which drive harmonic 2 at
+            # first order (a rigid motion of a hoop drives it only at second order); a set off the axis keeps rigid taps.
+            rc1 = ctx_plot.rc
+            rc2 = PE.ResonantCoupling(rc1.C, rc1.rational_psi, rc1.rational_q, rc1.rational_m, fill(2, length(rc1.rational_n)),
+                rc1.m_modes, fill(2, length(rc1.n_modes)), rc1.flux_conform)
+            ctx2 = EF.ResonantDriveContext(ctx_plot.equil, rc2, ctx_plot.cfg; psilim=ctx_plot.psilim, b_t0=ctx_plot.b_t0)
+            ring = FT.make_pf_hoop(; radius=1.0, height=0.0, name="off_axis")
+            off_axis = FT.CoilSet("off_axis", ring.ncoil, ring.s, ring.nw, ring.nsec, ring.x .+ 11.0, ring.y, ring.z, [2.0e3])
+            # A ring built of four quarter arcs: each conductor's centre is off the axis, but the set is a hoop.
+            φq = [range(π / 2 * (q - 1), π / 2 * q; length=61) for q in 1:4]
+            arcs = FT.CoilSet("arcs", 4, 1, 1.0, 61, permutedims(cat((12.0 .* cos.(φ) for φ in φq)...; dims=3), (3, 2, 1)),
+                permutedims(cat((12.0 .* sin.(φ) for φ in φq)...; dims=3), (3, 2, 1)), fill(0.6, 4, 1, 61), fill(2.0e3, 4))
+            sets2 = [plot_sets; off_axis; arcs]
+            sens2 = EF.compute_coil_sensitivities(ctx2, sets2)
+            @test sens2.distortion_harmonic == [2, 2, 2, 1, 2]
+            @test norm(sens2.shift_sensitivity_per_m[:, 1, 5]) > 0.5 * norm(sens2.shift_sensitivity_per_m[:, 1, findfirst(==("hoop_axi"), sens2.coil_names)])
+            i_axi = findfirst(==("hoop_axi"), sens2.coil_names)
+            Sx2, Sy2 = (sens2.shift_sensitivity_per_m[:, a, i_axi] for a in 1:2)
+            Tx2, Ty2 = (sens2.tilt_sensitivity_per_deg[:, a, i_axi] for a in 1:2)
+            @test Sy2 ≈ -im .* Sx2 rtol = 1e-4   # the same phase relations as the rigid n = 1 taps, to the central-difference truncation
+            @test Ty2 ≈ im .* Tx2 rtol = 1e-4
+            @test all(<(1e-2), sens2.shift_linearity_residual[1:2, :]) && all(<(1e-2), sens2.tilt_linearity_residual[1:2, :])
+            h = 1e-3
+            rigid =
+                (
+                    EF.applied_spectrum(EF._displaced(plot_sets[i_axi], :shift, 1, h, nothing), rc2, ctx2.grids) .-
+                    EF.applied_spectrum(EF._displaced(plot_sets[i_axi], :shift, 1, -h, nothing), rc2, ctx2.grids)
+                ) ./ (2h)
+            @test norm(rigid) < 1e-3 * norm(Sx2)
+            @test EF.CoilSensitivities(h5path).distortion_harmonic == [1, 1, 1]
+            # The linear model holds for the n-fold shapes too, including a coherent group's rotation about an off-plane pivot.
+            lin2 = EF.linearity_check(ctx2, plot_sets, snapshot; scales=(1.0, 2.0))
+            @test maximum(filter(!isnan, lin2.relative_error)) < 5e-2
+            # The cylinder model describes a rigid lean of the axis line, which an n-fold distortion does not have.
+            table2 = EF.sensitivity_table(sens2, ctx2.dom)
+            @test table2.distortion_harmonic == [2, 2, 2, 1, 2]
+            @test_throws "cylinder tolerance model" EF.run_monte_carlo(EF.without_coils(table2, ["hoop_efc", "off_axis", "arcs"]), snapshot, plot_sets)
+
             # The correction requirement. An array identical to the source needs exactly −1 of its
             # current and the joint least squares leaves nothing; a second, differently tilted hoop
             # alone cancels the dominant mode and leaves no more on any surface than the least squares
@@ -342,11 +382,18 @@ include("error_fields_fixture.jl")
             @test from_file.abs_delta_worst_case ≈ mc.abs_delta_worst_case rtol = 1e-10
             @test EF.worst_case_terms(table, snapshot, plot_sets; tolerance_scale=2.0).abs_delta_shift_tolerance[i_axi] > terms.abs_delta_shift_tolerance[i_axi]
 
-            # A tilt tolerance in metres converts through the stored radius as through the coil set's own.
+            # Linearity residuals: at the tolerance each tap is the stored ratio scaled by
+            # tolerance / step, with the metres tilt of the tilted hoop converted through its radius.
             i_tilted = findfirst(==("hoop_tilted"), sens.coil_names)
-            @test EF.tilt_tolerance_deg(0.002, "m", sens.major_radius_m[i_tilted]) ≈
-                  EF.tilt_tolerance_deg(0.002, "m", plot_sets[findfirst(cs -> cs.name == "hoop_tilted", plot_sets)])
+            tilt_deg = EF.tilt_tolerance_deg(0.002, "m", sens.major_radius_m[i_tilted])
+            @test tilt_deg ≈ EF.tilt_tolerance_deg(0.002, "m", plot_sets[findfirst(cs -> cs.name == "hoop_tilted", plot_sets)])
             @test_throws ArgumentError EF.tilt_tolerance_deg(5.0, "m", 1.5)
+            at_tol = AEF._linearity_matrix("run", AEF._load(h5path), sens.coil_names, :tolerance)
+            @test size(at_tol) == (6, 3)
+            @test at_tol[1, i_tilted] ≈ sens.shift_linearity_residual[1, i_tilted] * (0.5e-3 / 1e-3) rtol = 1e-12
+            @test at_tol[4, i_tilted] ≈ sens.tilt_linearity_residual[1, i_tilted] * (tilt_deg / 0.1) rtol = 1e-12
+            @test at_tol[6, i_axi] ≈ sens.tilt_linearity_residual[3, i_axi] * (0.019 / 0.1) rtol = 1e-12
+            @test AEF._linearity_matrix("run", AEF._load(h5path), sens.coil_names, :step) == hcat(vcat(sens.shift_linearity_residual, sens.tilt_linearity_residual))
 
             pmap = EF.phasing_map(h5path, ["hoop_tilted", "hoop_axi"]; nphase=36)
             @test length(pmap.phase_deg) == 1 && size(pmap.delta_per_kat) == (36,)
@@ -478,15 +525,11 @@ include("error_fields_fixture.jl")
             @test length(dt) >= 2 && !any(s.electron for s in dt)
             @test torque(dt) ≈ sum(torque(dt[i:i]) for i in eachindex(dt)) rtol = 1e-12
 
-            # The exact derivatives are the limit of central differences of the displaced set.
-            spectrum(cs) = EF.applied_spectrum(cs, rc, EF.forcing_grids(rc, ffs.equil, cfg; psi=ffs.psilim))
-            for (kind, h, S) in ((:shift, 1e-4, sens.shift_sensitivity_per_m), (:tilt, 1e-2, sens.tilt_sensitivity_per_deg))
-                scale = maximum(norm, eachslice(S[:, :, 1]; dims=2))
-                for axis in 1:3
-                    fd = (spectrum(EF._rigidly_perturbed(sets[1], kind, axis, h, nothing)) - spectrum(EF._rigidly_perturbed(sets[1], kind, axis, -h, nothing))) / 2h
-                    @test norm(fd - S[:, axis, 1]) <= 1e-5 * scale
-                end
-            end
+            # Central differences: doubling the step moves the derivatives at O(h²).
+            coarse = EF.compute_coil_sensitivities(sets[1:1], rc, ffs.equil, cfg,
+                EF.ErrorFieldsControl(; fd_step_shift_m=2e-3, fd_step_tilt_deg=0.2); psi=ffs.psilim, b_t0=sens.b_t0)
+            @test coarse.shift_sensitivity_per_m ≈ sens.shift_sensitivity_per_m[:, :, 1:1] rtol = 1e-4
+            @test coarse.tilt_sensitivity_per_deg ≈ sens.tilt_sensitivity_per_deg[:, :, 1:1] rtol = 1e-3
 
             # Single-conductor sets: the set pivot is the conductor pivot.
             set_pivot = EF.compute_coil_sensitivities(sets[1:1], rc, ffs.equil, cfg,
@@ -521,8 +564,8 @@ include("error_fields_fixture.jl")
                 else
                     @test isnan(o.resonant_fraction_percent)
                 end
-                # And it is the same number the sensitivity sweep gets for its nominal tap, up to round-off for the axisymmetric hoop.
-                @test o.delta ≈ table.delta_as_designed[j] rtol = 1e-10 atol = 1e-12 * maximum(abs, table.delta_as_designed)
+                # And it is the same number the sensitivity sweep gets for its nominal tap.
+                @test o.delta ≈ table.delta_as_designed[j] rtol = 1e-10
             end
 
             # Combining these sets at unit weight is the run's own forcing, which the run wrote out.
@@ -552,12 +595,14 @@ include("error_fields_fixture.jl")
             @test EF.regrid(cfg).nzeta_coil == cfg.nzeta_coil
             @test_logs (:warn, r"points per period") match_mode = :any EF.ResonantDriveContext(ffs.equil, rc, coarse_cfg; psilim=ffs.psilim, b_t0=sens.b_t0)
 
-            # Guards: a current-free set, a non-positive field, a bad pivot name.
+            # Guards: a current-free set, a bad pivot name, a non-positive step.
             dead = FT.CoilSet(sets[1].name, sets[1].ncoil, sets[1].s, sets[1].nw, sets[1].nsec, sets[1].x, sets[1].y, sets[1].z, zeros(sets[1].ncoil))
             @test_throws ArgumentError EF.compute_coil_sensitivities([dead], rc, ffs.equil, cfg; psi=ffs.psilim, b_t0=sens.b_t0)
             @test_throws ArgumentError EF.compute_coil_sensitivities(sets, rc, ffs.equil, cfg; psi=ffs.psilim, b_t0=0.0)
             @test_throws ArgumentError EF.compute_coil_sensitivities(sets, rc, ffs.equil, cfg,
                 EF.ErrorFieldsControl(; rotation_center="pack"); psi=ffs.psilim, b_t0=sens.b_t0)
+            @test_throws ArgumentError EF.compute_coil_sensitivities(sets, rc, ffs.equil, cfg,
+                EF.ErrorFieldsControl(; fd_step_shift_m=0.0); psi=ffs.psilim, b_t0=sens.b_t0)
         end
     end
 

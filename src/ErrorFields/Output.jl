@@ -18,10 +18,15 @@ const EF_H5_ANNOTATIONS = [
     "field_as_designed" => (; long_name="root-area-weighted control-surface field b̃ of each coil set as built", units="T", dims=("mode", "coil_set")),
     "shift_sensitivity_per_m" => (; long_name="∂b̃/∂(Δx, Δy, Δz) of each coil set under a rigid Cartesian shift", units="T/m", dims=("mode", "axis", "coil_set")),
     "tilt_sensitivity_per_deg" =>
-        (; long_name="∂b̃/∂(θx, θy, θz) of each coil set under a rigid rotation right-handed about the machine +x, −y, +z axes", units="T/deg", dims=("mode", "axis", "coil_set")),
+        (; long_name="∂b̃/∂(θx, θy, θz) of each coil set under a rigid rotation about the machine axes", units="T/deg", dims=("mode", "axis", "coil_set")),
+    "shift_linearity_residual" =>
+        (; long_name="finite-difference curvature ‖b̃(+h)+b̃(−h)−2b̃(0)‖ of each shift tap relative to the set's largest first difference", dims=("axis", "coil_set")),
+    "tilt_linearity_residual" =>
+        (; long_name="finite-difference curvature ‖b̃(+h)+b̃(−h)−2b̃(0)‖ of each tilt tap relative to the set's largest first difference", dims=("axis", "coil_set")),
     "peak_current" => (; long_name="largest conductor current magnitude of each coil set at which the spectra were evaluated", units="A"),
     "winding_multiplier" => (; long_name="turns per conductor element of each coil set"),
     "major_radius_m" => (; long_name="arc-length-weighted major radius of each coil set, the lever arm converting a tilt angle to rim displacement", units="m"),
+    "distortion_harmonic" => (; long_name="toroidal harmonic of each coil set's shift and tilt shapes: 1 for rigid motion, n for the n-fold elongation and saddle"),
     "movable" => (; long_name="1 for a coil set that can be displaced, 0 for a fixed source entering as designed"),
     "DominantMode/delta_as_designed" => (; long_name="overlap δ = Vᴴ₁·b̃ / B_T0 of each coil set with the full-window dominant mode"),
     "DominantMode/shift_sensitivity_per_m" => (; long_name="∂δ/∂(Δx, Δy, Δz) on the full-window dominant mode", units="1/m", dims=("axis", "coil_set")),
@@ -47,9 +52,12 @@ function save_to_hdf5(h5file::Union{HDF5.File,HDF5.Group}, sens::CoilSensitiviti
     g["field_as_designed"] = sens.field_as_designed
     g["shift_sensitivity_per_m"] = sens.shift_sensitivity_per_m
     g["tilt_sensitivity_per_deg"] = sens.tilt_sensitivity_per_deg
+    g["shift_linearity_residual"] = sens.shift_linearity_residual
+    g["tilt_linearity_residual"] = sens.tilt_linearity_residual
     g["peak_current"] = sens.peak_current
     g["winding_multiplier"] = sens.winding_multiplier
     g["major_radius_m"] = sens.major_radius_m
+    g["distortion_harmonic"] = sens.distortion_harmonic
     g["movable"] = Int8.(sens.movable)
 
     table = sensitivity_table(sens, dom; mode=1)
@@ -74,7 +82,7 @@ Read the coil linearization back from a `gpec.h5` written with an `[ErrorFields]
 the mode labels from `Info/mn_index` and the normalization field from `Equilibrium/B_T_axis`.
 """
 function CoilSensitivities(h5path::AbstractString)
-    h5open(h5path, "r") do f
+    Utilities.hdf5_open(h5path, "r") do f
         haskey(f, _H5_GROUP) || throw(ArgumentError("$h5path has no $_H5_GROUP group (run with an [ErrorFields] section)"))
         haskey(f, "Info/mn_index") || throw(ArgumentError("$h5path has no Info/mn_index mode labels"))
         haskey(f, "Equilibrium/B_T_axis") || throw(ArgumentError("$h5path has no Equilibrium/B_T_axis"))
@@ -83,7 +91,10 @@ function CoilSensitivities(h5path::AbstractString)
         return CoilSensitivities(
             read(g["coil_name"]), mn[:, 1], mn[:, 2], Float64(read(f["Equilibrium/B_T_axis"])),
             read(g["field_as_designed"]), read(g["shift_sensitivity_per_m"]), read(g["tilt_sensitivity_per_deg"]),
-            read(g["peak_current"]), read(g["winding_multiplier"]), read(g["major_radius_m"]), Bool.(read(g["movable"]))
+            read(g["shift_linearity_residual"]), read(g["tilt_linearity_residual"]),
+            read(g["peak_current"]), read(g["winding_multiplier"]), read(g["major_radius_m"]),
+            haskey(g, "distortion_harmonic") ? read(g["distortion_harmonic"]) : ones(Int, length(read(g["coil_name"]))),
+            Bool.(read(g["movable"]))
         )
     end
 end
@@ -126,7 +137,7 @@ The tolerance set a run used, parsed from the raw echo in its `gpec.h5`; `nothin
 named no tolerance file.
 """
 function read_tolerance_snapshot(h5path::AbstractString)
-    h5open(h5path, "r") do f
+    Utilities.hdf5_open(h5path, "r") do f
         haskey(f, _TOLERANCE_SNAPSHOT) || return nothing
         return parse_tolerance_toml(read(f[_TOLERANCE_SNAPSHOT]))
     end
@@ -181,7 +192,7 @@ Read the tolerance Monte Carlo of a run back from its `gpec.h5`, with the sampli
 from the `[ErrorFields.MonteCarlo]` table of the stored deck.
 """
 function MonteCarloResult(h5path::AbstractString)
-    h5open(h5path, "r") do f
+    Utilities.hdf5_open(h5path, "r") do f
         haskey(f, _MC_GROUP) || throw(ArgumentError("$h5path has no $_MC_GROUP group (run with a tolerance_file)"))
         g = f[_MC_GROUP]
         inputs = TOML.parse(read(f["Input/gpec_toml_raw"]))
@@ -260,7 +271,7 @@ end
 Read a run's tolerance scan back from `ErrorFields/Risk/ToleranceScan/`.
 """
 function ToleranceScan(h5path::AbstractString)
-    h5open(h5path, "r") do f
+    Utilities.hdf5_open(h5path, "r") do f
         path = _RISK_GROUP * "/ToleranceScan"
         haskey(f, path) || throw(ArgumentError("$h5path has no $path group (set scan_scales in [ErrorFields.Risk])"))
         g = f[path]
@@ -357,7 +368,7 @@ Read a run's correction-coil couplings back from `ErrorFields/NTV/`, with their
 torque-versus-rotation tables when the run made them.
 """
 function read_efc_couplings(h5path::AbstractString)
-    h5open(h5path, "r") do f
+    Utilities.hdf5_open(h5path, "r") do f
         haskey(f, _NTV_GROUP) || throw(ArgumentError("$h5path has no $_NTV_GROUP group (set efc_coils in [ErrorFields.NTV])"))
         g = f[_NTV_GROUP]
         names = read(g["coil_name"])

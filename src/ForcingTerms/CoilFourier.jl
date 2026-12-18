@@ -315,7 +315,7 @@ function coil_field_harmonic(coil_sets::Vector{CoilSet}, equil::Equilibrium.Plas
     tables = Dict(N => [(cos(-h * φ), sin(-h * φ), (2.0 / N) * cis(n * φ)) for φ in 2π .* (0:(N-1)) ./ N]
                   for N in unique!(Int[nzeta_min; [2^k for k in 0:12 if 2^k >= nzeta_min]]))
     B_R, B_Z, B_φ = (Vector{ComplexF64}(undef, length(R)) for _ in 1:3)
-    Threads.@threads for i in eachindex(R)
+    Utilities.@gpec_threads for i in eachindex(R)
         @inbounds begin
             r, z = Float64(R[i]), Float64(Z[i])
             qi = 0.0

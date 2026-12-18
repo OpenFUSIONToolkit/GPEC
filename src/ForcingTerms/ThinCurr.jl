@@ -95,7 +95,7 @@ function read_thincurr(path::AbstractString; tags=["J"], time::Union{Nothing,Rea
     tags = String[String(t) for t in tags]
     isempty(tags) && throw(ArgumentError("read_thincurr: give at least one current tag"))
     isfile(path) || throw(ArgumentError("read_thincurr: no ThinCurr plot file at $path"))
-    return h5open(path, "r") do f
+    return Utilities.hdf5_open(path, "r") do f
         haskey(f, "thincurr/smesh/R") && haskey(f, "thincurr/smesh/LC") || throw(ArgumentError("read_thincurr: $path has no ThinCurr mesh (thincurr/smesh/R, LC)"))
         smesh = f["thincurr/smesh"]
         groups = [g for g in keys(smesh) if smesh[g] isa HDF5.Group]
@@ -158,7 +158,7 @@ function compute_thincurr_field!(
     cells = [c for c in axes(T, 2) if !_degenerate_triangle(view(V, :, T[1, c]), view(V, :, T[2, c]), view(V, :, T[3, c]))]
     faces = [_TriangleFace(view(V, :, T[1, c]), view(V, :, T[2, c]), view(V, :, T[3, c])) for c in cells]
     K = [sign * SVector{3,Float64}(view(currents.current_density, :, c)) for c in cells]
-    Threads.@threads for i in 1:nobs
+    Utilities.@gpec_threads for i in 1:nobs
         sp, cp = sincos(obs_phi[i])
         r = SVector(obs_R[i] * cp, obs_R[i] * sp, obs_Z[i])
         B = zero(SVector{3,Float64})

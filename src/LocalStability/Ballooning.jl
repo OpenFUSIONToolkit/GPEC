@@ -37,7 +37,7 @@ function compute_ballooning_stability!(
     num_psi = length(plasma_eq.profiles.xs)
 
     # All data is thread-local; `:greedy` scheduling measured fastest for this workload.
-    Threads.@threads :greedy for flux_surface_index in 1:num_psi
+    Utilities.@gpec_threads :greedy for flux_surface_index in 1:num_psi
 
         psi = plasma_eq.profiles.xs[flux_surface_index]
         coeff_data = prepare_ballooning_coefficients(flux_surface_index, plasma_eq; theta_k=theta_k)
@@ -822,7 +822,7 @@ function ballooning_alpha_boundary(
     alpha = fill(NaN, npsi)
     alpha_critical = fill(NaN, npsi)
 
-    Threads.@threads :greedy for i in 1:npsi
+    Utilities.@gpec_threads :greedy for i in 1:npsi
         _in_ballooning_scan_window(xs[i], xs[end], psi_window) || continue
         try
             alpha[i] = salpha_reference(i, plasma_eq).alpha_ref
@@ -887,7 +887,7 @@ function ballooning_alpha_boundaries(
     alpha_critical1 = fill(NaN, npsi)
     alpha_critical2 = fill(NaN, npsi)
 
-    Threads.@threads :greedy for i in 1:npsi
+    Utilities.@gpec_threads :greedy for i in 1:npsi
         _in_ballooning_scan_window(xs[i], xs[end]) || continue
         try
             cr = ballooning_alpha_crossings(i, plasma_eq; theta_k=theta_k, max_alpha_scale=max_alpha_scale, n_scan=n_scan)
@@ -975,7 +975,7 @@ function ballooning_qprime_boundaries(
     qprime_critical1 = fill(NaN, npsi)
     qprime_critical2 = fill(NaN, npsi)
 
-    Threads.@threads :greedy for i in 1:npsi
+    Utilities.@gpec_threads :greedy for i in 1:npsi
         xs[i] > 1.0 && continue
         try
             cr = ballooning_qprime_crossings(

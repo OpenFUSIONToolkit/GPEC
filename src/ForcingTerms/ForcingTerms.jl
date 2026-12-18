@@ -10,6 +10,7 @@ using StaticArrays: SVector
 using Statistics: median
 
 import ..Equilibrium
+import ..Utilities
 import ..Utilities.FourierTransforms
 import ..Utilities.FourierTransforms: compute_fourier_coefficients
 
@@ -205,7 +206,7 @@ function load_forcing_hdf5!(
     if !isfile(filepath)
         error("Forcing data file not found: $filepath")
     end
-    return h5open(file -> load_forcing_from_h5_group!(forcing_modes, file), filepath, "r")
+    return Utilities.hdf5_open(file -> load_forcing_from_h5_group!(forcing_modes, file), filepath, "r")
 end
 
 # Coil-forcing helpers; these depend on ForcingTermsControl and ForcingMode defined above.
@@ -507,8 +508,12 @@ end
 
 function ForcingField(ctrl::ForcingTermsControl; scale::Number=1.0)
     ctrl.forcing_data_format in ("ascii", "hdf5") ||
-        throw(ArgumentError("ForcingField: forcing_data_format \"$(ctrl.forcing_data_format)\" is not \"ascii\" or \"hdf5\"" *
-            (ctrl.forcing_data_format == "coil" ? "; remove it, since [ForcingTerms] now sums its coil sets with every other source it holds" : "")))
+        throw(
+            ArgumentError(
+                "ForcingField: forcing_data_format \"$(ctrl.forcing_data_format)\" is not \"ascii\" or \"hdf5\"" *
+                (ctrl.forcing_data_format == "coil" ? "; remove it, since [ForcingTerms] now sums its coil sets with every other source it holds" : "")
+            )
+        )
     sources = ForcingField[]
     isempty(ctrl.coil_sets_raw) || push!(sources, ForcingField(CoilConfig(ctrl)))
     isempty(ctrl.forcing_data_file) || push!(sources, ForcingField(ctrl.forcing_data_file; format=ctrl.forcing_data_format))
@@ -591,7 +596,7 @@ function load_forcing_sources(path::AbstractString, format::AbstractString)
         return [(; name=basename(path), kind="", modes, normalization)]
     end
     isfile(path) || error("Forcing data file not found: $path")
-    return h5open(f -> load_forcing_sources_from_h5_group(f, basename(path)), path, "r")
+    return Utilities.hdf5_open(f -> load_forcing_sources_from_h5_group(f, basename(path)), path, "r")
 end
 
 """

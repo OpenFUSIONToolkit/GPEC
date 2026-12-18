@@ -223,7 +223,7 @@ function _replay_input_files!(inputs, source_h5, output_dir, output_name, has_ki
     equil = inputs["Equilibrium"]
     if has_kinetic
         kinetic_file = _rerun_side_file(output_name, _RERUN_SIDE_FILES.kinetic)
-        Equilibrium.write_kinetic_h5(joinpath(output_dir, kinetic_file), h5open(f -> Equilibrium._read_kinetic_group(f[_RECORDED_KINETIC], source_h5), source_h5))
+        Equilibrium.write_kinetic_h5(joinpath(output_dir, kinetic_file), Utilities.hdf5_open(f -> Equilibrium._read_kinetic_group(f[_RECORDED_KINETIC], source_h5), source_h5))
         equil["kinetic_file"], equil["kinetic_group"] = kinetic_file, "/"
     elseif !isempty(get(equil, "kinetic_file", ""))
         error("$source_h5 cannot be replayed: its deck names a kinetic_file but the file records no $_RECORDED_KINETIC.$remedy")
@@ -261,7 +261,7 @@ function build_inputs_from_h5(args::Vector{String})
     isfile(source_h5) || error("Source HDF5 not found: $source_h5")
 
     # Stored TOML, equilibrium ingest, the recorded forcing sources and coil geometry (present only with [PerturbedEquilibrium]).
-    toml_raw, ingest, source_git, recorded, stored_coils, tolerance_raw, has_kinetic, wall_raw = h5open(source_h5, "r") do in_h5
+    toml_raw, ingest, source_git, recorded, stored_coils, tolerance_raw, has_kinetic, wall_raw = Utilities.hdf5_open(source_h5, "r") do in_h5
         source_git = haskey(in_h5, "Info/git_version") ? read(in_h5, "Info/git_version") : "unknown"
         haskey(in_h5, "Input/gpec_toml_raw") ||
             error("$source_h5 cannot be replayed: it records no deck (Input/gpec_toml_raw)." * _replay_remedy(source_h5, source_git; has_deck=false))
@@ -298,7 +298,7 @@ function build_inputs_from_h5(args::Vector{String})
     pf = get(inputs, "PerturbedFields", nothing)
     if pf !== nothing && get(pf, "points_file", nothing) == _RECORDED_POINTS
         points_file = _rerun_side_file(output_name, _RERUN_SIDE_FILES.points)
-        R, Z = h5open(f -> (read(f, "$_RECORDED_POINTS/R"), read(f, "$_RECORDED_POINTS/Z")), source_h5) # written by PerturbedEquilibrium.save_to_hdf5
+        R, Z = Utilities.hdf5_open(f -> (read(f, "$_RECORDED_POINTS/R"), read(f, "$_RECORDED_POINTS/Z")), source_h5) # written by PerturbedEquilibrium.save_to_hdf5
         open(io -> writedlm(io, [R Z]), joinpath(output_dir, points_file), "w")
         pf["points_file"] = points_file
     end
@@ -347,7 +347,7 @@ function _replay_forcing!(inputs::Dict{String,Any}, recorded, stored_coils, outp
     delete!(ft, "forcing_data_file")
     if !isempty(frozen)
         forcing_file = _rerun_side_file(output_name, _RERUN_SIDE_FILES.forcing)
-        h5open(f -> ForcingTerms.save_forcing_sources_to_h5(frozen, f), joinpath(output_dir, forcing_file), "w")
+        Utilities.hdf5_open(f -> ForcingTerms.save_forcing_sources_to_h5(frozen, f), joinpath(output_dir, forcing_file), "w")
         ft["forcing_data_file"] = forcing_file
         ft["forcing_data_format"] = "hdf5"
     end
@@ -409,7 +409,7 @@ one consistent frozen equilibrium and the surface described by the stored respon
 """
 function equilibrium_from_h5(h5path::AbstractString)
     isfile(h5path) || error("HDF5 file not found: $h5path")
-    return h5open(h5path, "r") do f
+    return Utilities.hdf5_open(h5path, "r") do f
         haskey(f, "Input/gpec_toml_raw") ||
             error("$h5path cannot be restored: it records no deck (Input/gpec_toml_raw)." * _replay_remedy(h5path, _recorded_version(f); has_deck=false))
         haskey(f, "Info/psilim") || error("$h5path has no Info/psilim")

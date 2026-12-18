@@ -2,13 +2,13 @@
     compute_coil_sensitivities(coil_sets, rc, equil, cfg, ctrl=ErrorFieldsControl(); psi, b_t0, verbose=false) -> CoilSensitivities
 
 Linearize the control-surface spectrum of every coil set in `coil_sets` with respect to its six
-rigid-body degrees of freedom, exactly, from one pass of the Biot-Savart field and its gradient at
-the points of the surface `psi` (the solve's integration limit, `ffs.psilim`) sampled once per
-toroidal mode of `rc`. Moving a set by `h·ê` changes its field at a fixed point by `−h (ê·∇)B`, and
-rotating it by `θ` about `â` through the pivot `p` by `θ (â × B − ((â × (x − p))·∇)B)`; the surface
-and its normals stay fixed. Tilt taps rotate about the pivot named by `ctrl.rotation_center`, in
-degrees; `b_t0` is the axis toroidal field (tesla) for the δ normalization. Errors on a set
-carrying no current.
+placement degrees of freedom, by central differences of the Biot-Savart spectrum on the surface
+`psi` (the solve's integration limit, `ffs.psilim`) sampled once per toroidal mode of `rc`.
+The nominal spectrum is evaluated too. Tilt taps rotate about the pivot named by
+`ctrl.rotation_center`, in degrees. The taps are rigid motions when the lowest toroidal mode n of `rc` is 1;
+for n ≥ 2 a set that winds around the machine axis (a coil, or a ring of arcs), whose rigid motion drives harmonic n only at
+second order, is displaced in the n-fold shapes about the axis instead (see [`CoilSensitivities`](@ref)); `b_t0` is the axis toroidal field (tesla) for the δ
+normalization. Errors on a set carrying no current.
 
 Spectra are on `rc`'s (m, n) ordering, conformed with [`rootarea_field`](@ref), so
 [`coupling_overlap`](@ref) applies directly.
@@ -26,6 +26,8 @@ function compute_coil_sensitivities(
     isempty(coil_sets) && throw(ArgumentError("compute_coil_sensitivities: no coil sets given"))
     ctrl.rotation_center in ("conductor", "set") ||
         throw(ArgumentError("rotation_center must be \"conductor\" or \"set\" (got \"$(ctrl.rotation_center)\")"))
+    (ctrl.fd_step_shift_m > 0 && ctrl.fd_step_tilt_deg > 0) ||
+        throw(ArgumentError("finite-difference steps must be positive (got $(ctrl.fd_step_shift_m) m, $(ctrl.fd_step_tilt_deg) deg)"))
     b_t0 > 0 || throw(ArgumentError("b_t0 must be a positive field magnitude (got $b_t0)"))
     for cs in coil_sets
         all(iszero, cs.currents) &&
@@ -34,52 +36,56 @@ function compute_coil_sensitivities(
 
     N = length(rc.m_modes)
     nset = length(coil_sets)
+    n_low = minimum(rc.n_modes)
+    harmonic = [n_low >= 2 && _winds_around_axis(cs) ? n_low : 1 for cs in coil_sets]
     grids = forcing_grids(rc, equil, cfg; psi)
-    m_low, m_high = extrema(rc.m_modes)
+    spectrum(cs::CoilSet) = applied_spectrum(cs, rc, grids)
 
     nominal = zeros(ComplexF64, N, nset)
     shift = zeros(ComplexF64, N, 3, nset)
     tilt = zeros(ComplexF64, N, 3, nset)
+    shift_resid = zeros(3, nset)
+    tilt_resid = zeros(3, nset)
+    h_shift = ctrl.fd_step_shift_m
+    h_tilt = ctrl.fd_step_tilt_deg
 
     for (j, cs) in enumerate(coil_sets)
         t_start = time()
-        set_pivot = ctrl.rotation_center == "set" ? _set_center(cs) : nothing
-        strands = ForcingTerms.PrecomputedSegments[]
-        pivots = NTuple{3,Float64}[]
-        for c in 1:cs.ncoil, k in 1:cs.s
-            iszero(cs.currents[c]) && continue
-            push!(strands, ForcingTerms.precompute_segments(cs, c, k, cs.currents[c] * cs.nw))
-            strand = (view(cs.x, c, k, :), view(cs.y, c, k, :), view(cs.z, c, k, :))
-            push!(pivots, something(set_pivot, ForcingTerms._arc_length_center(strand...)))
+        b0 = spectrum(cs)
+        nominal[:, j] = b0
+        pivot = ctrl.rotation_center == "set" ? _set_center(cs) : nothing
+
+        first_norm = zeros(3, 2)
+        second_norm = zeros(3, 2)
+        for axis in 1:3, (kind, h, out) in ((:shift, h_shift, shift), (:tilt, h_tilt, tilt))
+            plus = spectrum(_displaced(cs, kind, axis, h, pivot, harmonic[j]))
+            minus = spectrum(_displaced(cs, kind, axis, -h, pivot, harmonic[j]))
+            out[:, axis, j] = (plus .- minus) ./ (2h)
+            col = kind === :shift ? 1 : 2
+            first_norm[axis, col] = norm(plus .- minus)
+            second_norm[axis, col] = norm(plus .+ minus .- 2 .* b0)
         end
 
-        # Modes of the nominal field, then the shifts along x, y, z, then the tilts about the three axes.
-        modes = [ForcingMode[] for _ in 1:7]
-        for (n, grid) in grids
-            F = _rigid_motion_fields(strands, pivots, grid)
-            for k in 1:7
-                bn = zeros(grid.grid.mtheta, grid.grid.nzeta)
-                ForcingTerms.project_normal_flux!(bn, view(F, 1, k, :), view(F, 2, k, :), grid.grid)
-                append!(modes[k], ForcingTerms.fourier_decompose_bn(bn, grid.grid, n, m_low, m_high))
-            end
-        end
-        nominal[:, j] = rootarea_field(rc, modes[1])
-        for a in 1:3
-            shift[:, a, j] = rootarea_field(rc, modes[1+a])
-            tilt[:, a, j] = rootarea_field(rc, modes[4+a])
-        end
+        # Curvature relative to the set's largest linear response, so a tap vanishing by symmetry is not judged against itself.
+        scale = maximum(first_norm)
+        resid = scale > 0 ? second_norm ./ scale : zeros(3, 2)
+        shift_resid[:, j] = resid[:, 1]
+        tilt_resid[:, j] = resid[:, 2]
 
+        worst = maximum(resid)
+        worst > 1e-2 &&
+            @warn "Coil set \"$(cs.name)\": finite-difference curvature $(@sprintf("%.2e", worst)) of the first difference; reduce fd_step_shift_m / fd_step_tilt_deg"
         verbose &&
-            @info "  $(cs.name): |b̃| = $(@sprintf("%.3e", norm(nominal[:, j]))) T, " *
+            @info "  $(cs.name): |b̃| = $(@sprintf("%.3e", norm(b0))) T, " *
                   "max |∂b̃/∂x| = $(@sprintf("%.3e", maximum(norm, eachslice(shift[:, :, j]; dims=2)))) T/m, " *
-                  "max |∂b̃/∂θ| = $(@sprintf("%.3e", maximum(norm, eachslice(tilt[:, :, j]; dims=2)))) T/deg ($(@sprintf("%.2f", time() - t_start)) s)"
+                  "max |∂b̃/∂θ| = $(@sprintf("%.3e", maximum(norm, eachslice(tilt[:, :, j]; dims=2)))) T/deg, curvature $(@sprintf("%.1e", worst)) ($(@sprintf("%.2f", time() - t_start)) s)"
     end
 
     return CoilSensitivities(
         [cs.name for cs in coil_sets], copy(rc.m_modes), copy(rc.n_modes), b_t0,
-        nominal, shift, tilt,
+        nominal, shift, tilt, shift_resid, tilt_resid,
         [maximum(abs, cs.currents) for cs in coil_sets], [cs.nw for cs in coil_sets],
-        [ForcingTerms.nominal_major_radius(cs) for cs in coil_sets], trues(nset)
+        [ForcingTerms.nominal_major_radius(cs) for cs in coil_sets], harmonic, trues(nset)
     )
 end
 
@@ -102,52 +108,8 @@ function with_fixed_sources(sens::CoilSensitivities, sources)
     nan = fill(NaN, nfix)
     return CoilSensitivities([sens.coil_names; names], sens.m_modes, sens.n_modes, sens.b_t0, hcat(sens.field_as_designed, b),
         cat(sens.shift_sensitivity_per_m, zeros(ComplexF64, N, 3, nfix); dims=3), cat(sens.tilt_sensitivity_per_deg, zeros(ComplexF64, N, 3, nfix); dims=3),
-        [sens.peak_current; nan], [sens.winding_multiplier; nan], [sens.major_radius_m; nan], [sens.movable; falses(nfix)])
-end
-
-# Rotation axes of the single-axis tilts of `apply_transforms`: tiltx turns about +x, tilty about −y, tiltz about +z.
-const _TILT_AXES = ((1.0, 0.0, 0.0), (0.0, -1.0, 0.0), (0.0, 0.0, 1.0))
-
-_cross(a, b) = (a[2] * b[3] - a[3] * b[2], a[3] * b[1] - a[1] * b[3], a[1] * b[2] - a[2] * b[1])
-_matvec(J, v) = (J[1] * v[1] + J[4] * v[2] + J[7] * v[3], J[2] * v[1] + J[5] * v[2] + J[8] * v[3], J[3] * v[1] + J[6] * v[2] + J[9] * v[3])
-
-"""
-    _rigid_motion_fields(strands, pivots, grid::CoilForcingGrid) -> Array{Float64,3}
-
-Cylindrical `(B_R, B_Z)` at each point of `grid` of the strands together, and their derivatives under each rigid
-motion, `[2, 7, nobs]`: the field, then its change per metre of shift along x, y, z, then per degree of tilt about
-`_TILT_AXES` with each strand turning about its entry of `pivots`.
-"""
-function _rigid_motion_fields(strands::Vector{ForcingTerms.PrecomputedSegments}, pivots::Vector{NTuple{3,Float64}}, grid::ForcingTerms.CoilForcingGrid)
-    nobs = length(grid.obs_R)
-    F = zeros(2, 7, nobs)
-    Threads.@threads for i in 1:nobs
-        sp, cp = sincos(grid.obs_phi[i])
-        taps = _rigid_motion_point((grid.obs_R[i] * cp, grid.obs_R[i] * sp, grid.obs_Z[i]), strands, pivots)
-        for k in 1:7
-            F[1, k, i] = taps[k][1] * cp + taps[k][2] * sp
-            F[2, k, i] = taps[k][3]
-        end
-    end
-    return F
-end
-
-# Field and rigid-motion derivatives at the Cartesian point x, in the order of `_rigid_motion_fields`.
-function _rigid_motion_point(x::NTuple{3,Float64}, strands, pivots)
-    b = (0.0, 0.0, 0.0)
-    J = ntuple(_ -> 0.0, Val(9))
-    t1 = t2 = t3 = (0.0, 0.0, 0.0)
-    @inbounds for s in eachindex(strands)
-        bs, Js = ForcingTerms._accumulate_precomputed_gradient(x[1], x[2], x[3], strands[s])
-        b = b .+ bs
-        J = J .+ Js
-        d = x .- pivots[s]
-        t1 = t1 .+ _cross(_TILT_AXES[1], bs) .- _matvec(Js, _cross(_TILT_AXES[1], d))
-        t2 = t2 .+ _cross(_TILT_AXES[2], bs) .- _matvec(Js, _cross(_TILT_AXES[2], d))
-        t3 = t3 .+ _cross(_TILT_AXES[3], bs) .- _matvec(Js, _cross(_TILT_AXES[3], d))
-    end
-    deg = π / 180
-    return (b, (-J[1], -J[2], -J[3]), (-J[4], -J[5], -J[6]), (-J[7], -J[8], -J[9]), t1 .* deg, t2 .* deg, t3 .* deg)
+        hcat(sens.shift_linearity_residual, zeros(3, nfix)), hcat(sens.tilt_linearity_residual, zeros(3, nfix)),
+        [sens.peak_current; nan], [sens.winding_multiplier; nan], [sens.major_radius_m; nan], [sens.distortion_harmonic; zeros(Int, nfix)], [sens.movable; falses(nfix)])
 end
 
 """
@@ -161,25 +123,46 @@ function compute_coil_sensitivities(ctx::ResonantDriveContext, coil_sets::Vector
 end
 
 """
-    _rigidly_perturbed(cs, kind, axis, h, pivot) -> CoilSet
+    _displaced(cs, kind, axis, h, pivot, harmonic=1) -> CoilSet
 
-The coil set moved rigidly by `h` along one degree of freedom: `kind = :shift` translates every
-conductor by `h` metres along `axis` (x, y, z); `kind = :tilt` rotates every conductor by `h`
-degrees about `axis` through `pivot`, or about its own arc-length centre when `pivot === nothing`.
-Both go through `apply_transforms` with the toroidal modulation that makes the motion rigid
-(`n_tilt = 0` for the shift, `n_tilt = 1` for the tilt).
+The coil set displaced by `h` along one degree of freedom: `kind = :shift` moves every conductor by
+`h` metres along `axis` (x, y, z); `kind = :tilt` rotates every conductor by `h` degrees about `axis`.
+With `harmonic = 1` the motion is rigid (`apply_transforms` with `n_tilt = 0` for the shift, `n_tilt = 1`
+for the tilt), about `pivot` or each conductor's own arc-length centre when `pivot === nothing`. With
+`harmonic = n ≥ 2` the x and y shifts and tilts are the n-fold shapes `apply_transforms` gives for
+`n_tilt = n`, centred on the machine axis (at the pivot's height, or each conductor's) so that φ is the
+machine's toroidal angle; the z shift and z tilt stay rigid.
 """
-function _rigidly_perturbed(cs::CoilSet, kind::Symbol, axis::Int, h::Real, pivot)
+function _displaced(cs::CoilSet, kind::Symbol, axis::Int, h::Real, pivot, harmonic::Int=1)
     per_conductor = fill(Float64(h), cs.ncoil)
     component(a) = a == axis ? per_conductor : Float64[]
-    if kind === :shift
-        cfg = CoilSetConfig(; shiftx=component(1), shifty=component(2), shiftz=component(3))
-        return apply_transforms(cs, cfg; n_tilt=0)
-    end
     nom(i) = pivot === nothing ? Float64[] : fill(pivot[i], cs.ncoil)
-    cfg = CoilSetConfig(; tiltx=component(1), tilty=component(2), tiltz=component(3),
-        rotation_center_x=nom(1), rotation_center_y=nom(2), rotation_center_z=nom(3), tilt_in_meters=false)
-    return apply_transforms(cs, cfg; n_tilt=1)
+    centre =
+        harmonic == 1 ? (; rotation_center_x=nom(1), rotation_center_y=nom(2), rotation_center_z=nom(3)) :
+        (; rotation_center_x=zeros(cs.ncoil), rotation_center_y=zeros(cs.ncoil), rotation_center_z=nom(3))
+    if kind === :shift
+        cfg =
+            harmonic == 1 ? CoilSetConfig(; shiftx=component(1), shifty=component(2), shiftz=component(3)) :
+            CoilSetConfig(; shiftx=component(1), shifty=component(2), shiftz=component(3), centre...)
+        return apply_transforms(cs, cfg; n_tilt=harmonic == 1 ? 0 : harmonic)
+    end
+    cfg = CoilSetConfig(; tiltx=component(1), tilty=component(2), tiltz=component(3), centre..., tilt_in_meters=false)
+    return apply_transforms(cs, cfg; n_tilt=harmonic)
+end
+
+"""
+    _winds_around_axis(cs) -> Bool
+
+Whether the conductors of `cs` together wind around the machine axis (net toroidal angle swept by the first strand of every
+conductor of at least π): a hoop, a tilted hoop or a ring built of arcs, whose rigid motion drives harmonic n ≥ 2 only at
+second order. Window panes and other loops beside the axis sweep none.
+"""
+function _winds_around_axis(cs::CoilSet)
+    swept = 0.0
+    for j in 1:cs.ncoil, l in 1:(cs.nsec-1)
+        swept += rem2pi(atan(cs.y[j, 1, l+1], cs.x[j, 1, l+1]) - atan(cs.y[j, 1, l], cs.x[j, 1, l]), RoundNearest)
+    end
+    return abs(swept) >= π
 end
 
 """
@@ -234,7 +217,7 @@ function sensitivity_table(sens::CoilSensitivities, dom::DominantCoupling; mode:
     per_mm_rim = [mm_per_deg[j] > 0 ? per_deg[j] / mm_per_deg[j] : 0.0 for j in 1:nset]
 
     return SensitivityTable(copy(sens.coil_names), mode, delta_as_designed, shift, tilt,
-        1e-3 .* inplane_rms(shift), per_deg, per_mm_rim, cancelling(shift), cancelling(tilt))
+        1e-3 .* inplane_rms(shift), per_deg, per_mm_rim, cancelling(shift), cancelling(tilt), copy(sens.distortion_harmonic))
 end
 
 function sensitivity_table(h5path::AbstractString; psi_low::Real=PerturbedEquilibrium.CORE_PSI_LOW, psi_high::Real=PerturbedEquilibrium.CORE_PSI_HIGH, mode::Int=1)
@@ -256,7 +239,7 @@ function without_coils(table::SensitivityTable, names)
     keep = [i for (i, n) in enumerate(table.coil_names) if !(n in names)]
     return SensitivityTable(table.coil_names[keep], table.mode, table.delta_as_designed[keep], table.shift_sensitivity_per_m[:, keep], table.tilt_sensitivity_per_deg[:, keep],
         table.abs_delta_shift_per_mm[keep], table.abs_delta_tilt_per_deg[keep], table.abs_delta_rim_per_mm[keep], table.cancelling_shift_m[:, keep],
-        table.cancelling_tilt_deg[:, keep])
+        table.cancelling_tilt_deg[:, keep], table.distortion_harmonic[keep])
 end
 
 """
@@ -272,7 +255,7 @@ function excluded_coil_names(ef_raw::AbstractDict)
     return unique(String[String(n) for n in listed])
 end
 function excluded_coil_names(h5path::AbstractString)
-    return h5open(h5path, "r") do f
+    return Utilities.hdf5_open(h5path, "r") do f
         haskey(f, "Input/gpec_toml_raw") || return String[]
         excluded_coil_names(get(TOML.parse(read(f["Input/gpec_toml_raw"])), "ErrorFields", Dict{String,Any}()))
     end
