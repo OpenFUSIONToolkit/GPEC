@@ -180,6 +180,17 @@ end
     none = _fresh()
     sing_lim!(none, ctrl, equil; psilim_cap=nothing)
     @test none.qlim == base.qlim
+
+    # The rational-offset rule returns its own output unchanged, so the second pass of the automatic edge, which is
+    # capped at the first pass's qlim, ends on the same rational surface.
+    offset_ctrl = ForceFreeStatesControl(; truncate_at_rational_offset=true, rational_offset_fraction=0.2, qhigh=floor(base.qlim) + 1e-9)
+    first_pass = _fresh()
+    sing_lim!(first_pass, offset_ctrl, equil)
+    @test first_pass.qlim == floor(base.qlim) - 1 + 0.2
+    second_pass = _fresh()
+    second_pass.qlim_cap = first_pass.qlim
+    sing_lim!(second_pass, offset_ctrl, equil)
+    @test second_pass.qlim == first_pass.qlim
     @test none.psilim == base.psilim
 
     # A limited plasma's domain ends at its boundary: the rational-offset rule is skipped.

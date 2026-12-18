@@ -176,12 +176,11 @@ function sing_lim!(intr::ForceFreeStatesInternal, ctrl::ForceFreeStatesControl, 
         rational_offset_fraction = mod(ctrl.rational_offset_fraction, 1.0)
         # qlim already holds min(qmax, qhigh, overlap cap); rational_offset_fraction must never step past any of them.
         qlim_bound = intr.qlim
-        intr.qlim = (trunc(Int, intr.nlow * intr.qlim) + rational_offset_fraction) / intr.nlow
-
-        # Step back one rational at a time until inside the bound, keeping the rational_offset_fraction offset
-        while intr.qlim > qlim_bound
-            intr.qlim -= 1.0 / intr.nlow
-        end
+        # Step back one rational when the offset lands past the bound. The integer is stepped, not q, so the result is the
+        # same floating-point number whichever way it is reached and the rule returns its own output unchanged.
+        m_last = trunc(Int, intr.nlow * intr.qlim)
+        (m_last + rational_offset_fraction) / intr.nlow > qlim_bound && (m_last -= 1)
+        intr.qlim = (m_last + rational_offset_fraction) / intr.nlow
     end
 
     # An overlap cap sits on a rational surface; where the single-n rule above does not step off it, end the domain
