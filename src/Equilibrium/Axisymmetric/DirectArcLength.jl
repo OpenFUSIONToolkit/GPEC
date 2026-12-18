@@ -71,7 +71,7 @@ end
         abs(step) * sqrt(g2) <= 1e-13 * max(abs(rc), 1.0) && break
     end
     df = params.psi_in((rc, zc)) - psi0
-    !(abs(df) <= 1e-9 * max(abs(params.psio), 1e-30)) && _refine_convergence_error(psi0, df, params.psio)
+    !(abs(df) <= 1e-9 * max(abs(params.psio), 1e-30)) && error("Flux-surface projection onto ψ = $psi0 failed to converge (|Δψ| = $(abs(df)), |ψ_axis| = $(abs(params.psio)))")
     return rc, zc
 end
 
