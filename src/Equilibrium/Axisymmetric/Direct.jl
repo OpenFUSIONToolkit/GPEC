@@ -558,21 +558,16 @@ Direct equilibrium driver: locates the axis, traces each flux surface with [`dir
     sq_nodes = zeros!(pool, Float64, mpsi + 1, 4)
     rzphi_nodes = zeros!(pool, Float64, mpsi + 1, mtheta + 1, 4)
 
-    pbp = equil_params.power_bp
-    pb = equil_params.power_b
-    pr = equil_params.power_r
-    prc = equil_params.power_rc
-    is_pest = pbp == 0 && pb == 0 && pr == 2 && prc == 0
-    need_bf = pbp != 0 || pb != 0
-    sq_in_deriv_j = need_bf ? deriv1(raw_profile.sq_in) : nothing
-    bf_j = DirectBField()
+    is_pest = equil_params.power_bp == 0 && equil_params.power_b == 0 && equil_params.power_r == 2 && equil_params.power_rc == 0
+    theta_x = collect(theta_nodes)
+    jac_fit = zeros(Float64, mtheta + 1)
 
     for ipsi in (mpsi+1):-1:1  # outermost to innermost
         # Each surface is sampled at theta_nodes, so all surfaces share SFL abscissae.
         y_out, bfield = direct_fieldline_int(psi_nodes[ipsi], raw_profile, ro, zo, rs2, theta_nodes)
-        sfl_tot = y_out[end, 5]
 
-        # Compute geometry and exact pointwise SFL Jacobian J = (∫ w dl/Bp) / w · 2πψ₀
+        # Geometry at the knots; J from the θ-derivative of a periodic fit of the cumulative field-line integral,
+        # which keeps J consistent with the spline-derived basis vectors and its knot average exact.
         @inbounds for itheta in 1:mtheta
             theta = theta_nodes[itheta]
             eta = y_out[itheta, 1]
@@ -580,20 +575,12 @@ Direct equilibrium driver: locates the axis, traces each flux surface with [`dir
             rzphi_nodes[ipsi, itheta, 1] = rfac^2
             rzphi_nodes[ipsi, itheta, 2] = eta / (2π) - theta
             rzphi_nodes[ipsi, itheta, 3] = is_pest ? 0.0 : bfield.f * (y_out[itheta, 4] - theta * y_out[end, 4])
-
-            r = ro + rfac * cos(eta)
-            rfac_eff = max(rfac, eps(Float64))
-            if !need_bf
-                w = 1.0 / (r^pr * rfac_eff^prc)
-            else
-                z = zo + rfac * sin(eta)
-                direct_get_bfield!(bf_j, r, z, raw_profile.psi_in, raw_profile.sq_in, sq_in_deriv_j, psio; derivs=1)
-                bp = max(sqrt(bf_j.br^2 + bf_j.bz^2), eps(Float64))
-                bt = bfield.f / r
-                b = sqrt(bp^2 + bt^2)
-                w = (bp^pbp) * (b^pb) / (r^pr * rfac_eff^prc)
-            end
-            rzphi_nodes[ipsi, itheta, 4] = (sfl_tot / w) * 2π * psio
+            jac_fit[itheta] = y_out[itheta, 2] / y_out[end, 2] - theta
+        end
+        jac_fit[end] = jac_fit[1]
+        jac_deriv = deriv1(cubic_interp(theta_x, jac_fit; bc=PeriodicBC()))
+        @inbounds for itheta in 1:mtheta
+            rzphi_nodes[ipsi, itheta, 4] = (1.0 + jac_deriv(theta_x[itheta])) * y_out[end, 2] * 2π * psio
         end
         @views rzphi_nodes[ipsi, end, :] .= rzphi_nodes[ipsi, 1, :]
 
