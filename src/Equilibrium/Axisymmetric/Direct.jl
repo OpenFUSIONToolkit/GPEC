@@ -318,11 +318,7 @@ function direct_position!(raw_profile::DirectRunInput)
 
     # Renormalize psi based on the value at the magnetic axis
     direct_get_bfield!(bfield, ro, zo, raw_profile.psi_in, raw_profile.sq_in, sq_in_deriv, raw_profile.psio; derivs=0)
-    x_coords = raw_profile.psi_in_xs
-    y_coords = raw_profile.psi_in_ys
-    # partials[1, :, :] holds the nodal ψ values
-    new_psi_fs = raw_profile.psi_in.nodal_derivs.partials[1, :, :] .* raw_profile.psio / bfield.psi
-    raw_profile.psi_in = cubic_interp((x_coords, y_coords), new_psi_fs; extrap=ExtendExtrap())
+    rescale_psi_to_axis!(raw_profile, bfield.psi)
 
     rs1 = _separatrix_crossing(raw_profile, bfield, sq_in_deriv, ro, zo, raw_profile.rmin, "inboard")
     rs2 = _separatrix_crossing(raw_profile, bfield, sq_in_deriv, ro, zo, raw_profile.rmax, "outboard")

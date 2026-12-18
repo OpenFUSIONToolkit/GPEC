@@ -7,7 +7,7 @@
 """
     read_equilibrium_ingest(in_h5) -> EquilibriumIngest
 
-Reconstruct the [`DirectIngest`](@ref)/[`InverseIngest`](@ref) stored under
+Reconstruct the [`DirectIngest`](@ref)/[`InverseIngest`](@ref)/[`Equilibrium.CombinedIngest`](@ref) stored under
 `Input/RawInputs/Equilibrium/` by `save_equilibrium_ingest!`. Returns `nothing` when the group is absent,
 which marks an analytic equilibrium, replayed from its TOML section.
 """
@@ -16,12 +16,23 @@ function read_equilibrium_ingest(in_h5)
     haskey(in_h5, group_path) || return nothing
     group = in_h5[group_path]
     kind = read(group, "ingest_kind")
-    T =
-        kind == "direct" ? Equilibrium.DirectIngest :
-        kind == "inverse" ? Equilibrium.InverseIngest :
-        error("Unknown equilibrium ingest_kind in gpec.h5: $kind (expected \"direct\" or \"inverse\")")
-    # Positional reconstruction in `fieldnames(T)` order; a file without ip_sign was a positive-current run, so it defaults to +1.
-    return T((haskey(group, String(f)) ? read(group, String(f)) : (f == :ip_sign ? 1 : error("missing equilibrium ingest field $f in gpec.h5")) for f in fieldnames(T))...)
+    if kind == "direct"
+        return _read_ingest_fields(group, Equilibrium.DirectIngest)
+    elseif kind == "inverse"
+        return _read_ingest_fields(group, Equilibrium.InverseIngest)
+    elseif kind == "combined"
+        inverse = _read_ingest_fields(group["Inverse"], Equilibrium.InverseIngest)
+        direct = _read_ingest_fields(group["Direct"], Equilibrium.DirectIngest)
+        return Equilibrium.CombinedIngest(inverse, direct)
+    end
+    return error("Unknown equilibrium ingest_kind in gpec.h5: $kind (expected \"direct\", \"inverse\" or \"combined\")")
+end
+
+# Positional reconstruction in `fieldnames(T)` order; a file without a sign field predates it and was a positive run.
+function _read_ingest_fields(group, T)
+    field(f) = haskey(group, String(f)) ? read(group, String(f)) :
+               f in (:bt_sign, :ip_sign) ? 1 : error("missing equilibrium ingest field $f in gpec.h5")
+    return T((field(f) for f in fieldnames(T))...)
 end
 
 """
@@ -367,10 +378,8 @@ function rebuild_equilibrium_inputs(inputs::Dict{String,Any}, ingest, output_dir
     analytic = analytic_config(inputs)
     additional_input = if analytic !== nothing
         analytic
-    elseif ingest isa Equilibrium.DirectIngest
-        Equilibrium.build_direct_from_ingest(eq_config, ingest)
-    elseif ingest isa Equilibrium.InverseIngest
-        Equilibrium.build_inverse_from_ingest(eq_config, ingest)
+    elseif ingest !== nothing
+        Equilibrium.build_from_ingest(eq_config, ingest)
     else
         error(
             "gpec.h5 has no equilibrium ingest and eq_type=$(eq_config.eq_type) is not analytic — cannot replay. " *
@@ -436,8 +445,10 @@ function equilibrium_from_h5(h5path::AbstractString)
         end
         eqfun = Equilibrium._eqfun_from_geometry(profiles, rzphi..., params.ro, params.psio, grid2d, opts2d)
         geometry = Equilibrium.compute_geometry_profiles(xs, ys, rzphi[1], rzphi[2], rzphi[4], params.ro)
+        ingest = read_equilibrium_ingest(f)
         equil = Equilibrium.PlasmaEquilibrium(config, params, profiles, geometry, xs, ys, rzphi..., eqfun..., params.ro, params.zo, params.psio,
-            read_equilibrium_ingest(f), analytic_config(inputs), _replay_kinetic_profiles(f, config, h5path))
+            Equilibrium.stored_flux_map(config, ingest, analytic_config(inputs), params.ro, params.zo), ingest, analytic_config(inputs),
+            _replay_kinetic_profiles(f, config, h5path))
         return (; equil, inputs, psilim=Float64(read(f, "Info/psilim")))
     end
 end
