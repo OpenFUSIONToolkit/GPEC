@@ -7,11 +7,14 @@ and φ the geometric toroidal angle of `Orbits.jl`, B = s psio ∇φ×∇ψ_N + 
 the same constant. F is the vacuum F(1) outside the last closed flux surface.
 
 This field has F > 0 and the poloidal sign that makes q > 0, so it is the machine field with B_φ flipped when
-bt_sign < 0 and with the poloidal field flipped when the helicity is negative. Flipping the poloidal field alone is a
+bt_sign < 0 and with the poloidal field flipped when ip_sign < 0. Flipping the poloidal field alone is a
 mirror image of the machine (φ → −φ), whose orbits trace the same (R, Z) paths in the same direction. Flipping B_φ
 alone is that mirror image with time reversed (B → −B), whose orbits trace the same paths backwards. So when
 bt_sign < 0 the machine's particle runs each orbit in the opposite direction: closed orbits, and so the torque, are
-unchanged, but a lost orbit leaves through its other end, which [`machine_orbit_end`](@ref) follows.
+unchanged, but a lost orbit leaves through its other end, which [`machine_orbit_end`](@ref) follows. The pitch sign σ
+is v∥ along this field's B, which is the machine's σ times bt_sign·ip_sign, so totals over both signs of σ are the
+machine's for any f₀ even in σ (Maxwellian, isotropic slowing-down). The potential Φ(ψ_N) comes from ω_E as given,
+in the same frame as the ω_E of the surface-local resonance.
 """
 
 # Points per integration step at which the wall, box and section events are checked.

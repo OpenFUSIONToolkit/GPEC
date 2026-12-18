@@ -209,7 +209,8 @@ Guiding-center orbit segments on one flux surface.
   - `core_fraction`: share of the same phase space on closed orbits that enter ψ < `psilow`, where the perturbation is zero
     (each segment weighted by the share of its nodes that do); `NaN` when not computed
   - `exterior_fraction`: with a wall, the shares of the same phase space whose lost orbits, followed in (R, Z) past the
-    control surface, return to close (trapped or passing), strike the wall, or leave the ψ grid; `NaN`s without a wall.
+    control surface, return to close (trapped or passing), strike the wall, or leave the ψ grid (or do not end); `NaN`s
+    without a wall.
     With the field outside ψ_lim (`intr.orbit_exterior`) the returning orbits are driven and form the exterior segments
   - `exterior_psi_max`: largest ψ_N reached by a returning orbit; `NaN` when none returns
   - `wall_strikes`: one row (R, Z, share of the launch phase space) per sampled wall strike
@@ -378,7 +379,7 @@ function _exterior_split!(acc, strikes, ext_max, il, rz, g, psi, theta0, lam, sv
         if status == :wall
             acc[2] += w
             push!(strikes, (il, Rend, Zend, w))
-        elseif status == :box
+        else  # left the ψ grid, or did not end within tau_max
             acc[3] += w
         end
     end
