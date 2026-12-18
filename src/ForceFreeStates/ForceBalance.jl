@@ -219,6 +219,24 @@ const AUTO_EDGE_MARGIN = 0.4
 const AUTO_PEAK_BAND_START = 0.02
 const AUTO_PEAK_BAND_END = 0.6
 const AUTO_PEAK_MARGIN = 0.2
+# The automatic edge may not end the domain deeper than this: replacing more of the plasma with vacuum is not the equilibrium given.
+const AUTO_EDGE_MIN_PSILIM = 0.98
+
+"""
+    check_auto_edge_depth(intr)
+
+Stop with an error when the automatic edge ended the domain inside `AUTO_EDGE_MIN_PSILIM`. That happens when the
+equilibrium cannot be traced to high edge q or its resistive layers overlap deep in the plasma, and the truncated model
+would then discard edge current and pressure the equilibrium has. A domain end set through `psihigh` is not checked.
+"""
+function check_auto_edge_depth(intr::ForceFreeStatesInternal)
+    intr.auto_edge && intr.psilim < AUTO_EDGE_MIN_PSILIM || return nothing
+    return error(
+        "Automatic edge: the domain would end at ψ = $(@sprintf("%.4f", intr.psilim)) (q = $(@sprintf("%.3f", intr.qlim))), inside the limit " *
+        "ψ = $(AUTO_EDGE_MIN_PSILIM). Cutting that much plasma away gives an unphysical result. The equilibrium has a low or poorly resolved " *
+        "edge q, or its resistive layers overlap this deep. Check the reconstruction, or set psihigh to end the domain by hand."
+    )
+end
 
 """
     overlap_model(ctrl, equil) -> Union{Nothing,InnerLayer.SLAYERModel}
@@ -251,6 +269,7 @@ function auto_edge!(intr::ForceFreeStatesInternal, ctrl::ForceFreeStatesControl,
     scan = layer_overlap_scan(equil, overlap_model(ctrl, equil), intr.nlow:intr.nhigh)
     intr.layer_overlap = scan
     intr.domain_to_boundary = limited
+    intr.auto_edge = true
     trial = ForceFreeStatesInternal(; nlow=intr.nlow, nhigh=intr.nhigh, domain_to_boundary=limited)
     sing_lim!(trial, ctrl, equil; psilim_cap=scan === nothing ? nothing : scan.psihigh)
     if limited && trial.psilim >= psi_formed
@@ -305,6 +324,7 @@ function prepare_force_free_states!(
 
     # psilim and qlim, the integration limits
     sing_lim!(intr, ctrl, equil; psilim_cap=overlap === nothing ? nothing : overlap.psihigh)
+    intr.peak_search || check_auto_edge_depth(intr)
 
     sing_find!(intr, equil)
 

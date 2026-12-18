@@ -418,6 +418,11 @@ end
     formed_edge = auto.equil.profiles.xs[end]
     @test auto.layer_overlap.stand_in == 2 && auto.layer_overlap.psihigh !== nothing
     @test auto.psilim < formed_edge < auto_eq.params.psihigh_resolved
+    # The automatic edge refuses a domain end deep in the plasma; a domain end the user set is not checked.
+    deep = GPEC.ForceFreeStates.ForceFreeStatesInternal(; auto_edge=true, psilim=0.97, qlim=3.2)
+    @test_throws "unphysical" GPEC.ForceFreeStates.check_auto_edge_depth(deep)
+    deep.auto_edge = false
+    @test GPEC.ForceFreeStates.check_auto_edge_depth(deep) === nothing
     # A diverted single-n run ends at the δW peak of the last rational interval: an interior maximum of the edge scan,
     # inside the searched band, with the equilibrium formed a fixed margin past the band.
     FFS = GPEC.ForceFreeStates

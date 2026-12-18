@@ -953,6 +953,7 @@ function scan_edge_dW!(odet::OdeState, ctrl::ForceFreeStatesControl, equil::Equi
         odet.u .= saved_u
     end
     if search
+        check_auto_edge_depth(intr)
         @info "Automatic edge: domain ends at " * (at_peak ? "the δW peak of the last rational interval" : "the rational offset") *
               ", ψ = $(@sprintf("%.6f", psi_peak)) (q = $(@sprintf("%.3f", q_peak)))"
     else
