@@ -279,8 +279,12 @@ function set_perturbation_data!(kf_intr::KineticForcesInternal, pe_state::Pertur
     end
 
     if pe_state.delta_B_over_B_lagrangian_modes === nothing || pe_state.div_xi_perp_modes === nothing
-        throw(ArgumentError("set_perturbation_data!: the perturbed equilibrium has no δ|B|/B and ∇·ξ⊥ spectra; " *
-                            "build it with perturbed_equilibrium, or call PerturbedEquilibrium.compute_field_strength_modes"))
+        throw(
+            ArgumentError(
+                "set_perturbation_data!: the perturbed equilibrium has no δ|B|/B and ∇·ξ⊥ spectra; " *
+                "build it with perturbed_equilibrium, or call PerturbedEquilibrium.compute_field_strength_modes"
+            )
+        )
     end
 
     xi_modes = pe_state.xi_modes
