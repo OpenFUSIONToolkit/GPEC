@@ -201,7 +201,7 @@ end
 
     # The shear step across the last knot intervals is the knot spacing over the distance to the separatrix.
     FFS = GeneralizedPerturbedEquilibrium.ForceFreeStates
-    log_q(spacing) = (; xs=1 .- 1e-3 .* (1 - spacing) .^ (0:20), q_deriv=(x; hint=nothing) -> 1 / (1 - x))
+    log_q(spacing) = (; xs=1 .- 1e-3 .* (1 - spacing) .^ (0:20), q_deriv=(x; hint = nothing) -> 1 / (1 - x))
     @test FFS.edge_shear_step(log_q(0.02), 1 - 1e-3 * 0.98^20) ≈ 0.02 / 0.98 rtol = 1e-6
     @test FFS.edge_shear_step(log_q(0.02), 1 - 1e-3 * 0.98^20) < FFS.EDGE_SHEAR_STEP_MAX < FFS.edge_shear_step(log_q(0.2), 1 - 1e-3 * 0.8^20)
     @test FFS.edge_shear_step(equil.profiles, base.psilim) < FFS.EDGE_SHEAR_STEP_MAX

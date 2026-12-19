@@ -444,9 +444,12 @@ function layer_overlap_scan(equil, model::SLAYERModel, ns)
         estimate = separatrix_plasma_estimate(equil)
         data = nominal_edge_plasma(estimate)
         stand_in_code = 2
-        push!(stand_in, "no kinetic profiles: layer widths use a separatrix estimate from the equilibrium (T = $(@sprintf("%.0f", estimate.T_e)) eV, " *
-                        "n_e = $(@sprintf("%.1e", estimate.n_e)) m⁻³, " *
-                        "χ⊥ = $(@sprintf("%.2g", estimate.chi)) m²/s)")
+        push!(
+            stand_in,
+            "no kinetic profiles: layer widths use a separatrix estimate from the equilibrium (T = $(@sprintf("%.0f", estimate.T_e)) eV, " *
+            "n_e = $(@sprintf("%.1e", estimate.n_e)) m⁻³, " *
+            "χ⊥ = $(@sprintf("%.2g", estimate.chi)) m²/s)"
+        )
     else
         if data.psi[end] < NOMINAL_PROFILE_END
             push!(stand_in, "kinetic profiles end at ψ = $(data.psi[end]); held flat beyond it for the layer widths")
