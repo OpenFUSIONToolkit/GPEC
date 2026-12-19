@@ -7,6 +7,9 @@ const MTHETA_AUTO_MAX = 8192
 const THETA_PROBE_EDGE = 8
 const THETA_PROBE_CORE = 16
 
+# The one-step choice lands near theta_accuracy by design; an estimate this many times above it on the chosen grid is warned about.
+const THETA_MISS_FACTOR = 10
+
 """
     probe_surfaces(npsi::Int) -> Vector{Int}
 
@@ -139,18 +142,18 @@ end
 """
     report_theta_grid(before::PlasmaEquilibrium, after::PlasmaEquilibrium, mpert::Int)
 
-Log the poloidal knot count [`theta_target`](@ref) chose and the [`theta_error_estimate`](@ref) on both grids, and warn when the
-estimate on the chosen grid is still above `theta_accuracy`.
+Log the poloidal knot count [`theta_target`](@ref) chose and the [`theta_error_estimate`](@ref) on both grids, noting a larger start
+when the estimate on the chosen grid is still above `theta_accuracy`, and warn when it is more than `THETA_MISS_FACTOR` times above.
 """
 function report_theta_grid(before::Equilibrium.PlasmaEquilibrium, after::Equilibrium.PlasmaEquilibrium, mpert::Int)
     N, M = length(before.rzphi_ys) - 1, length(after.rzphi_ys) - 1
     tol = after.config.theta_accuracy
     err = theta_error_estimate(after, mpert)
-    @info @sprintf("Automatic θ grid: mtheta %d → %d (metric error estimate %.1e → %.1e)", N, M, theta_error_estimate(before, mpert), err)
-    err > tol &&
-        @warn @sprintf("Automatic θ grid: the metric error estimate %.1e at mtheta = %d is above theta_accuracy = %.0e; ", err, M, tol) *
-              (M >= MTHETA_AUTO_MAX ? "mtheta is capped there, so lower psihigh or loosen theta_accuracy." :
-               "set mtheta = $(theta_target(after, mpert)) to start from it.")
+    advice = M >= MTHETA_AUTO_MAX ? "mtheta is capped there, so lower psihigh or loosen theta_accuracy" : "start from mtheta = $(theta_target(after, mpert)) to reach it"
+    @info @sprintf("Automatic θ grid: mtheta %d → %d (metric error estimate %.1e → %.1e)", N, M, theta_error_estimate(before, mpert), err) *
+          (err > tol ? "; above theta_accuracy, $advice" : "")
+    err > THETA_MISS_FACTOR * tol &&
+        @warn @sprintf("Automatic θ grid: the metric error estimate %.1e at mtheta = %d is more than %d× theta_accuracy = %.0e; ", err, M, THETA_MISS_FACTOR, tol) * advice
     return nothing
 end
 
@@ -162,7 +165,7 @@ or `theta_accuracy` is 0. The configured `mtheta` is then a minimum. For a fixed
 second pass instead, so choosing it costs no formation there.
 
 The target extrapolates the measured convergence order, so the estimate on the chosen grid can still sit above `theta_accuracy`;
-[`report_theta_grid`](@ref) then warns. Close to a separatrix δW is a small difference of
+[`report_theta_grid`](@ref) logs it. Close to a separatrix δW is a small difference of
 large terms, so the eigenvalue error can exceed `theta_accuracy` a hundredfold.
 """
 function resolve_theta_grid(equil::Equilibrium.PlasmaEquilibrium, mpert::Int)
