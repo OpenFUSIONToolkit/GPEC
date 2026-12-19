@@ -93,14 +93,14 @@ function PlasmaEquilibrium(eq_config::EquilibriumConfig, source=nothing; overrid
 end
 
 """
-    reform(equil::PlasmaEquilibrium, psi_nodes::Vector{Float64}) -> PlasmaEquilibrium
+    reform(equil::PlasmaEquilibrium, psi_nodes::Vector{Float64}; mtheta=equil.config.mtheta) -> PlasmaEquilibrium
 
 Re-form `equil` on the ψ_N nodes `psi_nodes` from the source it remembers: the stored
 `analytic` config, else its raw `ingest`, so no file is re-read; with neither it re-reads
 `config.eq_filename`. Its kinetic profiles carry over. The nodes start at `psilow` and end at the edge `equil` was
-formed to, or, for a traced equilibrium, inside it.
+formed to, or, for a traced equilibrium, inside it. `mtheta` sets the poloidal knot count of the re-formed equilibrium.
 """
-function reform(equil::PlasmaEquilibrium, psi_nodes::Vector{Float64})
+function reform(equil::PlasmaEquilibrium, psi_nodes::Vector{Float64}; mtheta::Int=equil.config.mtheta)
     source = if equil.analytic !== nothing
         equil.analytic
     elseif equil.ingest isa DirectIngest
@@ -110,7 +110,9 @@ function reform(equil::PlasmaEquilibrium, psi_nodes::Vector{Float64})
     else
         nothing
     end
-    return PlasmaEquilibrium(equil.config, source; override_psi_nodes=psi_nodes, kinetic=equil.kinetic)
+    config = mtheta == equil.config.mtheta ? equil.config :
+             EquilibriumConfig(; (k => getfield(equil.config, k) for k in fieldnames(EquilibriumConfig))..., mtheta)
+    return PlasmaEquilibrium(config, source; override_psi_nodes=psi_nodes, kinetic=equil.kinetic)
 end
 
 """

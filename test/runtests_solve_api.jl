@@ -685,6 +685,22 @@ include("display_check.jl")
             end
         end
 
+        @testset "automatic poloidal grid" begin
+            # A coarse mtheta that the accuracy target must raise; both paths double it through the same rule.
+            eq_overrides = Dict{String,Any}("mtheta" => 32, "theta_accuracy" => 1e-6)
+            mktempdir() do dir
+                reference = GPEC.main([_stage_deck(dir; eq_overrides=eq_overrides)]).ffs
+                coarse = GPEC.Equilibrium.PlasmaEquilibrium(
+                    GPEC.equilibrium_config(merge(deck, Dict{String,Any}("Equilibrium" => merge(deck["Equilibrium"], eq_overrides))), template),
+                    GPEC.analytic_config(deck)
+                )
+                api = solve(coarse, forward; nn=1, wall=wall, ffs_kwargs...)
+                @test length(reference.equil.rzphi_ys) > length(coarse.rzphi_ys)
+                @test api.equil.rzphi_ys == reference.equil.rzphi_ys
+                @test api.free_boundary.et[1] ≈ reference.free_boundary.et[1] rtol = 1e-10
+            end
+        end
+
         @testset "states filled in from the asymptotic series next to each surface" begin
             ffs_overrides = Dict{String,Any}("singfac_min" => 5e-4, "crossing_fill_points" => 3, "crossing_fill_min" => 2e-5, "vac_flag" => false)
             mktempdir() do dir

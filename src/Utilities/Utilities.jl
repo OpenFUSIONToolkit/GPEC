@@ -35,7 +35,7 @@ include("HermiteFEM.jl")
 using .FourierTransforms
 export FourierTransform, inverse, compute_fourier_coefficients
 
-export FourierCoefficients, empty_FourierCoefficients, get_complex_coeff, get_complex_coeffs!
+export FourierCoefficients, empty_FourierCoefficients, get_complex_coeff, get_complex_coeffs!, harmonics_needed
 
 using .PhysicalConstants
 export PhysicalConstants

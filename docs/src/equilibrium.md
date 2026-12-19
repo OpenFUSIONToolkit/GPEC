@@ -42,6 +42,19 @@ The fixed layouts `grid_type = "core_edge_packed"`, `"pow1"` and `"uniform"` wit
 
 ![Radial knot packing on the DIII-D-like example: the automatic two-pass grid against a fixed core_edge_packed grid.](assets/grid_knot_placement.png)
 
+### Poloidal grid
+
+The surfaces are sampled at `mtheta` knots uniform in the straight-field-line angle θ, and every poloidal Fourier consumer (the stability metric, the kinetic matrices, the field reconstruction and the vacuum boundary) inherits that sampling.
+The stability metric is built from cubic-spline θ-derivatives of the surface geometry, whose error falls as `mtheta^-4`.
+Close to a separatrix the energy is a small difference of large terms, so the same metric error moves the eigenvalue up to a hundred times more than in the core.
+On the DIII-D-like example formed to ψ_N = 0.99999, 256 knots leave a relative error of 1e-3 in λ₁ and Δ′ that 1024 knots bring to 5e-6, while at ψ_N = 0.995 256 knots already reach 4e-6.
+
+Setting `theta_accuracy` to a positive tolerance makes `mtheta` a minimum: before the stability solve, the equilibrium is re-formed at twice the knots and `mtheta` is doubled until the kept Fourier coefficients of the metric change by less than `theta_accuracy` of their largest value.
+A doubling that no longer shrinks that change fourfold stops the search with a warning, because the input equilibrium (for example the bicubic interpolation of a g-file grid) then limits the accuracy rather than the knots, and the search also stops at 8192 knots.
+`theta_accuracy = 1e-7` reaches about 1e-5 in λ₁ next to a separatrix.
+The default `theta_accuracy = 0` keeps `mtheta` fixed.
+Raising `mtheta` costs little: from 512 to 2048 the DIII-D-like ideal run takes 1.6× as long, mostly in the ballooning scan, and the output grows by about 2.8 MB per 256 knots.
+
 ## Running it
 
 From `examples/DIIID-like_ideal_example/gpec.toml`:
@@ -57,7 +70,7 @@ psilow = 1e-4                # innermost flux surface
 psihigh = 0.995              # outermost flux surface
 mpsi = 0                     # 0: automatic radial grid
 psi_accuracy = 0.001         # spline accuracy that sizes the automatic grid
-mtheta = 256                 # poloidal resolution
+mtheta = 256                 # poloidal resolution (a minimum when theta_accuracy > 0)
 impurity_charge = 6
 impurity_mass = 12
 

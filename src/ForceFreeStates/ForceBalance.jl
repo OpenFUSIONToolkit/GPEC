@@ -155,6 +155,8 @@ function _prepare_solve(prob::ForceBalanceProblem, alg::AbstractIntegrator; verb
     resolve_mode_space!(intr, ctrl)
 
     equil = maybe_reform_equilibrium(equil, intr, ctrl)
+    mlow, mhigh = poloidal_mode_range(intr, ctrl, equil)
+    equil = resolve_theta_grid(equil, mhigh - mlow + 1)
 
     metric, mats, layer_overlap, km = prepare_force_free_states!(intr, ctrl, equil)
     return ctrl, intr, equil, metric, mats, layer_overlap, km
@@ -168,6 +170,18 @@ equilibrium and the problem keywords, then solves it with `alg`.
 """
 CommonSolve.solve(equil::Equilibrium.PlasmaEquilibrium, alg::AbstractIntegrator; verbose::Bool=false, kwargs...) =
     CommonSolve.solve(ForceBalanceProblem(equil; kwargs...), alg; verbose)
+
+"""
+    poloidal_mode_range(intr, ctrl, equil) -> (mlow, mhigh)
+
+Poloidal harmonics of the run, from the toroidal range of `intr` and the q range of `equil`; `delta_mhigh` is doubled to match Fortran.
+"""
+function poloidal_mode_range(intr::ForceFreeStatesInternal, ctrl::ForceFreeStatesControl, equil::Equilibrium.PlasmaEquilibrium)
+    (ctrl.delta_mlow < 0 || ctrl.delta_mhigh < 0) && error("Negative delta_mlow or delta_mhigh not allowed")
+    mlow = trunc(Int, min(intr.nlow * equil.params.qmin, 0)) - 4 - ctrl.delta_mlow
+    mhigh = trunc(Int, intr.nhigh * equil.params.qmax) + 2 * ctrl.delta_mhigh
+    return mlow, mhigh
+end
 
 """
     maybe_reform_equilibrium(equil, intr, ctrl) -> equil
@@ -356,13 +370,7 @@ function prepare_force_free_states!(
         resist_eval_all!(intr, equil)
     end
 
-    # Poloidal mode range; delta_mhigh is doubled to match Fortran.
-    delta_mhigh = 2 * ctrl.delta_mhigh
-    if ctrl.delta_mlow < 0 || ctrl.delta_mhigh < 0
-        error("Negative delta_mlow or delta_mhigh not allowed")
-    end
-    intr.mlow = trunc(Int, min(intr.nlow * equil.params.qmin, 0)) - 4 - ctrl.delta_mlow
-    intr.mhigh = trunc(Int, intr.nhigh * equil.params.qmax) + delta_mhigh
+    intr.mlow, intr.mhigh = poloidal_mode_range(intr, ctrl, equil)
     intr.mpert = intr.mhigh - intr.mlow + 1
     intr.numpert_total = intr.mpert * intr.npert
 

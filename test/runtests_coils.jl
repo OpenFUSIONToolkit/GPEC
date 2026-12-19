@@ -759,3 +759,10 @@ end
     @test g_neg.phi_offset ≈ -g_pos.phi_offset
     rm(flipped)
 end
+
+@testset "coil grid resolution check" begin
+    # A coil at distance d from the boundary gives b_n a peak whose spectrum falls as e^(-a m), a ≈ d·dθ/ds.
+    peak(a, mtheta, nzeta) = repeat([1 / (cosh(a) - cos(2π * j / mtheta)) for j in 0:(mtheta-1)], 1, nzeta)
+    @test_logs ForcingTerms.check_coil_theta_resolution(peak(0.5, 128, 4), 10)
+    @test_logs (:warn, r"raise mtheta_coil to at least") ForcingTerms.check_coil_theta_resolution(peak(0.05, 128, 4), 10)
+end
