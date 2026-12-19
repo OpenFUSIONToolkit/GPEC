@@ -270,6 +270,12 @@ function auto_edge!(intr::ForceFreeStatesInternal, ctrl::ForceFreeStatesControl,
     intr.layer_overlap = scan
     intr.domain_to_boundary = limited
     intr.auto_edge = true
+    # A scan that scored nothing has not shown the edge to be free of overlap: ending the domain on it would drop the bound unseen.
+    scan !== nothing && isempty(scan.psi) && scan.unscored > 0 && error(
+        "Automatic edge: none of the $(scan.unscored) rational surfaces could be given a resistive-layer width, so the layer-overlap " *
+        "bound on the domain is unknown. First reason: $(first(scan.notes)). Check the kinetic profiles and the [SLAYER] closures, " *
+        "or set psihigh to end the domain by hand."
+    )
     trial = ForceFreeStatesInternal(; nlow=intr.nlow, nhigh=intr.nhigh, domain_to_boundary=limited)
     sing_lim!(trial, ctrl, equil; psilim_cap=scan === nothing ? nothing : scan.psihigh)
     if limited && trial.psilim >= psi_formed

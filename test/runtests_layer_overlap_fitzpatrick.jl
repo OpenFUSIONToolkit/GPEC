@@ -328,6 +328,13 @@ end
     @test any(contains("no ion diffusivity"), scan(no_chi_i; m=SLAYERModel(; P_perp_model=:D_perp)).caveats)
     equil.kinetic = nothing
     @test GeneralizedPerturbedEquilibrium.Tearing.layer_overlap_scan(equil, model, 1:1).stand_in == 2
+    # The estimate carries a defined gradient ratio, so the gradient-weighted closure scores every surface on it;
+    # exactly flat profiles leave that ratio to rounding and are refused surface by surface.
+    estimated = GeneralizedPerturbedEquilibrium.Tearing.layer_overlap_scan(equil, SLAYERModel(; P_perp_model=:D_perp), 1:1)
+    @test estimated.unscored == 0 && !any(contains("skipped"), estimated.notes)
+    flat = KineticProfileData(; psi=kin.psi, (f => fill(first(getfield(kin, f)), length(kin.psi)) for f in (:n_e, :n_i, :T_e, :T_i, :omega_E))...,
+        chi_e_default=1.0, chi_i_default=1.0, chi_phi_default=1.0)
+    @test isempty(scan(flat; m=SLAYERModel(; P_perp_model=:D_perp)).psi) && scan(flat; m=SLAYERModel(; P_perp_model=:D_perp)).unscored > 0
 
     # The no-surfaces path must return an empty scan with a note, not throw (m_max=0 with
     # extrapolation off forces it deterministically).
