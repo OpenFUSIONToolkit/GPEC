@@ -935,13 +935,18 @@ function scan_edge_dW!(odet::OdeState, ctrl::ForceFreeStatesControl, equil::Equi
     saved_psifac, saved_u = odet.psifac, copy(odet.u)
     last_step = odet.step
     peak_step = findmax_dW_edge!(odet, ctrl, equil, mats, intr; peak_from)
-    at_peak = true
-    if search && (peak_step <= first_step || peak_step >= last_step)
-        at_peak = false
-        # δW is monotonic over the interval: there is no maximum to end at, so the rational offset is used instead.
+    ends_at = "the δW peak of the last rational interval"
+    if search && peak_step >= last_step
+        # δW is still rising where the search band ends: the band end is the highest δW reached, and it joins continuously
+        # onto a peak that sits just inside the band.
+        ends_at = "the end of the δW search band, where δW is still rising"
+        peak_step = last_step
+    elseif search && peak_step <= first_step
+        # δW falls throughout the interval: there is no maximum to end at, so the rational offset is used instead.
+        ends_at = "the rational offset"
         q_offset = intr.sing[end].q + mod(ctrl.rational_offset_fraction, 1.0) / abs(intr.nlow)
-        @warn "δW has no maximum in the last rational interval (it " * (peak_step <= first_step ? "falls" : "rises") * " throughout): " *
-              "the domain ends $(ctrl.rational_offset_fraction) of a rational spacing past the last surface instead"
+        @warn "δW falls throughout the last rational interval: the domain ends $(ctrl.rational_offset_fraction) of a rational spacing " *
+              "past the last surface instead of at a δW peak"
         peak_step = something(findfirst(i -> odet.q_store[i] >= q_offset, first_step:last_step), last_step - first_step + 1) + first_step - 1
     end
     psi_peak, q_peak = odet.psi_store[peak_step], odet.q_store[peak_step]
@@ -954,7 +959,7 @@ function scan_edge_dW!(odet::OdeState, ctrl::ForceFreeStatesControl, equil::Equi
     end
     if search
         check_auto_edge_depth(intr)
-        @info "Automatic edge: domain ends at " * (at_peak ? "the δW peak of the last rational interval" : "the rational offset") *
+        @info "Automatic edge: domain ends at " * ends_at *
               ", ψ = $(@sprintf("%.6f", psi_peak)) (q = $(@sprintf("%.3f", q_peak)))"
     else
         verbose && @info "Edge-dW peak at ψ = $(@sprintf("%.4f", psi_peak)), q = $(@sprintf("%.3f", q_peak)); " *
