@@ -71,10 +71,20 @@ const GridRef = GeneralizedPerturbedEquilibrium.Equilibrium
         @test all(diff(merged) .> 0)
     end
 
+    @testset "psihigh is clamped where the knot floor outgrows the 2% rule" begin
+        limit = GridRef.PSIHIGH_RESOLVED_MAX
+        @test GridRef.min_knot_spacing(limit) ≈ GridRef.MIN_KNOT_SPACING_EDGE_FRAC * (1 - limit)
+        @test GridRef.min_knot_spacing(1 - 0.5 * (1 - limit)) > GridRef.MIN_KNOT_SPACING_EDGE_FRAC * 0.5 * (1 - limit)
+        config = @test_logs (:warn, r"closer to the separatrix than the radial grid resolves") match_mode = :any GridRef.EquilibriumConfig(; eq_filename="unused", psihigh=1 - 1e-6)
+        @test config.psihigh == limit
+        @test (@test_logs min_level = Base.CoreLogging.Warn GridRef.EquilibriumConfig(; eq_filename="unused", psihigh=limit)).psihigh == limit
+        @test (@test_logs min_level = Base.CoreLogging.Warn GridRef.EquilibriumConfig(; eq_filename="unused", psihigh=1.0)).psihigh == 1.0
+    end
+
     @testset "enforce_min_spacing" begin
         # No-op when already coarser than the floor
         g = collect(range(0.0, 1.0; length=6))  # spacing 0.2
-        @test GridRef.enforce_min_spacing(g, 0.1) == g
+        @test GridRef.enforce_min_spacing(g, 0.01) == g
 
         # Thins to respect an arbitrary hmin > 1e-4 ceiling, keeping both endpoints
         g = collect(range(0.0, 1.0; length=11))  # spacing 0.1
@@ -141,6 +151,23 @@ const GridRef = GeneralizedPerturbedEquilibrium.Equilibrium
         @test_throws ErrorException GridRef._validate_psi_nodes(grid, 0.02, 0.99)
         @test_throws ErrorException GridRef._validate_psi_nodes(grid, 0.01, 0.995)
         @test_throws ErrorException GridRef._validate_psi_nodes([0.5], 0.5, 0.5)
+    end
+
+    @testset "automatic edge request" begin
+        cfg(; kwargs...) = GridRef.EquilibriumConfig(; eq_type="efit", eq_filename="unused", kwargs...)
+        # Left at its default, psihigh is chosen by the code only where the auto grid can resolve the edge.
+        @test cfg().psihigh == 1.0 && GridRef.wants_auto_edge(cfg())
+        @test GridRef.requested_psihigh(cfg()) == 1.0 - GridRef.AUTO_EDGE_GAP
+        for fixed in (cfg(; mpsi=128), cfg(; grid_type="core_edge_packed"), cfg(; eq_type="ifile"))
+            @test !GridRef.wants_auto_edge(fixed) && GridRef.requested_psihigh(fixed) == GridRef.DEFAULT_PSIHIGH
+        end
+        # An explicit value is a request, not a cap on an automatic choice.
+        @test !GridRef.wants_auto_edge(cfg(; psihigh=0.999)) && GridRef.requested_psihigh(cfg(; psihigh=0.999)) == 0.999
+
+        grid = [0.01, 0.5, 0.99, 0.999, 0.9995, 0.99951, 0.9999]
+        cut = GridRef.truncate_psi_grid(grid, 0.999515)
+        @test cut == [0.01, 0.5, 0.99, 0.999, 0.9995, 0.999515]   # 0.99951 crowds the new edge
+        @test GridRef.truncate_psi_grid(grid, 0.99995) === grid
     end
 
     @testset "density concentrates knots at a synthetic layer" begin

@@ -7,7 +7,8 @@
     layer_overlap_scan(equil, model, ns)
 
 The binding resistive-layer overlap scan over the toroidal mode numbers `ns`, with `model`'s layer closures; its
-`psihigh` caps the domain. Methods live in `Tearing`.
+`psihigh` caps the domain. A separatrix plasma estimated from the equilibrium stands in for missing kinetic profiles. Methods
+live in `Tearing`.
 """
 function layer_overlap_scan end
 
@@ -142,7 +143,7 @@ function _prepare_solve(prob::ForceBalanceProblem, alg::AbstractIntegrator; verb
 
     # GPEC differentiates the spline of F, so single-precision FPOL rounding becomes noise in Δ′.
     eq_config = equil.config
-    if eq_config.eq_type in Equilibrium.EFIT_KINDS && alg isa Union{Riccati,Galerkin} &&
+    if eq_config.eq_type == "efit" && alg isa Union{Riccati,Galerkin} &&
        isfile(eq_config.eq_filename) && Equilibrium.gfile_fpol_single_precision(eq_config.eq_filename)
         @warn "The g-file's FPOL is single precision. Its rounding puts noise of order ±2–3 on Δ′ at 257 radial " *
               "nodes; regenerate the file in double precision for converged Δ′." file = eq_config.eq_filename
@@ -184,7 +185,9 @@ function maybe_reform_equilibrium(
     eq_config = equil.config
     Equilibrium.wants_two_pass(eq_config) || return equil
 
+    psi_edge = Equilibrium.wants_auto_edge(eq_config) ? auto_edge!(intr, ctrl, equil) : nothing
     mandatory = rational_psi_nodes(equil; nlow=intr.nlow, nhigh=intr.nhigh)
+    psi_edge === nothing || filter!(<(psi_edge), mandatory)
     # Kinetic-resonance nodes are located here rather than at the call site so the validity
     # boundary that filters them is cleared against this pass's rationals (intr.sing is empty yet).
     kinetic_profiles, pinned = kinetic_grid_inputs(kinetic_source(ctrl.kinetic), ctrl, equil, intr; rationals=mandatory)
@@ -196,6 +199,7 @@ function maybe_reform_equilibrium(
     psi_nodes = Equilibrium.refined_psi_grid(equil;
         tau=eq_config.psi_accuracy, kin=kinetic_profiles, mandatory=mandatory, pinned=pinned,
         singfac_min=ctrl.singfac_min, n_min=n_min)
+    psi_edge === nothing || (psi_nodes = psi_edge > psi_nodes[end] ? [psi_nodes[1:(end-1)]; psi_edge] : Equilibrium.truncate_psi_grid(psi_nodes, psi_edge))
     equil = Equilibrium.reform(equil, psi_nodes)
     implied = Equilibrium.implied_knot_count(equil; tau=eq_config.psi_accuracy, kin=kinetic_profiles)
     if implied > 1.5 * (length(psi_nodes) - 1)
@@ -205,6 +209,106 @@ function maybe_reform_equilibrium(
     @info "Two-pass psi grid: $(length(psi_nodes)) knots, $(length(mandatory)) rational surfaces pinned (n=$(_mode_range_label(intr)))"
 
     return equil
+end
+
+# Distance past the domain end the equilibrium is formed to, in units of the rational spacing 1/n in q of the highest n.
+# Results on the domain do not change measurably when the equilibrium is formed further out.
+const AUTO_EDGE_MARGIN = 0.4
+# Automatic edge of a diverted single-n run: the δW peak is searched from AUTO_PEAK_BAND_START to AUTO_PEAK_BAND_END of a
+# rational spacing past the last rational surface, and the equilibrium is formed AUTO_PEAK_MARGIN past the band.
+const AUTO_PEAK_BAND_START = 0.02
+const AUTO_PEAK_BAND_END = 0.6
+const AUTO_PEAK_MARGIN = 0.2
+# The automatic edge may not end the domain deeper than this: replacing more of the plasma with vacuum is not the equilibrium given.
+const AUTO_EDGE_MIN_PSILIM = 0.98
+
+"""
+    check_auto_edge_depth(intr)
+
+Stop with an error when the automatic edge ended the domain inside `AUTO_EDGE_MIN_PSILIM`. That happens when the
+equilibrium cannot be traced to high edge q or its resistive layers overlap deep in the plasma, and the truncated model
+would then discard edge current and pressure the equilibrium has. A domain end set through `psihigh` is not checked.
+"""
+function check_auto_edge_depth(intr::ForceFreeStatesInternal)
+    intr.auto_edge && intr.psilim < AUTO_EDGE_MIN_PSILIM || return nothing
+    return error(
+        "Automatic edge: the domain would end at ψ = $(@sprintf("%.4f", intr.psilim)) (q = $(@sprintf("%.3f", intr.qlim))), inside the limit " *
+        "ψ = $(AUTO_EDGE_MIN_PSILIM). Cutting that much plasma away gives an unphysical result. The equilibrium has a low or poorly resolved " *
+        "edge q, or its resistive layers overlap this deep. Check the reconstruction, or set psihigh to end the domain by hand."
+    )
+end
+
+"""
+    overlap_model(ctrl, equil) -> Union{Nothing,InnerLayer.SLAYERModel}
+
+Layer closures of the resistive-layer overlap cap, or `nothing` when it is off. `psilim_from_layer_overlap` turns it
+on; the automatic edge always applies it, since the overlap point is where that edge is put.
+"""
+function overlap_model(ctrl::ForceFreeStatesControl, equil::Equilibrium.PlasmaEquilibrium)
+    cap = ctrl.psilim_from_layer_overlap
+    cap isa InnerLayer.SLAYERModel && return cap
+    return cap || Equilibrium.wants_auto_edge(equil.config) ? InnerLayer.SLAYERModel() : nothing
+end
+
+"""
+    auto_edge!(intr, ctrl, equil) -> Float64
+
+Outer flux to re-form the equilibrium to, from a first pass formed to just inside ψ = 1. A plasma whose nearest
+X-point lies more than `LIMITED_PLASMA_GAP` beyond ψ = 1 (a limited plasma) has a finite edge q, so its edge is ψ = 1
+itself; a diverted plasma's is the first pass's. The resistive-layer overlap scan is taken out to that edge and kept on
+`intr` as the domain cap. Where it binds, the domain end `sing_lim!` gives is located and the equilibrium is formed
+`AUTO_EDGE_MARGIN` of a rational spacing past it. Where it does not, a limited plasma's domain ends at its boundary
+and a diverted plasma's where `sing_lim!` ends it inside the first pass: at the rational offset for a single n, at the
+first pass's edge otherwise.
+"""
+function auto_edge!(intr::ForceFreeStatesInternal, ctrl::ForceFreeStatesControl, equil::Equilibrium.PlasmaEquilibrium)
+    # q diverges at the X-point flux, not at ψ = 1: a boundary that keeps clear of it is an ordinary surface.
+    limited = Equilibrium.separatrix_gap(equil) > Equilibrium.LIMITED_PLASMA_GAP
+    limited && (equil = Equilibrium.reform(equil, [equil.profiles.xs[1:(end-1)]; 1.0]))
+    psi_formed = Float64(equil.profiles.xs[end])
+    scan = layer_overlap_scan(equil, overlap_model(ctrl, equil), intr.nlow:intr.nhigh)
+    intr.layer_overlap = scan
+    intr.domain_to_boundary = limited
+    intr.auto_edge = true
+    # A scan that scored nothing has not shown the edge to be free of overlap: ending the domain on it would drop the bound unseen.
+    scan !== nothing && isempty(scan.psi) && scan.unscored > 0 && error(
+        "Automatic edge: none of the $(scan.unscored) rational surfaces could be given a resistive-layer width, so the layer-overlap " *
+        "bound on the domain is unknown. First reason: $(first(scan.notes)). Check the kinetic profiles and the [SLAYER] closures, " *
+        "or set psihigh to end the domain by hand."
+    )
+    trial = ForceFreeStatesInternal(; nlow=intr.nlow, nhigh=intr.nhigh, domain_to_boundary=limited)
+    sing_lim!(trial, ctrl, equil; psilim_cap=scan === nothing ? nothing : scan.psihigh)
+    if limited && trial.psilim >= psi_formed
+        @info "Automatic edge: limited plasma with no layer overlap; equilibrium formed and domain ended at the plasma boundary ψ = 1"
+        distance = minimum(abs(n * trial.qlim - round(n * trial.qlim)) for n in intr.nlow:intr.nhigh)
+        distance < ctrl.singfac_min &&
+            @warn "The plasma boundary lies within singfac_min of a rational surface (|m - nq| = $(@sprintf("%.2g", distance))): " *
+                  "the free-boundary energies are sensitive to the edge q. Set psihigh or qhigh to end the domain elsewhere."
+        return 1.0
+    end
+    q = equil.profiles.q_spline
+    # Single-n diverted run: integrate past the offset point, through most of the last rational interval, so the domain
+    # can end at the δW peak of that interval instead of at a fixed fraction of it.
+    n = abs(intr.nlow)
+    q_domain, margin = trial.qlim, AUTO_EDGE_MARGIN
+    if !limited && intr.nlow == intr.nhigh && ctrl.truncate_at_rational_offset && !ctrl.truncate_at_dW_peak && !(ctrl.algorithm isa Galerkin)
+        m_last = floor(n * trial.qlim + 1e-9)
+        q_band_end = min((m_last + AUTO_PEAK_BAND_END) / n, q(psi_formed), ctrl.qhigh)
+        if m_last / n > equil.params.qmin && q_band_end > trial.qlim
+            intr.peak_search = true
+            q_domain, margin = q_band_end, AUTO_PEAK_MARGIN
+        end
+    end
+    q_target = q_domain + margin / abs(intr.nhigh)
+    intr.qlim_cap = q_domain
+    psi_edge = psi_formed
+    if trial.psilim < psi_formed && (q(trial.psilim) - q_target) * (q(psi_formed) - q_target) < 0
+        psi_edge = find_zero(psi -> q(psi) - q_target, (trial.psilim, psi_formed), Roots.Brent())
+    end
+    reason = psi_edge < psi_formed ? "$(margin) of a rational spacing past it" : "the closest approach to the separatrix"
+    @info "Automatic edge: " * (intr.peak_search ? "δW peak searched out to" : "domain ends at") * " q = $(@sprintf("%.3f", q_domain)); " *
+          "equilibrium formed to ψ = $(@sprintf("%.6f", psi_edge)) ($reason)"
+    return psi_edge
 end
 
 """
@@ -220,11 +324,13 @@ function prepare_force_free_states!(
     equil::Equilibrium.PlasmaEquilibrium
 )
     # Resistive-layer overlap: where adjacent rational surfaces' layers run into each other bounds the domain, when asked.
-    cap = ctrl.psilim_from_layer_overlap
-    overlap = cap === false ? nothing : layer_overlap_scan(equil, cap === true ? InnerLayer.SLAYERModel() : cap, intr.nlow:intr.nhigh)
+    model = overlap_model(ctrl, equil)
+    overlap = intr.layer_overlap !== nothing ? intr.layer_overlap :
+              model === nothing ? nothing : layer_overlap_scan(equil, model, intr.nlow:intr.nhigh)
 
     # psilim and qlim, the integration limits
     sing_lim!(intr, ctrl, equil; psilim_cap=overlap === nothing ? nothing : overlap.psihigh)
+    intr.peak_search || check_auto_edge_depth(intr)
 
     sing_find!(intr, equil)
 
@@ -243,6 +349,13 @@ function prepare_force_free_states!(
                   "ψ = $(round.(crowded; digits=5)), where the asymptotic series is less accurate; lower singfac_min or use the " *
                   "auto grid (mpsi = 0)."
     end
+
+    # Equilibrium profiles vary on the distance to a separatrix, and the energy is wrong where the knots do not keep pace.
+    shear_step = edge_shear_step(equil.profiles, intr.psilim)
+    shear_step > EDGE_SHEAR_STEP_MAX &&
+        @warn "The radial grid under-resolves the edge of the domain: the shear q′ changes by $(round(Int, 100 * shear_step))% across one knot " *
+              "interval at ψ = $(intr.psilim), against a limit of $(round(Int, 100 * EDGE_SHEAR_STEP_MAX))%. δW and Δ′ are not reliable here. " *
+              "Use the auto grid (mpsi = 0), raise mpsi, or lower psihigh."
 
     # GGJ geometric coefficients (E, F, G, H, K, M) of each surviving singular surface; `ggj_parameters` adds τ_A / τ_R.
     if intr.msing > 0

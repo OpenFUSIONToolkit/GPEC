@@ -2,13 +2,11 @@
 equil_psilow_scan.jl
 
 Scans psilow from 1e-1 down to 1e-4, testing near-axis accuracy and robustness
-of all three equilibrium methods.
+of the EFIT tracer.
 
 Key outputs:
   - q0 extrapolation to axis vs. EFIT q-axis value
   - Roundtrip error for ψ < 0.10 (near-axis region)
-  - For efit_by_inversion: smallest psilow where Contour.jl traces a closed curve
-    (identifies where the near-axis circular fallback kicks in)
 
 Usage:
   julia --project=. benchmarks/equil_psilow_scan.jl [example_path]
@@ -22,7 +20,7 @@ example_path = length(ARGS) > 0 ? ARGS[1] : joinpath(@__DIR__, "../examples/DIII
 config_path = joinpath(example_path, "gpec.toml")
 
 psilow_values = [1e-1, 5e-2, 1e-2, 5e-3, 1e-3, 5e-4, 1e-4]
-methods = ["efit", "efit_arclength", "efit_by_inversion"]
+methods = ["efit"]
 
 function make_config(path::String, eq_type::String, psilow::Float64)
     raw = TOML.parsefile(path)

@@ -70,7 +70,7 @@ end
 
 Least-squares fit of the separatrix edge law `q = q̄ + A·(ln(1−ψ) − ū)` over the equilibrium's
 outer knots. It only gates the grid-refinement edge density floor; placing surfaces beyond the grid
-is [`separatrix_q_law`](@ref), and geometric X-point detection is [`classify_topology`](@ref).
+is [`separatrix_q_law`](@ref), and geometric X-point detection is [`boundary_saddles`](@ref).
 
 Returns `nothing` when the diverging model does not describe the edge:
 
@@ -124,6 +124,9 @@ const MIN_KNOT_SPACING = 1.0e-4
 const MIN_KNOT_SPACING_EDGE = 1.0e-7
 # ~8× below the τ = 1e-3 core/edge log-model spacing dlog = (4τ)^(1/3) ≈ 0.16, joining 1e-4 at min(ψ, 1−ψ) = 0.005.
 const MIN_KNOT_SPACING_EDGE_FRAC = 0.02
+# Outermost flux at which knots can still follow profiles that vary on the distance to the separatrix: beyond it the
+# floor exceeds 0.02·(1−ψ). A diverted equilibrium is not formed past it.
+const PSIHIGH_RESOLVED_MAX = 1.0 - MIN_KNOT_SPACING_EDGE / MIN_KNOT_SPACING_EDGE_FRAC
 
 """
     min_knot_spacing(psi::Real, hmin::Real=MIN_KNOT_SPACING) -> Float64
@@ -160,6 +163,45 @@ and a positive `psi_accuracy`.
 """
 wants_two_pass(config::EquilibriumConfig) =
     config.grid_type == "auto" && config.mpsi == 0 && config.psi_accuracy > 0
+
+# Outer flux an equilibrium is formed to when `psihigh = 1` and the edge is not chosen automatically.
+const DEFAULT_PSIHIGH = 0.9995
+# Closest the automatic edge comes to ψ = 1, in normalized flux. Closer in, the stability integration at a
+# tolerance of 1e-10 was seen to take 1e3–1e5 steps per rational surface.
+const AUTO_EDGE_GAP = 1.0e-5
+# Normalized flux between ψ = 1 and the nearest X-point above which a plasma is treated as limited. With an X-point
+# closer than this, q still rises steeply at the boundary and the stability energy has no limit as the domain end nears it.
+const LIMITED_PLASMA_GAP = 0.05
+
+"""
+    wants_auto_edge(config::EquilibriumConfig) -> Bool
+
+True when the outer edge is left to the code: `psihigh = 1` (the default) on an `"efit"` equilibrium with the
+two-pass auto grid. Pass 1 is then formed to `1 - AUTO_EDGE_GAP` and the stability setup cuts pass 2 back to
+where its domain ends. A fixed grid cannot resolve that edge, so it keeps `DEFAULT_PSIHIGH`.
+"""
+wants_auto_edge(config::EquilibriumConfig) = config.psihigh >= 1.0 && config.eq_type == "efit" && wants_two_pass(config)
+
+"""
+    requested_psihigh(config::EquilibriumConfig) -> Float64
+
+Outer flux the first equilibrium is formed to: `config.psihigh` when set below 1, else `1 - AUTO_EDGE_GAP`
+with the automatic edge and `DEFAULT_PSIHIGH` without.
+"""
+requested_psihigh(config::EquilibriumConfig) =
+    config.psihigh < 1.0 ? config.psihigh : wants_auto_edge(config) ? 1.0 - AUTO_EDGE_GAP : DEFAULT_PSIHIGH
+
+"""
+    truncate_psi_grid(grid, psi_edge; min_spacing=MIN_KNOT_SPACING) -> Vector{Float64}
+
+`grid` cut to end at `psi_edge`, dropping knots closer to it than the local minimum spacing.
+"""
+function truncate_psi_grid(grid::Vector{Float64}, psi_edge::Real; min_spacing::Float64=MIN_KNOT_SPACING)
+    psi_edge = Float64(psi_edge)
+    psi_edge < grid[end] || return grid
+    kept = filter(<(psi_edge - min_knot_spacing(psi_edge, min_spacing)), grid)
+    return push!(kept, psi_edge)
+end
 
 """
     _validate_psi_nodes(psi_nodes, psilow, psihigh) -> Vector{Float64}
@@ -363,7 +405,7 @@ function _knot_density(equil::PlasmaEquilibrium; tau::Float64, kin::Union{Nothin
         if xs[i] <= CORE_MODEL_PSI_MAX
             rho_s[i] = 1.0 / (dlog * xs[i])
         elseif edge_diverges && xs[i] >= EDGE_MODEL_PSI_MIN
-            rho_s[i] = max(rho_s[i], 1.0 / (dlog * (1.0 - xs[i])))
+            rho_s[i] = max(rho_s[i], 1.0 / (dlog * max(1.0 - xs[i], MIN_KNOT_SPACING_EDGE)))
         end
         rho_s[i] = max(rho_s[i], 1.0 / h_max)
     end

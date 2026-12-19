@@ -180,7 +180,31 @@ end
     none = _fresh()
     sing_lim!(none, ctrl, equil; psilim_cap=nothing)
     @test none.qlim == base.qlim
+
+    # The rational-offset rule returns its own output unchanged, so the second pass of the automatic edge, which is
+    # capped at the first pass's qlim, ends on the same rational surface.
+    offset_ctrl = ForceFreeStatesControl(; truncate_at_rational_offset=true, rational_offset_fraction=0.2, qhigh=floor(base.qlim) + 1e-9)
+    first_pass = _fresh()
+    sing_lim!(first_pass, offset_ctrl, equil)
+    @test first_pass.qlim == floor(base.qlim) - 1 + 0.2
+    second_pass = _fresh()
+    second_pass.qlim_cap = first_pass.qlim
+    sing_lim!(second_pass, offset_ctrl, equil)
+    @test second_pass.qlim == first_pass.qlim
     @test none.psilim == base.psilim
+
+    # A limited plasma's domain ends at its boundary: the rational-offset rule is skipped.
+    to_boundary = _fresh()
+    to_boundary.domain_to_boundary = true
+    sing_lim!(to_boundary, ForceFreeStatesControl(; truncate_at_rational_offset=true, qhigh=1e3), equil)
+    @test to_boundary.psilim == base.psilim && to_boundary.qlim == base.qlim
+
+    # The shear step across the last knot intervals is the knot spacing over the distance to the separatrix.
+    FFS = GeneralizedPerturbedEquilibrium.ForceFreeStates
+    log_q(spacing) = (; xs=1 .- 1e-3 .* (1 - spacing) .^ (0:20), q_deriv=(x; hint = nothing) -> 1 / (1 - x))
+    @test FFS.edge_shear_step(log_q(0.02), 1 - 1e-3 * 0.98^20) ≈ 0.02 / 0.98 rtol = 1e-6
+    @test FFS.edge_shear_step(log_q(0.02), 1 - 1e-3 * 0.98^20) < FFS.EDGE_SHEAR_STEP_MAX < FFS.edge_shear_step(log_q(0.2), 1 - 1e-3 * 0.8^20)
+    @test FFS.edge_shear_step(equil.profiles, base.psilim) < FFS.EDGE_SHEAR_STEP_MAX
 
     # With rational_offset_fraction on, the (last rational + rational_offset_fraction)/n offset must never step past qhigh or the cap.
     ctrl_dm = ForceFreeStatesControl(; truncate_at_rational_offset=true, rational_offset_fraction=0.2, qhigh=1e3)
@@ -221,6 +245,11 @@ end
     end
     @test dm_base.qlim > N - 1 + 0.2
 
+    # Without the single-n rule (several n here), a cap on a rational surface still ends the domain off it.
+    multi_n = ForceFreeStatesInternal(; nlow=1, nhigh=2)
+    sing_lim!(multi_n, ForceFreeStatesControl(; truncate_at_rational_offset=false, rational_offset_fraction=0.2, qhigh=1e3), equil; psilim_cap=psi_N)
+    @test multi_n.qlim ≈ N - 0.5 + 0.2 * 0.5
+
     # The control flag exists and is opt-in.
     @test ForceFreeStatesControl().psilim_from_layer_overlap == false
 
@@ -258,17 +287,54 @@ end
     no_ni = layer_view(KineticProfileData(kin; n_i=nothing))
     @test no_ni.zeff === nothing && no_ni.zeff_source === :scalar
 
+    # The scan stands in a separatrix estimate for missing kinetic profiles and records it, whoever sets the edge.
+    overlap_mod = GeneralizedPerturbedEquilibrium.Tearing
+    equil.kinetic = nothing
+    nominal = @test_logs (:warn, r"separatrix estimate") match_mode = :any overlap_mod.layer_overlap_scan(equil, model, 1:1)
+    @test any(contains("separatrix estimate"), nominal.caveats) && all(isfinite, nominal.width_dr)
+    # The estimate follows the two-point scalings: T ∝ P^(2/7), a density of one sixth the Greenwald density,
+    # a hotter, higher-field device has the smaller diffusivity, and the diffusivity never exceeds Bohm's.
+    estimate = overlap_mod.separatrix_plasma_estimate
+    mid = (; rmajor=1.7, aminor=0.6, kappa=1.8, bt=2.0, ip_ma=1.2)
+    base = estimate(; mid..., p_sol=4e6)
+    @test estimate(; mid..., p_sol=8e6).T_e / base.T_e ≈ 2^(2 / 7)
+    @test 40 < estimate(; mid...).T_e < 150
+    @test base.n_e ≈ 0.5 / 3 * 1.2 / (π * 0.6^2) * 1e20
+    compact = estimate(; rmajor=1.85, aminor=0.57, kappa=1.97, bt=12.2, ip_ma=8.7)
+    @test compact.T_e > 2 * base.T_e && compact.chi < base.chi / 3
+    hot = estimate(; mid..., p_sol=4e9)
+    @test hot.chi ≈ hot.T_e / (16 * hypot(2.0 * 1.7 / 2.3, hot.bp_omp))
+    @test overlap_mod.separatrix_plasma_estimate(equil).T_e > 0
+    # Profiles that stop short of the edge are held flat, so the outer surfaces are still scored.
+    short = findlast(<(0.99), kin.psi)
+    cut_kin = KineticProfileData(kin; (f => getfield(kin, f)[1:short] for f in (:psi, :n_i, :n_e, :T_i, :T_e, :omega_E))...)
+    held = overlap_mod.flat_extended(cut_kin, 1.001)
+    @test held.psi[end] == 1.001 && held.T_e[end] == cut_kin.T_e[end] && length(held.n_e) == short + 1
+    @test overlap_mod.flat_extended(held, 1.0) === held
+    # A missing ion diffusivity takes the nominal one instead of stopping the default edge.
+    equil.kinetic = KineticProfileData(kin; chi_i=nothing, chi_i_default=nothing)
+    d_perp = SLAYERModel(; P_perp_model=:D_perp)
+    @test any(contains("no ion diffusivity"), overlap_mod.layer_overlap_scan(equil, d_perp, 1:1).caveats)
+
     # Multi-n: the innermost overlap point binds; scans with no overlap never do.
     per_n = [scan(KineticProfileData(kin), n:n) for n in 1:2]
     overlapping = [sc.psihigh for sc in per_n if sc.psihigh !== nothing]
     both = scan(KineticProfileData(kin), 1:2)
     @test both.psihigh == (isempty(overlapping) ? nothing : minimum(overlapping))
 
-    # A P_perp_model whose χ⊥,i the profiles lack, and missing profiles, stop the scan.
+    # A P_perp_model whose χ⊥,i the profiles lack, and missing profiles, take the separatrix estimate with a caveat,
+    # the same with psihigh set as under the automatic edge.
     no_chi_i = KineticProfileData(; psi=kin.psi, n_e=kin.n_e, n_i=kin.n_i, T_i=kin.T_i, T_e=kin.T_e, omega_E=kin.omega_E, chi_e=kin.chi_e, chi_phi=kin.chi_phi)
-    @test_throws "needs the ion diffusivity" scan(no_chi_i; m=SLAYERModel(; P_perp_model=:D_perp))
+    @test any(contains("no ion diffusivity"), scan(no_chi_i; m=SLAYERModel(; P_perp_model=:D_perp)).caveats)
     equil.kinetic = nothing
-    @test_throws "needs kinetic profiles" GeneralizedPerturbedEquilibrium.Tearing.layer_overlap_scan(equil, model, 1:1)
+    @test GeneralizedPerturbedEquilibrium.Tearing.layer_overlap_scan(equil, model, 1:1).stand_in == 2
+    # The estimate carries a defined gradient ratio, so the gradient-weighted closure scores every surface on it;
+    # exactly flat profiles leave that ratio to rounding and are refused surface by surface.
+    estimated = GeneralizedPerturbedEquilibrium.Tearing.layer_overlap_scan(equil, SLAYERModel(; P_perp_model=:D_perp), 1:1)
+    @test estimated.unscored == 0 && !any(contains("skipped"), estimated.notes)
+    flat = KineticProfileData(; psi=kin.psi, (f => fill(first(getfield(kin, f)), length(kin.psi)) for f in (:n_e, :n_i, :T_e, :T_i, :omega_E))...,
+        chi_e_default=1.0, chi_i_default=1.0, chi_phi_default=1.0)
+    @test isempty(scan(flat; m=SLAYERModel(; P_perp_model=:D_perp)).psi) && scan(flat; m=SLAYERModel(; P_perp_model=:D_perp)).unscored > 0
 
     # The no-surfaces path must return an empty scan with a note, not throw (m_max=0 with
     # extrapolation off forces it deterministically).
@@ -322,6 +388,9 @@ end
     @test law.z_x[1] < 0
     @test law.shear_ratio ≈ 1.0 atol = 0.05
     @test separatrix_q_law(short; shear_ratio=1.001) === nothing
+    # The diverted example's X-point sits at its boundary; only a gap well beyond it marks a limited plasma.
+    @test abs(GeneralizedPerturbedEquilibrium.Equilibrium.separatrix_gap(short)) < GeneralizedPerturbedEquilibrium.Equilibrium.LIMITED_PLASMA_GAP
+    @test GeneralizedPerturbedEquilibrium.Equilibrium.outboard_poloidal_field(short) > 0
 
     # Anchored at psi = 0.995, it must place q = 7 and q = 8 where the grid to 0.9999 traces them.
     for q_target in (7.0, 8.0)
@@ -345,6 +414,32 @@ end
         @test count(note -> occursin("skipped", note), scan.notes) <= 1
         @test scan.psihigh < 1.0
     end
+
+    # Left at its default, psihigh hands the edge to the stability step: with no kinetic profiles the overlap is scored
+    # on the separatrix estimate, and the equilibrium is re-formed once, a fixed margin in q past the domain end.
+    GPEC = GeneralizedPerturbedEquilibrium
+    auto_dir = joinpath(dirname(@__DIR__), "examples", "DIIID-like_auto_edge_example")
+    auto_eq = Equilibrium.PlasmaEquilibrium(GPEC.equilibrium_config(TOML.parsefile(joinpath(auto_dir, "gpec.toml")), auto_dir), nothing)
+    @test GPEC.Equilibrium.wants_auto_edge(auto_eq.config) && auto_eq.params.psihigh_resolved == 1 - GPEC.Equilibrium.AUTO_EDGE_GAP
+    auto = GPEC.solve(auto_eq, GPEC.ForceFreeStates.Riccati(); nn=1, delta_mlow=4, delta_mhigh=4, vac_flag=false, verbose=false)
+    formed_edge = auto.equil.profiles.xs[end]
+    @test auto.layer_overlap.stand_in == 2 && auto.layer_overlap.psihigh !== nothing
+    @test auto.psilim < formed_edge < auto_eq.params.psihigh_resolved
+    # The automatic edge refuses a domain end deep in the plasma; a domain end the user set is not checked.
+    deep = GPEC.ForceFreeStates.ForceFreeStatesInternal(; auto_edge=true, psilim=0.97, qlim=3.2)
+    @test_throws "unphysical" GPEC.ForceFreeStates.check_auto_edge_depth(deep)
+    deep.auto_edge = false
+    @test GPEC.ForceFreeStates.check_auto_edge_depth(deep) === nothing
+    # A diverted single-n run ends at the δW peak of the last rational interval: an interior maximum of the edge scan,
+    # inside the searched band, with the equilibrium formed a fixed margin past the band.
+    FFS = GPEC.ForceFreeStates
+    q_last = auto.surfaces[end].q
+    @test q_last + FFS.AUTO_PEAK_BAND_START < auto.qlim < q_last + FFS.AUTO_PEAK_BAND_END
+    @test auto.equil.profiles.q_spline(formed_edge) ≈ q_last + FFS.AUTO_PEAK_BAND_END + FFS.AUTO_PEAK_MARGIN rtol = 1e-3
+    scan = auto.diagnostics.edge_scan
+    in_band = scan.q .>= q_last + FFS.AUTO_PEAK_BAND_START
+    @test auto.qlim < maximum(scan.q) && real(scan.total_eigenvalue[findfirst(>=(auto.qlim - 1e-9), scan.q)]) ≈ maximum(real, scan.total_eigenvalue[in_band])
+    @test auto_eq.profiles.xs[end] == 1 - GPEC.Equilibrium.AUTO_EDGE_GAP
 
     # No 2D flux, no X-point: an analytic equilibrium is not extrapolated.
     sol_dir = joinpath(dirname(@__DIR__), "examples", "Solovev_ideal_example")

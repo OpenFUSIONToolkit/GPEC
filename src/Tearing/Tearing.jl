@@ -36,6 +36,7 @@ using .InnerLayer: InnerLayerParameters, InnerLayerResponse, solve_inner, layer_
     LayerWidths, slayer_layer_thickness
 using .InnerLayer.SLAYER: _slayer_profiles, _layer_zeff, _layer_ion_mass, _layer_mass_per_electron, _build_resistivity_model
 
+include("EdgePlasmaEstimate.jl")
 include("LayerOverlap.jl")
 include("Dispersion/Dispersion.jl")
 include("CriticalResonantField/CriticalResonantField.jl")

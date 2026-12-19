@@ -94,6 +94,32 @@ function sing_find!(intr::ForceFreeStatesInternal, equil::Equilibrium.PlasmaEqui
     intr.sing = sort(intr.sing; by=s -> s.psifac)
 end
 
+# Largest fractional change of the shear q′ across one radial knot interval at the domain end for which the energy
+# was seen to hold within a few percent.
+const EDGE_SHEAR_STEP_MAX = 0.07
+
+"""
+    edge_shear_step(profiles, psilim) -> Float64
+
+Fractional change of the shear q′ across the radial knot intervals that end the domain at `psilim`. Near a separatrix
+q′ grows as the inverse distance to it, so this is the knot spacing over that distance: the measure of whether the
+radial grid keeps pace with the equilibrium there.
+"""
+function edge_shear_step(profiles, psilim::Real)
+    xs = profiles.xs
+    last_interval = clamp(searchsortedlast(xs, psilim), 1, length(xs) - 1)
+    hint = Ref(1)
+    shear = [profiles.q_deriv(xs[i]; hint=hint) for i in max(1, last_interval - 1):(last_interval+1)]
+    return maximum(abs(shear[i+1] - shear[i]) / max(abs(shear[i]), floatmin(Float64)) for i in 1:(length(shear)-1))
+end
+
+# q the given fraction of the way from the last rational surface of the toroidal numbers `ns` below `q_bound` to the next one.
+function offset_past_last_rational(q_bound::Real, ns, fraction::Real)
+    below = maximum(floor((q_bound - 1e-6) * n) / n for n in ns)
+    above = minimum((floor(below * n + 1e-6) + 1) / n for n in ns)
+    return below + fraction * (above - below)
+end
+
 """
     sing_lim!(intr::ForceFreeStatesInternal, ctrl::ForceFreeStatesControl, equil::Equilibrium.PlasmaEquilibrium;
               psilim_cap=nothing)
@@ -117,22 +143,28 @@ function sing_lim!(intr::ForceFreeStatesInternal, ctrl::ForceFreeStatesControl, 
     profiles = equil.profiles
 
     # Initial guesses based on equilibrium
-    intr.qlim = min(equil.params.qmax, ctrl.qhigh) # equilibrium solve only goes up to qmax, so we're capped there
+    intr.qlim = min(equil.params.qmax, ctrl.qhigh, intr.qlim_cap) # equilibrium solve only goes up to qmax, so we're capped there
     intr.q1lim = profiles.q_deriv(profiles.xs[end]; hint=Ref(profiles.npts_minus_1))
     intr.psilim = equil.params.psihigh_resolved
 
     # Resistive-layer overlap caps qlim (not psilim), so rational_offset_fraction below still picks a surface inside it.
+    cap_binds = false
     if psilim_cap !== nothing && psilim_cap < intr.psilim
         q_cap = profiles.q_spline(Float64(psilim_cap))
         if q_cap < intr.qlim
             @info "Resistive-layer overlap caps the domain: qlim $(@sprintf("%.3f", intr.qlim)) -> " *
                   "$(@sprintf("%.3f", q_cap)) (psi $(@sprintf("%.6f", intr.psilim)) -> $(@sprintf("%.6f", Float64(psilim_cap))))"
             intr.qlim = q_cap
+            cap_binds = true
         end
     end
 
     # Rational-offset cutoff needs the resolved single-n range on `intr`; multi-n falls back to qhigh / psihigh.
-    if ctrl.truncate_at_rational_offset && intr.nlow <= 0
+    if intr.domain_to_boundary && !cap_binds
+        @info "Limited plasma: the domain ends at the plasma boundary; the rational-offset rule is not applied"
+    elseif intr.peak_search
+        @info "Automatic edge: integrating to q = $(@sprintf("%.3f", intr.qlim)); the domain will end at the δW peak past the last rational surface"
+    elseif ctrl.truncate_at_rational_offset && intr.nlow <= 0
         error(
             "sing_lim!: truncate_at_rational_offset = true requires a resolved toroidal range, but got intr.nlow=$(intr.nlow). " *
             "Assign intr.nlow / intr.nhigh (resolve_mode_space!) before calling sing_lim!, " *
@@ -146,12 +178,18 @@ function sing_lim!(intr::ForceFreeStatesInternal, ctrl::ForceFreeStatesControl, 
         rational_offset_fraction = mod(ctrl.rational_offset_fraction, 1.0)
         # qlim already holds min(qmax, qhigh, overlap cap); rational_offset_fraction must never step past any of them.
         qlim_bound = intr.qlim
-        intr.qlim = (trunc(Int, intr.nlow * intr.qlim) + rational_offset_fraction) / intr.nlow
+        # Step back one rational when the offset lands past the bound. The integer is stepped, not q, so the result is the
+        # same floating-point number whichever way it is reached and the rule returns its own output unchanged.
+        m_last = trunc(Int, intr.nlow * intr.qlim)
+        (m_last + rational_offset_fraction) / intr.nlow > qlim_bound && (m_last -= 1)
+        intr.qlim = (m_last + rational_offset_fraction) / intr.nlow
+    end
 
-        # Step back one rational at a time until inside the bound, keeping the rational_offset_fraction offset
-        while intr.qlim > qlim_bound
-            intr.qlim -= 1.0 / intr.nlow
-        end
+    # An overlap cap sits on a rational surface; where the single-n rule above does not step off it, end the domain
+    # the same fraction past the last rational surface of any n inside it.
+    on_rational = cap_binds && any(n -> abs(n * intr.qlim - round(n * intr.qlim)) < 1e-4, intr.nlow:intr.nhigh)
+    if on_rational && !(ctrl.truncate_at_rational_offset && intr.nlow == intr.nhigh)
+        intr.qlim = offset_past_last_rational(intr.qlim, intr.nlow:intr.nhigh, mod(ctrl.rational_offset_fraction, 1.0))
     end
 
     # A target below q_min has no psilim: say why instead of failing in the root find, as Fortran's "Can't find psilim"

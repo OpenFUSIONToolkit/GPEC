@@ -12,7 +12,9 @@ Build the solver input for `eq_config` from `source`: `nothing` reads `eq_config
 """
 function run_input(eq_config::EquilibriumConfig, ::Nothing)
     eq_type = eq_config.eq_type
-    eq_type in EFIT_KINDS && return resolve_psihigh!(read_efit(eq_config))
+    haskey(REMOVED_EQ_TYPES, eq_type) && error("eq_type=\"$eq_type\" was removed: $(REMOVED_EQ_TYPES[eq_type]). Use eq_type=\"efit\".")
+    # The field-line tracer follows the flux spline to the requested edge, so psihigh is not clamped.
+    eq_type == "efit" && return read_efit(eq_config)
     eq_type in ("chease2", "chease_ascii") && return read_chease_ascii(eq_config)
     eq_type in ("chease", "chease_binary") && return read_chease_binary(eq_config)
     eq_type == "ifile" && return resolve_psihigh!(read_ifile(eq_config))
@@ -37,19 +39,25 @@ function run_input(eq_config::EquilibriumConfig, dd::IMASdd.dd)
     return input isa InverseRunInput ? resolve_psihigh!(input) : input
 end
 
-# A run input rebuilt from an ingest is rebound onto the current config, resetting psihigh so a
-# pass-1 clamped value does not shadow a psihigh overridden in the rerun TOML.
+# A run input rebuilt from an ingest is rebound onto the current config, resetting psihigh so the
+# first pass's value does not shadow a psihigh overridden in the rerun TOML.
 function run_input(eq_config::EquilibriumConfig, input::DirectRunInput)
     input.config = eq_config
-    input.psihigh_resolved = eq_config.psihigh
-    return eq_config.eq_type in EFIT_KINDS ? resolve_psihigh!(input) : input
+    input.psihigh_resolved = requested_psihigh(eq_config)
+    return input
 end
 
 function run_input(eq_config::EquilibriumConfig, input::InverseRunInput)
     input.config = eq_config
-    input.psihigh_resolved = eq_config.psihigh
+    input.psihigh_resolved = requested_psihigh(eq_config)
     return resolve_psihigh!(input)
 end
+
+# eq_type values that no longer exist, with the reason shown to a deck that still names one.
+const REMOVED_EQ_TYPES = Dict(
+    "efit_arclength" => "it traced the same surfaces as \"efit\" to tracer tolerance",
+    "efit_by_inversion" => "its ideal eigenvalue and Δ′ disagreed with the field-line tracer"
+)
 
 """
     PlasmaEquilibrium(eq_config::EquilibriumConfig, source=nothing; override_psi_nodes=nothing, kinetic=nothing) -> PlasmaEquilibrium
@@ -59,21 +67,18 @@ solver, and return it with global parameters, q-profile, and GSE diagnostics. Ev
 constructor ends here.
 
 `override_psi_nodes` bypasses the config-driven radial grid (`grid_type`/`mpsi`) and forms
-the equilibrium on the given strictly increasing ψ_N node vector, whose endpoints must match
-`psilow`/`psihigh` (used by [`reform`](@ref)). The kinetic profiles named by `kinetic_file` are read
+the equilibrium on the given strictly increasing ψ_N node vector (used by [`reform`](@ref)). It must start at `psilow` and end at the
+resolved `psihigh`; a traced (direct) equilibrium may also end inside it. The kinetic profiles named by `kinetic_file` are read
 and attached, unless `kinetic` passes already-read ones.
 """
 function PlasmaEquilibrium(eq_config::EquilibriumConfig, source=nothing; override_psi_nodes::Union{Nothing,Vector{Float64}}=nothing,
     kinetic::Union{Nothing,KineticProfileData}=nothing)
     eq_input = run_input(eq_config, source)
+    # A re-form may end a traced equilibrium inside the first pass's edge, or at the boundary itself.
+    override_psi_nodes !== nothing && eq_input isa DirectRunInput && override_psi_nodes[end] <= 1.0 &&
+        (eq_input.psihigh_resolved = override_psi_nodes[end])
 
-    plasma_equilibrium = if eq_config.eq_type == "efit_by_inversion"
-        equilibrium_solver_by_inversion(eq_input; override_psi_nodes)
-    elseif eq_config.eq_type == "efit_arclength"
-        equilibrium_solver(eq_input, arclength_fieldline_int; override_psi_nodes)
-    else
-        equilibrium_solver(eq_input; override_psi_nodes)
-    end
+    plasma_equilibrium = equilibrium_solver(eq_input; override_psi_nodes)
 
     # Forward the captured ingest so the gpec.h5 writer can snapshot it (nothing for analytic).
     plasma_equilibrium.ingest = eq_input.ingest
@@ -101,7 +106,8 @@ end
 
 Re-form `equil` on the ψ_N nodes `psi_nodes` from the source it remembers: the stored
 `analytic` config, else its raw `ingest`, so no file is re-read; with neither it re-reads
-`config.eq_filename`. Its kinetic profiles carry over. The node endpoints must match `psilow`/`psihigh`.
+`config.eq_filename`. Its kinetic profiles carry over. The nodes start at `psilow` and end at the edge `equil` was
+formed to, or, for a traced equilibrium, inside it.
 """
 function reform(equil::PlasmaEquilibrium, psi_nodes::Vector{Float64})
     source = if equil.analytic !== nothing
