@@ -53,15 +53,16 @@ Close to a separatrix the energy is a small difference of large terms, so the sa
 On the DIII-D-like example formed to ψ_N = 0.99999, 256 knots leave a relative error of 1e-3 in λ₁ and Δ′ that 1024 knots bring to 5e-6, while at ψ_N = 0.995 256 knots already reach 4e-6.
 
 Setting `theta_accuracy` to a positive tolerance makes `mtheta` a minimum, raised before the stability solve without a search.
-The knot values of the geometry do not depend on `mtheta`, only the θ splines fit through them do, so refitting the splines through every second knot gives the metric of a grid half as fine.
-The change in the kept Fourier coefficients of the metric between the two, on two dozen surfaces packed toward the edge, estimates the error of the present grid in a few tens of milliseconds.
-`mtheta` is then doubled to the count at which the `mtheta^-4` law brings that estimate below `theta_accuracy`, at most 8192, and the equilibrium is formed once at that count.
+For a directly traced equilibrium (a g-file) the knot values of r², the angle offset, ν and the field-line integral behind the Jacobian do not depend on `mtheta`, only the θ splines fit through them do.
+Refitting the splines through every second and every fourth knot therefore gives the metric of grids two and four times coarser, to roundoff.
+The two changes in the kept Fourier coefficients of the metric, on two dozen surfaces packed toward the edge, give the error of the present grid and the order at which it falls, in a few tens of milliseconds.
+`mtheta` is then doubled to the count at which that order brings the error below `theta_accuracy`, at most 8192, and the equilibrium is formed once at that count.
 On the automatic radial grid this happens in its second pass, so choosing `mtheta` costs no formation; on a fixed radial grid it costs one.
-The estimate on both grids is logged.
-A starting grid that does not yet resolve the geometry overestimates the error, so the choice errs high: equal-arc coordinates formed to ψ_N = 0.99999 go straight to 8192 knots.
-The estimate does not see the part of the PEST and Boozer Jacobians that comes from integrating along the field line, nor the interpolation floor of the input (the bicubic g-file grid), so for those coordinates near a separatrix the eigenvalue error levels off whatever `mtheta` is.
+The estimate on both grids is logged, with a larger starting `mtheta` when the estimate on the chosen grid is still above `theta_accuracy`, and a warning when it is more than ten times above.
+A starting grid far from resolving the geometry can overshoot: equal-arc coordinates formed to ψ_N = 0.99999 go straight to 8192 knots.
+The inverse tracers (CHEASE, i-files) interpolate their knot values from the input grid, which changes them by 1e-5 to 1e-4 between 256 and 1024 knots; the estimate does not see that part.
 On the DIII-D-like example, `theta_accuracy = 1e-6` from 256 knots keeps λ₁ within 2e-6 of a 4096-knot reference at ψ_N = 0.995 in all four coordinates.
-At ψ_N = 0.99999 δW amplifies the metric error, and Hamada coordinates need `theta_accuracy = 1e-7` (1024 knots) for 5e-6.
+At ψ_N = 0.99999, where δW amplifies the metric error, Hamada coordinates reach 5e-6 at 1024 knots, while PEST and Boozer level off near 1e-5 to 1e-4 whatever `mtheta` is.
 The default `theta_accuracy = 0` keeps `mtheta` fixed.
 Raising `mtheta` itself costs little: from 512 to 2048 the DIII-D-like ideal run takes 1.6× as long, mostly in the ballooning scan, and the output grows by about 2.8 MB per 256 knots.
 
