@@ -30,6 +30,7 @@ include("Integrators.jl")
 include("CoreTypes.jl")
 include("Riccati/Types.jl")
 include("Fourfit.jl")
+include("ThetaResolution.jl")
 include("Matching/DeltaPrime.jl")
 
 include("EulerLagrange.jl")

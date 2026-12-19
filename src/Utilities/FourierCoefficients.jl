@@ -139,3 +139,29 @@ function get_complex_coeffs!(out::AbstractVector{ComplexF64}, fc::FourierCoeffic
     end
     return out
 end
+
+"""
+    harmonics_needed(f::AbstractVector, tol) -> Float64
+
+Harmonic beyond which the Fourier coefficients of the periodic samples `f` stay below `tol` times their largest coefficient. Read
+from the decreasing envelope of the spectrum where it falls below `tol` within 0.8 of Nyquist, else extrapolated along the
+exponential decay fitted between a quarter of that range and its end. `Inf` when the spectrum does not decay there, that is,
+when the samples do not resolve the function's sharpest feature.
+"""
+function harmonics_needed(f::AbstractVector{Float64}, tol::Float64)
+    c = abs.(rfft(f))
+    scale = maximum(c)
+    scale == 0 && return 0.0
+    env = reverse(accumulate(max, reverse(c))) ./ scale
+    mtop = floor(Int, 0.8 * (length(c) - 1))
+    below = findfirst(<(tol), env)
+    below !== nothing && below - 1 <= mtop && return Float64(below - 1)
+    mbot = max(1, mtop ÷ 4)
+    ms = mbot:mtop
+    y = log.(env[ms.+1])
+    mbar, ybar = sum(ms) / length(ms), sum(y) / length(y)
+    σ = -sum((ms .- mbar) .* (y .- ybar)) / sum((ms .- mbar) .^ 2)
+    # A decay slower than one e-fold over the fitted span is not resolved.
+    σ * (mtop - mbot) < 1 && return Inf
+    return mtop + log(env[mtop+1] / tol) / σ
+end

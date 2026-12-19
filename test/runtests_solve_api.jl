@@ -685,6 +685,31 @@ include("display_check.jl")
             end
         end
 
+        @testset "automatic poloidal grid" begin
+            # A coarse mtheta that the accuracy target must raise, on the fixed and on the two-pass radial grid; deck and API agree.
+            for grid in (Dict{String,Any}(), Dict{String,Any}("grid_type" => "auto", "mpsi" => 0))
+                eq_overrides = merge(Dict{String,Any}("mtheta" => 64, "theta_accuracy" => 1e-8), grid)
+                mktempdir() do dir
+                    reference = GPEC.main([_stage_deck(dir; eq_overrides=eq_overrides)]).ffs
+                    coarse = GPEC.Equilibrium.PlasmaEquilibrium(
+                        GPEC.equilibrium_config(merge(deck, Dict{String,Any}("Equilibrium" => merge(deck["Equilibrium"], eq_overrides))), template),
+                        GPEC.analytic_config(deck)
+                    )
+                    api = solve(coarse, forward; nn=1, wall=wall, ffs_kwargs...)
+                    @test length(reference.equil.rzphi_ys) > length(coarse.rzphi_ys)
+                    @test api.equil.rzphi_ys == reference.equil.rzphi_ys
+                    @test api.free_boundary.et[1] ≈ reference.free_boundary.et[1] rtol = 1e-10
+                end
+            end
+            # The estimate refits the θ splines through every second knot: that must be the metric of a grid half as fine, and the error
+            # it estimates must fall as the grid is refined.
+            fine = GPEC.Equilibrium.reform(equil, collect(equil.rzphi_xs); mtheta=256)
+            half = GPEC.Equilibrium.reform(equil, collect(equil.rzphi_xs); mtheta=128)
+            FFS = GPEC.ForceFreeStates
+            @test all(isapprox(FFS.metric_band(fine, i, 2, 8), FFS.metric_band(half, i, 1, 8); rtol=1e-8) for i in (2, length(half.rzphi_xs) ÷ 2, length(half.rzphi_xs)))
+            @test 0 < FFS.theta_error_estimate(fine, 8) < FFS.theta_error_estimate(half, 8) < Inf
+        end
+
         @testset "states filled in from the asymptotic series next to each surface" begin
             ffs_overrides = Dict{String,Any}("singfac_min" => 5e-4, "crossing_fill_points" => 3, "crossing_fill_min" => 2e-5, "vac_flag" => false)
             mktempdir() do dir

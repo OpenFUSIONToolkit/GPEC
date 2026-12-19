@@ -138,6 +138,47 @@ end
 MetricData(mpsi::Int, mtheta::Int) = MetricData(; mpsi, mtheta)
 
 """
+    metric_entries!(out, v, equil, ipsi, jtheta, fy1, fy2, fy3, jac)
+
+Write g_ψψ/J, g_θθ/J, g_ζζ/J, g_θζ/J, g_ζψ/J and g_ψθ/J at knot (`ipsi`, `jtheta`) of `equil` into `out`, from the θ-derivatives
+`fy1`, `fy2`, `fy3` of r², the angle offset and ν and the Jacobian `jac` there; the ψ-derivatives are the stored nodal ones.
+`v` is a 3×3 work matrix for the covariant basis vectors divided by J.
+"""
+function metric_entries!(out, v, equil::Equilibrium.PlasmaEquilibrium, ipsi::Int, jtheta::Int, fy1, fy2, fy3, jac)
+    theta_norm = equil.rzphi_ys[jtheta] # θ is from 0 to 1
+    # Grid point values: nodal_derivs.partials[1,:,:] = f, [2,:,:] = ∂f/∂ψ
+    r_coord_sq = equil.rzphi_rsquared.nodal_derivs.partials[1, ipsi, jtheta]
+    eta_offset = equil.rzphi_offset.nodal_derivs.partials[1, ipsi, jtheta]
+
+    rfac = sqrt(r_coord_sq)
+    eta = 2π * (theta_norm + eta_offset)
+    r_major = equil.ro + rfac * cos(eta) # This is the R coordinate
+
+    # --- Covariant basis vectors e_ψ, e_θ, e_ζ divided by J ---
+    fx1 = equil.rzphi_rsquared.nodal_derivs.partials[2, ipsi, jtheta]
+    fx2 = equil.rzphi_offset.nodal_derivs.partials[2, ipsi, jtheta]
+    fx3 = equil.rzphi_nu.nodal_derivs.partials[2, ipsi, jtheta]
+
+    v[1, 1] = fx1 / (2.0 * rfac * jac)
+    v[1, 2] = fx2 * 2π * rfac / jac
+    v[1, 3] = fx3 * r_major / jac
+    v[2, 1] = fy1 / (2.0 * rfac * jac)
+    v[2, 2] = (1.0 + fy2) * 2π * rfac / jac
+    v[2, 3] = fy3 * r_major / jac
+    v[3, 3] = 2π * r_major / jac
+
+    v1 = @view v[1, :]
+    v2 = @view v[2, :]
+    out[1] = dot(v1, v1) * jac
+    out[2] = dot(v2, v2) * jac
+    out[3] = v[3, 3] * v[3, 3] * jac
+    out[4] = v[2, 3] * v[3, 3] * jac
+    out[5] = v[3, 3] * v[1, 3] * jac
+    out[6] = dot(v1, v2) * jac
+    return out
+end
+
+"""
     make_metric(equil::Equilibrium.PlasmaEquilibrium, mpert::Int) -> MetricData
 
 Construct the metric tensor data on the (ψ, θ) grid of `equil`, Fourier-decomposed up to
@@ -168,48 +209,15 @@ function make_metric(equil::Equilibrium.PlasmaEquilibrium, mpert::Int)
     v = @MMatrix zeros(Float64, 3, 3)
 
     # --- Main computation loop over the (ψ, θ) grid ---
-    # Access grid point values and derivatives directly from interpolant storage
     for ipsi in 1:mpsi
         for jtheta in 1:mtheta
-            theta_norm = equil.rzphi_ys[jtheta] # θ is from 0 to 1
-
-            # Grid point values: nodal_derivs.partials[1,:,:] = f, [2,:,:] = ∂f/∂ψ, [3,:,:] = ∂f/∂θ
-            r_coord_sq = equil.rzphi_rsquared.nodal_derivs.partials[1, ipsi, jtheta]
-            eta_offset = equil.rzphi_offset.nodal_derivs.partials[1, ipsi, jtheta]
-            jac = equil.rzphi_jac.nodal_derivs.partials[1, ipsi, jtheta]
-            jac1 = equil.rzphi_jac.nodal_derivs.partials[2, ipsi, jtheta] # ∂J/∂ψ
-
-            rfac = sqrt(r_coord_sq)
-            eta = 2π * (theta_norm + eta_offset)
-            r_major = equil.ro + rfac * cos(eta) # This is the R coordinate
-
-            # --- Covariant basis vectors e_ψ, e_θ, e_ζ divided by J ---
-            fx1 = equil.rzphi_rsquared.nodal_derivs.partials[2, ipsi, jtheta]
-            fx2 = equil.rzphi_offset.nodal_derivs.partials[2, ipsi, jtheta]
-            fx3 = equil.rzphi_nu.nodal_derivs.partials[2, ipsi, jtheta]
             fy1 = equil.rzphi_rsquared.nodal_derivs.partials[3, ipsi, jtheta]
             fy2 = equil.rzphi_offset.nodal_derivs.partials[3, ipsi, jtheta]
             fy3 = equil.rzphi_nu.nodal_derivs.partials[3, ipsi, jtheta]
-
-            v[1, 1] = fx1 / (2.0 * rfac * jac)
-            v[1, 2] = fx2 * 2π * rfac / jac
-            v[1, 3] = fx3 * r_major / jac
-            v[2, 1] = fy1 / (2.0 * rfac * jac)
-            v[2, 2] = (1.0 + fy2) * 2π * rfac / jac
-            v[2, 3] = fy3 * r_major / jac
-            v[3, 3] = 2π * r_major / jac
-
-            # Store results
-            v1 = @view v[1, :]
-            v2 = @view v[2, :]
-            metric.fs[ipsi, jtheta, 1] = dot(v1, v1) * jac
-            metric.fs[ipsi, jtheta, 2] = dot(v2, v2) * jac
-            metric.fs[ipsi, jtheta, 3] = v[3, 3] * v[3, 3] * jac
-            metric.fs[ipsi, jtheta, 4] = v[2, 3] * v[3, 3] * jac
-            metric.fs[ipsi, jtheta, 5] = v[3, 3] * v[1, 3] * jac
-            metric.fs[ipsi, jtheta, 6] = dot(v1, v2) * jac
+            jac = equil.rzphi_jac.nodal_derivs.partials[1, ipsi, jtheta]
+            metric_entries!(@view(metric.fs[ipsi, jtheta, 1:6]), v, equil, ipsi, jtheta, fy1, fy2, fy3, jac)
             metric.fs[ipsi, jtheta, 7] = jac
-            metric.fs[ipsi, jtheta, 8] = jac1
+            metric.fs[ipsi, jtheta, 8] = equil.rzphi_jac.nodal_derivs.partials[2, ipsi, jtheta] # ∂J/∂ψ
         end
     end
 
