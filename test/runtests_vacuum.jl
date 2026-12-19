@@ -1,4 +1,5 @@
 using GeneralizedPerturbedEquilibrium: Vacuum
+using QuadGK: quadgk
 using GeneralizedPerturbedEquilibrium.Vacuum: ConformalWall, EllipticalWall, DeeWall, ModDeeWall, FileWall
 
 @testset "Vacuum.jl Unit Tests" begin
@@ -113,8 +114,8 @@ using GeneralizedPerturbedEquilibrium.Vacuum: ConformalWall, EllipticalWall, Dee
             _circle_inputs(mtheta) = VacuumInput(;
                 mtheta_in=mtheta,
                 nzeta_in=1,
-                x=1.7 .+ 0.3 .* cos.(range(0, 2π; length=mtheta)),
-                z=0.3 .* sin.(range(0, 2π; length=mtheta)),
+                x=1.7 .+ 0.3 .* cos.(range(0, 2π; length=mtheta + 1)[1:mtheta]),
+                z=0.3 .* sin.(range(0, 2π; length=mtheta + 1)[1:mtheta]),
                 ν=zeros(mtheta),
                 mtheta=mtheta,
                 nzeta=1
@@ -195,8 +196,8 @@ using GeneralizedPerturbedEquilibrium.Vacuum: ConformalWall, EllipticalWall, Dee
                     VacuumInput(;
                         mtheta_in=16,
                         nzeta_in=1,
-                        x=0.05 .+ 0.03 .* cos.(range(0, 2π; length=16)),
-                        z=0.03 .* sin.(range(0, 2π; length=16)),
+                        x=0.05 .+ 0.03 .* cos.(range(0, 2π; length=17)[1:16]),
+                        z=0.03 .* sin.(range(0, 2π; length=17)[1:16]),
                         ν=zeros(16),
                         mtheta=16,
                         nzeta=1
@@ -374,8 +375,8 @@ using GeneralizedPerturbedEquilibrium.Vacuum: ConformalWall, EllipticalWall, Dee
             _make_inputs(; mtheta=128, mtheta_eq=17, m_modes=1:2, n_modes=[1]) = VacuumInput(;
                 mtheta_in=mtheta_eq,
                 nzeta_in=1,
-                x=collect(1.7 .+ 0.3 .* cos.(range(0, 2π; length=mtheta_eq))),
-                z=collect(0.3 .* sin.(range(0, 2π; length=mtheta_eq))),
+                x=collect(1.7 .+ 0.3 .* cos.(2π .* (0:(mtheta_eq-1)) ./ mtheta_eq)),
+                z=collect(0.3 .* sin.(2π .* (0:(mtheta_eq-1)) ./ mtheta_eq)),
                 ν=zeros(mtheta_eq),
                 m_modes=collect(Int, m_modes),
                 n_modes=collect(Int, n_modes),
@@ -432,6 +433,61 @@ using GeneralizedPerturbedEquilibrium.Vacuum: ConformalWall, EllipticalWall, Dee
                 @test !isapprox(plasma_pts[:, 1], wall_pts[:, 1])
                 @test !isapprox(plasma_pts[:, 3], wall_pts[:, 3])
                 @test isapprox(wv, wv', rtol=1e-12)
+            end
+
+            @testset "close wall: near plasma–wall pairs found by distance" begin
+                # Shaped plasma, conformal wall 0.3 node spacings off at M = 128 (the old index-anchored panels erred by
+                # O(1) on misaligned nodes). Wall offset along the analytic normal, so every node placement is the same curve.
+                M, ms = 128, collect(-6:6)
+                p(θ) = (1.7 + 0.6cos(θ + 0.41sin(θ)), 1.08sin(θ))
+                dp(θ) = (-0.6sin(θ + 0.41sin(θ)) * (1 + 0.41cos(θ)), 1.08cos(θ))
+                function wallpt(θ, g)
+                    d = dp(θ)
+                    J = hypot(d...)
+                    return (p(θ)[1] + g * d[2] / J, p(θ)[2] - g * d[1] / J)
+                end
+                θ = 2π .* (0:(M-1)) ./ M
+                g = 0.3 * sum(t -> hypot(dp(t)...), θ) * 2π / M / M
+                inputs = VacuumInput(; x=first.(p.(θ)), z=last.(p.(θ)), ν=zeros(M), mtheta_in=M, m_modes=ms, n_modes=[1], mtheta=M)
+                # No non-Hermitian warning: the solve itself is accurate, not just symmetrized
+                wv_of(u; ea=false) =
+                    mktemp() do path, io
+                        println(io, M, "\n1.7\ni R Z")
+                        foreach(((k, t),) -> println(io, k, " ", join(wallpt(t, g), " ")), enumerate(u))
+                        close(io)
+                        @test_logs min_level = Base.CoreLogging.Warn compute_vacuum_response(inputs, FileWall(; file=path, equal_arc_wall=ea)).wv
+                    end
+                wvs = [wv_of(θ), wv_of(θ .+ π / M), wv_of(θ .+ 0.3 .* sin.(θ)), wv_of(θ; ea=true)]
+                for w in wvs[2:end]
+                    @test norm(w - wvs[1]) < 3e-5 * norm(wvs[1])
+                end
+
+                # The wall is checked against the plasma when built: a crossing throws, a gap under a tenth of a cell warns
+                wall_of(gap) =
+                    mktemp() do path, io
+                        println(io, M, "\n1.7\ni R Z")
+                        foreach(((k, t),) -> println(io, k, " ", join(wallpt(t, gap), " ")), enumerate(θ))
+                        close(io)
+                        Vacuum.WallGeometry(inputs, PlasmaGeometry(inputs), FileWall(; file=path, equal_arc_wall=false))
+                    end
+                @test_throws ArgumentError wall_of(-g)
+                @test_logs (:warn, r"tenth of a cell") wall_of(g / 100)
+
+                # One near row against direct adaptive quadrature of the same kernel; (σ, res) are the normal sign and
+                # Gauss's-law diagonal residue applied at the end of `compute_2D_kernel_matrices!`
+                P = PlasmaGeometry(inputs.x, inputs.z, zeros(M))
+                W = Vacuum.WallGeometry(false, first.(wallpt.(θ .+ π / M, g)), last.(wallpt.(θ .+ π / M, g)))
+                χ(t) = cos(3t) + 0.5sin(t)
+                for (obs, src, σ, res) in ((P, W, -1, -2.0), (W, P, 1, 0.0))
+                    grad, green_mat = zeros(2M, 2M), zeros(M, M)
+                    Vacuum.compute_2D_kernel_matrices!(grad, green_mat, obs, src, 1)
+                    rows, cols = obs isa PlasmaGeometry ? (1:M) : ((M+1):2M), src isa PlasmaGeometry ? (1:M) : ((M+1):2M)
+                    j = 5
+                    kern(t) = Vacuum.green(obs.x[j], obs.z[j], Vacuum.curve_point(src, t)..., 1; pn_cache=Vacuum.get_pn_quad_cache(1))
+                    I = quadgk(t -> (k = kern(t); [k[2] * χ(t), k[3], k[1] * χ(t)]), range(0, 2π, 65)...; rtol=1e-12)[1]
+                    @test grad[rows, cols][j, :]' * χ.(θ) ≈ σ * (I[1] - χ(θ[j]) * I[2]) + res * χ(θ[j]) rtol = 1e-5
+                    src isa PlasmaGeometry && @test green_mat[j, :]' * χ.(θ) ≈ I[3] / 2π rtol = 1e-5
+                end
             end
 
             @testset "edge: single poloidal mode mpert=1" begin
@@ -543,13 +599,12 @@ using GeneralizedPerturbedEquilibrium.Vacuum: ConformalWall, EllipticalWall, Dee
     end
 
     # 3D vacuum: nzeta > 1, full (m,n) coupling, PlasmaGeometry3D, WallGeometry3D
-    # Kernel requires mtheta, nzeta >= PATCH_DIM (23 for default PATCH_RAD=11)
     @testset "Vacuum.jl (3D)" begin
         _make_3d_inputs(; mtheta=32, mtheta_eq=17, m_modes=1:2, n_modes=0:1, nzeta=32) = VacuumInput(;
             mtheta_in=mtheta_eq,
             nzeta_in=1,
-            x=collect(1.7 .+ 0.3 .* cos.(range(0, 2π; length=mtheta_eq))),
-            z=collect(0.3 .* sin.(range(0, 2π; length=mtheta_eq))),
+            x=collect(1.7 .+ 0.3 .* cos.(range(0, 2π; length=mtheta_eq + 1)[1:mtheta_eq])),
+            z=collect(0.3 .* sin.(range(0, 2π; length=mtheta_eq + 1)[1:mtheta_eq])),
             ν=zeros(mtheta_eq),
             m_modes=collect(Int, m_modes),
             n_modes=collect(Int, n_modes),
@@ -559,8 +614,8 @@ using GeneralizedPerturbedEquilibrium.Vacuum: ConformalWall, EllipticalWall, Dee
 
         # Helper: simple nonaxisymmetric (3D) plasma boundary built from SFL-style (θ, ζ) coordinates.
         _make_3d_nonaxis_inputs(; mtheta=24, nzeta=24, mtheta_in=12, nzeta_in=12, mpert=2, nlow=0, npert=2) = begin
-            θ_in = range(0, 2π; length=mtheta_in)
-            ζ_in = range(0, 2π; length=nzeta_in)
+            θ_in = range(; start=0, length=mtheta_in, step=2π / mtheta_in)
+            ζ_in = range(; start=0, length=nzeta_in, step=2π / nzeta_in)
 
             X = zeros(mtheta_in, nzeta_in)
             Y = zeros(mtheta_in, nzeta_in)
@@ -753,7 +808,7 @@ using GeneralizedPerturbedEquilibrium.Vacuum: ConformalWall, EllipticalWall, Dee
             @test_throws ErrorException GeneralizedPerturbedEquilibrium.Vacuum.WallGeometry3D(
                 folded,
                 GeneralizedPerturbedEquilibrium.Vacuum.PlasmaGeometry3D(folded),
-                ConformalWall(; standoff_fraction=0.2, equal_arc_wall=false)
+                ConformalWall(; standoff_fraction=10.0, equal_arc_wall=false)
             )
         end
 
@@ -881,6 +936,43 @@ using GeneralizedPerturbedEquilibrium.Vacuum: ConformalWall, EllipticalWall, Dee
             @test norm(imag.(r3d.I_v) - imag.(r2d.I_v)) < norm(imag.(r3d.I_v) + imag.(r2d.I_v))
         end
 
+        # Plasma–wall rows take a polar patch centred at the closest source point, with sinh-mapped radial nodes that resolve
+        # the kernel peak over the gap (here 0.16 toroidal spacings), so the wall's node placement does not matter.
+        @testset "close wall: 3D plasma–wall rows centred at the closest point" begin
+            M, nz = 32, 32
+            p(θ) = (1.7 + 0.6cos(θ + 0.41sin(θ)), 1.08sin(θ))
+            dp(θ) = (-0.6sin(θ + 0.41sin(θ)) * (1 + 0.41cos(θ)), 1.08cos(θ))
+            θ = 2π .* (0:(M-1)) ./ M
+            function make(M, nzeta)
+                t = 2π .* (0:(M-1)) ./ M
+                return VacuumInput(; x=first.(p.(t)), z=last.(p.(t)), ν=zeros(M), mtheta_in=M, m_modes=collect(-4:4), n_modes=[1], mtheta=M, nzeta)
+            end
+            wall = ConformalWall(; standoff_fraction=0.1, equal_arc_wall=false)
+            wv2d = compute_vacuum_response(make(512, 1), wall).wv
+            @test norm(compute_vacuum_response(make(M, nz), wall).wv - wv2d) / norm(wv2d) < 3e-3
+
+            # Same wall curve on aligned and half-node-shifted nodes: rows applied to one smooth density agree
+            P = Vacuum.PlasmaGeometry3D(make(M, nz))
+            g = 0.3 * sum(t -> hypot(dp(t)...), θ) * 2π / M / M
+            wallpt(t) = (d = dp(t); J = hypot(d...); (p(t)[1] + g * d[2] / J, p(t)[2] - g * d[1] / J))
+            function revolve(shift)
+                r, rθ, rζ, n = (zeros(M * nz, 3) for _ in 1:4)
+                for j in 1:nz, i in 1:M
+                    k, t, ζ = i + M * (j - 1), θ[i] + shift, 2π * (j - 1) / nz
+                    (R, Z), (Rp, Zp) = wallpt(t), (wallpt(t + 1e-6) .- wallpt(t - 1e-6)) ./ 2e-6
+                    r[k, :], rθ[k, :], rζ[k, :] = [R * cos(ζ), R * sin(ζ), Z], [Rp * cos(ζ), Rp * sin(ζ), Zp], [-R * sin(ζ), R * cos(ζ), 0]
+                    n[k, :] = cross(rθ[k, :], rζ[k, :])
+                end
+                return Vacuum.WallGeometry3D(false, M, nz, r, rθ, rζ, n, 1)
+            end
+            rows = map((0.0, π / M)) do shift
+                G, S = [zeros(2M * nz, 2M * nz)], [zeros(2M * nz, M * nz)]
+                Vacuum.compute_3D_kernel_matrices!(G, S, P, revolve(shift), M ÷ 3, 16, 11, [1.0])
+                G[1][1:(M*nz), (M*nz+1):end] * vec([cos(θ[i] + shift) * cos(2π * (j - 1) / nz) for i in 1:M, j in 1:nz])
+            end
+            @test maximum(abs, rows[1] - rows[2]) < 1e-4 * maximum(abs, rows[1])
+        end
+
         # ν enters the 3D path only through the geometry (ϕ = ζ + ν) and the 2D path only through the basis (ζ = -ν at ϕ = 0),
         # so the two agree only if both use the same relation. Negating ν in 2D alone misses by O(0.1).
         @testset "2D and 3D paths agree for a nonzero ν" begin
@@ -944,8 +1036,8 @@ using GeneralizedPerturbedEquilibrium.Vacuum: ConformalWall, EllipticalWall, Dee
         @testset "compute_vacuum_response 3D conformal wall on a non-axisymmetric boundary" begin
             # The "3D conformal wall" testset above uses _make_3d_inputs (nzeta_in = 1), so it exercises the
             # revolved branch. This is the only response-level coverage of the offset branch.
-            # a = 2.5 sits above the one-cell resolution floor (1.11 cells) while keeping mtheta, nzeta > 23 so
-            # the near-field patch keeps its full PATCH_RAD. On a 24 x 24 grid those two demands cannot be met
+            # a = 2.5 sits above the one-cell resolution floor (1.11 cells) while keeping nzeta large enough
+            # that the near-field patch is not clamped. On a 24 x 24 grid those two demands cannot be met
             # by a close wall: h_ζ ~ 2π R0 / nzeta is 0.45 m here.
             inputs = _make_3d_periodic_inputs(; mtheta=24, nzeta=24)
             settings = ConformalWall(; standoff_fraction=2.5, equal_arc_wall=false)
@@ -958,12 +1050,10 @@ using GeneralizedPerturbedEquilibrium.Vacuum: ConformalWall, EllipticalWall, Dee
             # or an offset built on the wrong side, which finiteness and Hermiticity both pass.
             @test real(wv[1, 1]) > real(compute_vacuum_response(inputs, nothing).wv[1, 1])
 
-            # This configuration clears the one-cell floor, so it draws no sub-cell or near-fold warning
-            @test_logs min_level = Base.CoreLogging.Warn GeneralizedPerturbedEquilibrium.Vacuum.WallGeometry3D(
-                inputs,
-                GeneralizedPerturbedEquilibrium.Vacuum.PlasmaGeometry3D(inputs),
-                settings
-            )
+            # This configuration clears the one-cell floor, so the wall draws no sub-cell or near-fold warning.
+            # The plasma is built outside the check: its 24 x 24 grid is anisotropic and warns about that.
+            plasma = GeneralizedPerturbedEquilibrium.Vacuum.PlasmaGeometry3D(inputs)
+            @test_logs min_level = Base.CoreLogging.Warn GeneralizedPerturbedEquilibrium.Vacuum.WallGeometry3D(inputs, plasma, settings)
         end
 
         # Field-periodic (layer-2) reduction: an nfp-periodic boundary makes the boundary-integral
@@ -989,7 +1079,7 @@ using GeneralizedPerturbedEquilibrium.Vacuum: ConformalWall, EllipticalWall, Dee
                 return vec(X), vec(Y), vec(Z)
             end
 
-            mtheta, nzeta_p, nfp = 24, 8, 3        # full torus nzeta = 24 ≥ PATCH_DIM (23)
+            mtheta, nzeta_p, nfp = 24, 8, 3        # full torus nzeta = 24 ≥ the 17-point patch
             m_modes = collect(-1:1)
             n_modes = [1, 2, 3, 4]                 # residues {1, 2, 0, 1} mod nfp exercise grouping
             Xp, Yp, Zp = _make_periodic_period(; mtheta=mtheta, nzeta_p=nzeta_p, nfp=nfp)
@@ -1134,14 +1224,15 @@ using GeneralizedPerturbedEquilibrium.Vacuum: ConformalWall, EllipticalWall, Dee
                 ω = ComplexF64[cis(-2π * (k * d) / nfp) for d in 0:(nfp-1)]
                 phases = GeneralizedPerturbedEquilibrium.Vacuum.is_self_conjugate(k, nfp) ? round.(real.(ω)) : ω
                 T = eltype(phases)
+                patch_rad = min(11, (plas.nzeta - 1) ÷ 2)   # the nfp = 1, 2 grids are narrower than 23 points
                 D_k = [zeros(T, nfp_pts, nfp_pts)]
                 S_k = [zeros(T, nfp_pts, nfp_pts)]
-                GeneralizedPerturbedEquilibrium.Vacuum.compute_3D_kernel_matrices!(D_k, S_k, plas, plas, 11, 20, 5, phases, nothing)
+                GeneralizedPerturbedEquilibrium.Vacuum.compute_3D_kernel_matrices!(D_k, S_k, plas, plas, patch_rad, 20, 5, phases, nothing)
 
                 sym_basis = GeneralizedPerturbedEquilibrium.Vacuum.StellSymBasis(mirror, mtheta, k, nfp)
                 Ds = [zeros(Float64, sz, sz) for sz in sym_basis.block_sizes]
                 Ss = [zeros(Float64, sz, sz) for sz in sym_basis.block_sizes]
-                GeneralizedPerturbedEquilibrium.Vacuum.compute_3D_kernel_matrices!(Ds, Ss, plas, plas, 11, 20, 5, phases, sym_basis)
+                GeneralizedPerturbedEquilibrium.Vacuum.compute_3D_kernel_matrices!(Ds, Ss, plas, plas, patch_rad, 20, 5, phases, sym_basis)
 
                 Us = _basis_U(sym_basis)
                 for (b, U) in enumerate(Us)
@@ -1170,7 +1261,8 @@ using GeneralizedPerturbedEquilibrium.Vacuum: ConformalWall, EllipticalWall, Dee
         end
 
         @testset "Kernel3D laplace_kernel" begin
-            G, K = GeneralizedPerturbedEquilibrium.Vacuum.laplace_kernel(1.0, 0.0, 0.0, 2.0, 0.0, 0.0, 1.0, 0.0, 0.0)
+            SV = GeneralizedPerturbedEquilibrium.Vacuum.SVector
+            G, K = GeneralizedPerturbedEquilibrium.Vacuum.laplace_kernel(SV(1.0, 0.0, 0.0), SV(2.0, 0.0, 0.0), SV(1.0, 0.0, 0.0))
             # Kernel returns 1/|r_obs - r_src| (4π factor applied elsewhere in BIE)
             dist = sqrt((2.0 - 1.0)^2 + 0 + 0)
             @test isapprox(G, 1.0 / dist)
@@ -1179,29 +1271,55 @@ using GeneralizedPerturbedEquilibrium.Vacuum: ConformalWall, EllipticalWall, Dee
             @test isfinite(K)
         end
 
-        @testset "Kernel3D get_singular_quadrature" begin
-            quad = GeneralizedPerturbedEquilibrium.Vacuum.get_singular_quadrature(3, 8, 5)
-            @test quad.PATCH_RAD == 3
-            @test quad.RAD_DIM == 8
-            @test quad.INTERP_ORDER == 5
-            @test quad.PATCH_DIM == 2 * 3 + 1
-            # Cached: second call returns same object
-            quad2 = GeneralizedPerturbedEquilibrium.Vacuum.get_singular_quadrature(3, 8, 5)
-            @test quad === quad2
-        end
-
         @testset "Kernel3D extract_patch!" begin
-            # 4×4 grid (npol=4, ntor=4), PATCH_DIM=3, center at (2,2); data is (16, 3)
-            data = zeros(16, 3)
-            data[:, 1] .= 1.0:16.0
-            data[:, 2] .= 1.0
-            data[:, 3] .= 0.0
-            patch_out = zeros(3, 3, 3)
+            # 4×4 grid (npol=4, ntor=4), PATCH_DIM=3, center at (2,2)
+            data = collect(1.0:16.0)
+            patch_out = zeros(3, 3)
             GeneralizedPerturbedEquilibrium.Vacuum.extract_patch!(patch_out, data, 2, 2, 4, 4, 3)
             # Center of patch should be data at (2,2) = index 2+4*(2-1)=6
-            @test isapprox(patch_out[2, 2, 1], 6.0)
-            @test all(isfinite, patch_out)
-            @test size(patch_out) == (3, 3, 3)
+            @test patch_out[2, 2] == 6.0
+            @test patch_out[1, 1] == 1.0
+            # Periodic wrap: centered at (1,1), corner (0,0) wraps to (4,4) = 16
+            GeneralizedPerturbedEquilibrium.Vacuum.extract_patch!(patch_out, data, 1, 1, 4, 4, 3)
+            @test patch_out[1, 1] == 16.0
+        end
+
+        @testset "singular_quadrature_params clamps the patch to the toroidal grid" begin
+            VAC = GeneralizedPerturbedEquilibrium.Vacuum
+            @test (@test_logs VAC.singular_quadrature_params(48, 33, 1)) == (16, 24, 11)
+            @test (@test_logs (:warn, r"at least 33 per field period") VAC.singular_quadrature_params(48, 24, 1)) == (11, 24, 11)
+            # nzeta counts one field period: 7 × 5 = 35 full-torus points hold the 33-point patch, 6 × 5 = 30 do not
+            @test (@test_logs VAC.singular_quadrature_params(48, 7, 5)) == (16, 24, 11)
+            @test (@test_logs (:warn, r"at least 7 per field period") VAC.singular_quadrature_params(48, 6, 5)) == (14, 24, 11)
+        end
+
+        @testset "Kernel3D manufactured exterior solution converges at high order" begin
+            # χ from point charges inside a rotating ellipse is harmonic outside it, so K χ = G b with b = ∇χ · n on the
+            # surface's own (area-weighted) normals, which the kernel uses; solving for χ measures the kernel's error.
+            VAC = GeneralizedPerturbedEquilibrium.Vacuum
+            function surf(θ, φ)
+                R = 1 + 0.3cos(θ) + 0.06cos(θ - 3φ)
+                return [R * cos(φ), R * sin(φ), 0.35sin(θ) - 0.06sin(θ - 3φ)]
+            end
+            charges = [([cos(a), sin(a), z], q) for (a, z, q) in ((0.3, 0.05, 1.0), (2.1, -0.04, -0.7), (4.0, 0.0, 0.5))]
+            χ(x) = sum(q / norm(x - y) for (y, q) in charges)
+            ∇χ(x) = -sum(q * (x - y) / norm(x - y)^3 for (y, q) in charges)
+            function manufactured_error(mt)
+                nz = 3mt
+                pts = [surf(2π * (i - 1) / mt, 2π * (j - 1) / nz) for j in 1:nz for i in 1:mt]
+                inp = VacuumInput(; x=getindex.(pts, 1), y=getindex.(pts, 2), z=getindex.(pts, 3), mtheta_in=mt, nzeta_in=nz,
+                    m_modes=[0], n_modes=[0], mtheta=mt, nzeta=nz, nfp=1)
+                plasma = VAC.PlasmaGeometry3D(VAC.expand_field_periods(inp))
+                K, G = [zeros(mt * nz, mt * nz)], [zeros(mt * nz, mt * nz)]
+                VAC.compute_3D_kernel_matrices!(K, G, plasma, plasma, VAC.singular_quadrature_params(mt, nz, 1)..., [1.0])
+                x = [χ(plasma.r[k, :]) for k in axes(plasma.r, 1)]
+                b = [dot(∇χ(plasma.r[k, :]), plasma.normal[k, :]) for k in axes(plasma.r, 1)]
+                return norm(K[1] \ (G[1] * b) - x) / norm(x)
+            end
+            e16, e32 = manufactured_error(16), manufactured_error(32)
+            @test e16 < 1e-3
+            @test e32 < 5e-6
+            @test e32 < 1e-2 * e16   # faster than h⁶
         end
     end
 
@@ -1210,14 +1328,11 @@ using GeneralizedPerturbedEquilibrium.Vacuum: ConformalWall, EllipticalWall, Dee
         VAC = GeneralizedPerturbedEquilibrium.Vacuum
         KF = GeneralizedPerturbedEquilibrium.KineticForces
         VAC.get_pn_quad_cache(3)
-        VAC.get_singular_quadrature(3, 8, 5)
         KF._quadrature_weights(8)
         @test !isempty(VAC._PN_CACHE)
-        @test VAC.SINGULAR_QUAD_CACHE[] !== nothing
         @test !isempty(KF._QUAD_WEIGHTS)
         @test VAC.reset_caches!() === nothing
         @test isempty(VAC._PN_CACHE)
-        @test VAC.SINGULAR_QUAD_CACHE[] === nothing
         @test KF.reset_caches!() === nothing
         @test isempty(KF._QUAD_WEIGHTS)
     end

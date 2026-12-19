@@ -11,16 +11,10 @@ function evaluate_stability_criterion!(odet::OdeState, profiles::Equilibrium.Pro
     nonherm = fill(false, odet.step)
     nneg = zeros(Int, odet.step)
     # The criterion of each stored state is independent of the others.
-    nblas = BLAS.get_num_threads()
-    BLAS.set_num_threads(1)
-    try
-        Threads.@threads for istep in 1:odet.step
-            crit, nonherm[istep] = compute_smallest_eigenvalue(@view odet.u_store[:, :, :, istep])
-            odet.crit_store[istep] = crit * profiles.dVdpsi_spline(odet.psi_store[istep])^2
-            nneg[istep] = count_negative_wp_inverse(@view odet.u_store[:, :, :, istep])
-        end
-    finally
-        BLAS.set_num_threads(nblas)
+    Utilities.@gpec_threads for istep in 1:odet.step
+        crit, nonherm[istep] = compute_smallest_eigenvalue(@view odet.u_store[:, :, :, istep])
+        odet.crit_store[istep] = crit * profiles.dVdpsi_spline(odet.psi_store[istep])^2
+        nneg[istep] = count_negative_wp_inverse(@view odet.u_store[:, :, :, istep])
     end
     nzero = 0
     for istep in 2:odet.step

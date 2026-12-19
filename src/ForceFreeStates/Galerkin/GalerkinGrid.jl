@@ -78,8 +78,9 @@ function gal_make_grid!(intvl::GalInterval, ising::Int, msing::Int, sings::Vecto
             cells[ix].extra = GAL_SIDE_RIGHT
         end
         ix_ext2 = max(cutoff + 2, 3)   # Fortran loop-exit value of ix (gal.f)
-        (ix_ext2 > nx || cells[ix_ext2].etype != GCT_NONE) &&
-            error("gal_make_grid: too many elements include the big solution (right side)")
+        # The edge cell's rows hold the boundary condition, so in the last interval the big-solution source stops short of it.
+        (ix_ext2 > (ising == msing ? nx - 1 : nx) || cells[ix_ext2].etype != GCT_NONE) &&
+            error("gal_make_grid: too many elements include the big solution (right side): raise [Galerkin] nx above cutoff + 2")
         cells[ix_ext2].etype = GCT_EXT2
         cells[ix_ext2].extra = GAL_SIDE_RIGHT
     end
@@ -110,8 +111,9 @@ function gal_make_grid!(intvl::GalInterval, ising::Int, msing::Int, sings::Vecto
             cells[ix].extra = GAL_SIDE_LEFT
         end
         ix_ext2 = min(nx - cutoff - 1, nx - 2)   # Fortran loop-exit value of ix (gal.f)
-        (ix_ext2 < 1 || cells[ix_ext2].etype != GCT_NONE) &&
-            error("gal_make_grid: too many elements include the big solution (left side)")
+        # Likewise the axis cell in the first interval.
+        (ix_ext2 < (ising == 0 ? 2 : 1) || cells[ix_ext2].etype != GCT_NONE) &&
+            error("gal_make_grid: too many elements include the big solution (left side): raise [Galerkin] nx above cutoff + 2")
         cells[ix_ext2].etype = GCT_EXT2
         cells[ix_ext2].extra = GAL_SIDE_LEFT
     end

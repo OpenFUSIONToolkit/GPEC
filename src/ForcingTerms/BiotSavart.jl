@@ -225,7 +225,7 @@ function compute_biot_savart_boundary!(
         obs_y[i] = obs_R[i] * sp
     end
 
-    Threads.@threads for i in 1:nobs
+    Utilities.@gpec_threads for i in 1:nobs
         @inbounds begin
             ox = obs_x[i]
             oy = obs_y[i]

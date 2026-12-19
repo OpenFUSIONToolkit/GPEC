@@ -1,5 +1,6 @@
 using Statistics
 using TOML
+using Printf
 
 @testset "Equilibrium Unit Tests" begin
 
@@ -80,6 +81,28 @@ using TOML
         B_nodes = plasma_eq_inversion.eqfun_B.nodal_derivs.partials[1, :, :]
         @test all(isfinite, B_nodes)
         @test all(>(0), B_nodes)
+    end
+
+    @testset "efit_by_inversion keeps the g-file's B_t and I_p signs" begin
+        # A DIII-D-like g-file with B_t < 0, and a copy with I_p flipped (header line 4 starts with the current)
+        gfile = joinpath(@__DIR__, "..", "examples", "DIIID-like_ideal_example", "TkMkr_D3Dlike_Hmode.geqdsk")
+        flipped = tempname() * ".geqdsk"
+        open(flipped, "w") do io
+            for (i, l) in enumerate(readlines(gfile))
+                i == 4 && (l = @sprintf("%16.9E", -parse(Float64, strip(l[1:16]))) * l[17:end])
+                println(io, l)
+            end
+        end
+        function signs(path, eq_type)
+            config = GeneralizedPerturbedEquilibrium.Equilibrium.EquilibriumConfig(; eq_filename=path, eq_type, jac_type="hamada",
+                grid_type="core_edge_packed", psilow=0.01, psihigh=0.99, mpsi=32, mtheta=64)
+            params = GeneralizedPerturbedEquilibrium.Equilibrium.PlasmaEquilibrium(config).params
+            return (params.bt_sign, params.ip_sign)
+        end
+        for (path, expected) in ((gfile, (-1, 1)), (flipped, (-1, -1)))
+            @test signs(path, "efit") == expected
+            @test signs(path, "efit_by_inversion") == expected
+        end
     end
 
     @testset "Round-trip check sees inter-knot ringing" begin
@@ -230,6 +253,10 @@ using TOML
         @test_throws r"unknown section \[Galerkn\]" GPEC.parse_deck(with(d -> d["Galerkn"] = Dict{String,Any}()), template)
         @test_throws r"`nn_low` \(set nn = n" GPEC.parse_deck(with(d -> d["ForceFreeStates"]["nn_low"] = 1), template)
         @test_throws r"`gal_nx` \(moved to \[Galerkin\] as nx\)" GPEC.parse_deck(with(d -> d["ForceFreeStates"]["gal_nx"] = 32), template)
+        @test_throws r"`rpec_flag` \(removed: Δ_EF is always computed\)" GPEC.parse_deck(with(d -> d["Galerkin"] = Dict{String,Any}("rpec_flag" => true)), template)
+        @test_throws r"`error_field_response` \(removed: Δ_EF is always computed\)" GPEC.parse_deck(
+            with(d -> d["Galerkin"] = Dict{String,Any}("error_field_response" => true)), template)
+        @test_throws r"\[Match\] sets keys that moved: `ideal`" GPEC.parse_deck(with(d -> d["Match"] = Dict{String,Any}("ideal" => true)), template)
         @test_throws r"\[DEBUG\] is retired" GPEC.parse_deck(with(d -> d["DEBUG"] = Dict{String,Any}()), template)
         @test_throws r"\[Riccati\] is set but \[ForceFreeStates\] integrator = \"Forward\"" GPEC.parse_deck(with(d -> d["Riccati"] = Dict{String,Any}()), template)
         @test_throws r"\[GGJ\] is set but neither" GPEC.parse_deck(with(d -> d["GGJ"] = Dict{String,Any}()), template)
@@ -606,9 +633,9 @@ using TOML
             sq = dri.sq_in
             psi = dri.psi_in
 
-            # Spline types (using native FastInterpolations)
+            # Spline / analytic flux map types
             @test sq isa GeneralizedPerturbedEquilibrium.FastInterpolations.CubicSeriesInterpolant
-            @test psi isa GeneralizedPerturbedEquilibrium.FastInterpolations.CubicInterpolantND
+            @test psi isa GeneralizedPerturbedEquilibrium.Equilibrium.SolovevPsiMap
 
             # Domain monotonicity (coordinates are accessed via different paths)
             @test issorted(sq.cache.x)
@@ -618,8 +645,16 @@ using TOML
             @test psi.grids[1] == dri.psi_in_xs
             @test psi.grids[2] == dri.psi_in_ys
 
-            # Check that psi values are finite (stored in nodal_derivs.partials)
-            @test all(isfinite, psi.nodal_derivs.partials)
+            # Check that analytic psi values are finite on the reference grid
+            @test all(isfinite, GeneralizedPerturbedEquilibrium.Equilibrium._psi_nodal_grid(psi, dri.psi_in_xs, dri.psi_in_ys))
+            # The analytic map's derivatives match finite differences of its value, and Δ*ψ = ψ_RR - ψ_R/R + ψ_ZZ
+            # is proportional to R² (Solov'ev: constant p′, F′ = 0), i.e. ψ solves Grad–Shafranov exactly.
+            DerivOp = GeneralizedPerturbedEquilibrium.Equilibrium.DerivOp
+            p1, p2, h = (1.82, 0.11), (1.55, -0.19), 1e-5
+            @test isapprox(psi(p1; deriv=DerivOp(1, 0)), (psi((p1[1] + h, p1[2])) - psi((p1[1] - h, p1[2]))) / 2h; rtol=1e-7)
+            @test isapprox(psi(p1; deriv=DerivOp(0, 1)), (psi((p1[1], p1[2] + h)) - psi((p1[1], p1[2] - h))) / 2h; rtol=1e-7)
+            gs(p) = (psi(p; deriv=DerivOp(2, 0)) - psi(p; deriv=DerivOp(1, 0)) / p[1] + psi(p; deriv=DerivOp(0, 2))) / p[1]^2
+            @test isapprox(gs(p1), gs(p2); rtol=1e-12)
         end
 
         @testset "sol_run 2D psi field properties" begin
@@ -628,11 +663,9 @@ using TOML
             psi = dri.psi_in
 
             # Check psi symmetry in z (Solovev equilibrium should be up-down symmetric)
-            # nodal_derivs.partials[1, :, :] contains function values on the (R,Z) grid
-            # partials[deriv_idx, r_idx, z_idx] where deriv_idx=1 is the function value
-            partials = psi.nodal_derivs.partials
-            vals_top = partials[1, :, end]      # z = zmax
-            vals_bottom = partials[1, :, 1]     # z = zmin
+            psi_grid = GeneralizedPerturbedEquilibrium.Equilibrium._psi_nodal_grid(psi, dri.psi_in_xs, dri.psi_in_ys)
+            vals_top = psi_grid[:, end]      # z = zmax
+            vals_bottom = psi_grid[:, 1]     # z = zmin
             @test all(abs.(vals_top .- vals_bottom) .< 1e-12)  # nearly symmetric about z=0
         end
 
@@ -685,6 +718,16 @@ using TOML
             sol_config = Eq.SolovevConfig(64, 64, 64, e, a, r0, q0, 1.0, 1.0, 1.0)
             dri = Eq.sol_run(eq_config, sol_config)
             return Eq.equilibrium_solver(dri)
+        end
+
+        @testset "Solovev flux map is exact, live and replayed" begin
+            eq_config = Eq.EquilibriumConfig(; eq_type="sol", eq_filename="unused", jac_type="pest",
+                grid_type="core_edge_packed", psilow=1e-4, psihigh=0.99, mpsi=32, mtheta=64)
+            pe = Eq.PlasmaEquilibrium(eq_config, Eq.SolovevConfig(64, 64, 64, 1.6, 0.33, 1.0, 1.9, 1.0, 1.0, 1.0))
+            @test pe.flux_map.interp isa Eq.SolovevPsiMap
+            @test pe.flux_map((pe.ro, pe.zo)) ≈ pe.psio rtol = 1e-12
+            replayed = Eq.stored_flux_map(pe.config, nothing, pe.analytic, pe.ro, pe.zo)
+            @test replayed.psi == pe.flux_map.psi
         end
 
         @testset "Elongated Solovev (e=1.6)" begin
