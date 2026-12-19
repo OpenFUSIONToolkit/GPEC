@@ -83,21 +83,23 @@ function metric_band(equil::Equilibrium.PlasmaEquilibrium, ipsi::Int, stride::In
 end
 
 """
-    theta_convergence(equil::PlasmaEquilibrium, mpert::Int) -> (error, order)
+    theta_convergence(equil::PlasmaEquilibrium, mpert::Int; psimax=Inf) -> (error, order)
 
 Relative error that the `N` poloidal knots of `equil` leave in the [`make_metric`](@ref) harmonics below `mpert`, and the order at which
 it falls with `N`, estimated without forming another equilibrium. The knot values of r², the angle offset, ν and the field-line integral do not depend on `N`, only the θ
 splines fit through them do, so [`metric_band`](@ref) on every second and every fourth knot is what grids of `N/2` and `N/4` knots would give. The changes
 from `N/4` to `N/2` and from `N/2` to `N` give the order p, held between 2 and 4 (the cubic splines' `N^-4` once they resolve the
 geometry), and the error at `N` is the second change over 2ᵖ − 1. Each change is measured on the [`probe_surfaces`](@ref), for each
-quantity relative to its largest coefficient, over the harmonics the coarser grid holds.
+quantity relative to its largest coefficient, over the harmonics the coarser grid holds. Only the knots out to the first at or past `psimax`
+are probed, so an equilibrium formed further out than the one it is the choice for does not ask for its sharper outer surfaces.
 """
-function theta_convergence(equil::Equilibrium.PlasmaEquilibrium, mpert::Int)
+function theta_convergence(equil::Equilibrium.PlasmaEquilibrium, mpert::Int; psimax::Real=Inf)
     N = length(equil.rzphi_ys) - 1
     k1, k2 = min(mpert, N ÷ 4), min(mpert, N ÷ 8)
     k2 >= 1 || return Inf, 2.0
     d1, d1low, d2, scale = zeros(8), zeros(8), zeros(8), zeros(8)
-    for ipsi in probe_surfaces(length(equil.rzphi_xs))
+    npsi = min(searchsortedlast(equil.rzphi_xs, psimax) + 1, length(equil.rzphi_xs))
+    for ipsi in probe_surfaces(npsi)
         b1, b2, b4 = metric_band(equil, ipsi, 1, k1), metric_band(equil, ipsi, 2, k1), metric_band(equil, ipsi, 4, k2)
         for q in 1:8
             d1[q] = max(d1[q], maximum(abs, @view(b1[:, q]) .- @view(b2[:, q])))
@@ -120,17 +122,18 @@ The error of [`theta_convergence`](@ref) alone.
 theta_error_estimate(equil::Equilibrium.PlasmaEquilibrium, mpert::Int) = first(theta_convergence(equil, mpert))
 
 """
-    theta_target(equil::PlasmaEquilibrium, mpert::Int) -> Int
+    theta_target(equil::PlasmaEquilibrium, mpert::Int; psimax=Inf) -> Int
 
 Poloidal knot count for `equil` from one [`theta_convergence`](@ref) estimate: the present count `N` doubled until it reaches
 `N (err / tol)^(1/p)` with `tol = config.theta_accuracy` and the measured order p, and at least `4mpert`, capped at `MTHETA_AUTO_MAX`.
-Never below `N`; `N` when `theta_accuracy` is 0. Costs milliseconds and forms no equilibrium.
+Never below `N`; `N` when `theta_accuracy` is 0. Costs milliseconds and forms no equilibrium. `psimax` is the outer flux of the
+equilibrium the count is for, when that ends inside `equil`.
 """
-function theta_target(equil::Equilibrium.PlasmaEquilibrium, mpert::Int)
+function theta_target(equil::Equilibrium.PlasmaEquilibrium, mpert::Int; psimax::Real=Inf)
     N = length(equil.rzphi_ys) - 1
     tol = equil.config.theta_accuracy
     tol > 0 || return N
-    err, order = theta_convergence(equil, mpert)
+    err, order = theta_convergence(equil, mpert; psimax)
     need = isfinite(err) ? N * (err / tol)^(1 / order) : 4.0mpert
     target = N
     while target < max(need, 4mpert) && target < MTHETA_AUTO_MAX
@@ -140,17 +143,18 @@ function theta_target(equil::Equilibrium.PlasmaEquilibrium, mpert::Int)
 end
 
 """
-    report_theta_grid(before::PlasmaEquilibrium, after::PlasmaEquilibrium, mpert::Int)
+    report_theta_grid(before::PlasmaEquilibrium, after::PlasmaEquilibrium, mpert::Int; psimax=Inf)
 
 Log the poloidal knot count [`theta_target`](@ref) chose and the [`theta_error_estimate`](@ref) on both grids, noting a larger start
 when the estimate on the chosen grid is still above `theta_accuracy`, and warn when it is more than `THETA_MISS_FACTOR` times above.
+`psimax` is passed to the estimate on `before`, as in [`theta_target`](@ref).
 """
-function report_theta_grid(before::Equilibrium.PlasmaEquilibrium, after::Equilibrium.PlasmaEquilibrium, mpert::Int)
+function report_theta_grid(before::Equilibrium.PlasmaEquilibrium, after::Equilibrium.PlasmaEquilibrium, mpert::Int; psimax::Real=Inf)
     N, M = length(before.rzphi_ys) - 1, length(after.rzphi_ys) - 1
     tol = after.config.theta_accuracy
     err = theta_error_estimate(after, mpert)
     advice = M >= MTHETA_AUTO_MAX ? "mtheta is capped there, so lower psihigh or loosen theta_accuracy" : "start from mtheta = $(theta_target(after, mpert)) to reach it"
-    @info @sprintf("Automatic θ grid: mtheta %d → %d (metric error estimate %.1e → %.1e)", N, M, theta_error_estimate(before, mpert), err) *
+    @info @sprintf("Automatic θ grid: mtheta %d → %d (metric error estimate %.1e → %.1e)", N, M, first(theta_convergence(before, mpert; psimax)), err) *
           (err > tol ? "; above theta_accuracy, $advice" : "")
     err > THETA_MISS_FACTOR * tol &&
         @warn @sprintf("Automatic θ grid: the metric error estimate %.1e at mtheta = %d is more than %d× theta_accuracy = %.0e; ", err, M, THETA_MISS_FACTOR, tol) * advice

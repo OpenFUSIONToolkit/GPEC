@@ -219,9 +219,9 @@ function maybe_reform_equilibrium(
     psi_edge === nothing || (psi_nodes = psi_edge > psi_nodes[end] ? [psi_nodes[1:(end-1)]; psi_edge] : Equilibrium.truncate_psi_grid(psi_nodes, psi_edge))
     # The second pass also takes the poloidal knot count the automatic θ grid asks for, so that costs no extra formation.
     mlow, mhigh = poloidal_mode_range(intr, ctrl, equil)
-    mtheta = eq_config.theta_accuracy > 0 ? theta_target(equil, mhigh - mlow + 1) : eq_config.mtheta
+    mtheta = eq_config.theta_accuracy > 0 ? theta_target(equil, mhigh - mlow + 1; psimax=psi_nodes[end]) : eq_config.mtheta
     pass1, equil = equil, Equilibrium.reform(equil, psi_nodes; mtheta=mtheta)
-    mtheta > length(pass1.rzphi_ys) - 1 && report_theta_grid(pass1, equil, mhigh - mlow + 1)
+    mtheta > length(pass1.rzphi_ys) - 1 && report_theta_grid(pass1, equil, mhigh - mlow + 1; psimax=psi_nodes[end])
     implied = Equilibrium.implied_knot_count(equil; tau=eq_config.psi_accuracy, kin=kinetic_profiles)
     if implied > 1.5 * (length(psi_nodes) - 1)
         @warn "Two-pass psi grid: refined equilibrium implies $implied knots vs $(length(psi_nodes) - 1) used — " *
