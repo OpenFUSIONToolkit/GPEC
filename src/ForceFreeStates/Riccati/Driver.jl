@@ -149,14 +149,8 @@ end
 # Zero crossings of the solution over all chunks (`chunk_zero_crossings`), across threads.
 function count_zero_crossings(propagators::Vector{ChunkPropagator}, chunks::Vector{IntegrationChunk}, starts::Vector{Matrix{ComplexF64}})
     counts = zeros(Int, length(chunks))
-    nblas = BLAS.get_num_threads()
-    BLAS.set_num_threads(1)
-    try
-        Threads.@threads :greedy for i in eachindex(chunks)
-            counts[i] = chunk_zero_crossings(propagators[i], starts[i], chunks[i].direction)
-        end
-    finally
-        BLAS.set_num_threads(nblas)
+    Utilities.@gpec_threads :greedy for i in eachindex(chunks)
+        counts[i] = chunk_zero_crossings(propagators[i], starts[i], chunks[i].direction)
     end
     return sum(counts)
 end
