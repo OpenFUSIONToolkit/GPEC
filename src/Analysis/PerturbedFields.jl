@@ -6,9 +6,7 @@ R–Z plots of the off-surface magnetic fields in the `PerturbedFields` group of
 """
 module PerturbedFields
 
-using HDF5
-
-using ..Analysis: register!, _require, REASONS, _draw
+using ..Analysis: register!, _require, REASONS, _draw, hdf5_open
 import ...PerturbedEquilibrium: PerturbedField, FieldTargets, harmonics, field_grid, _FIELD_PARTS, _check_parts
 
 const Source = Union{AbstractString,PerturbedField}
@@ -26,7 +24,7 @@ read_perturbed_fields(h5path::AbstractString; parts=nothing) = _read_perturbed_f
 
 function _read_perturbed_fields(h5path::AbstractString, parts, with_singular::Bool)
     isfile(h5path) || throw(ArgumentError("no such file: $h5path"))
-    h5open(h5path, "r") do fid
+    hdf5_open(h5path, "r") do fid
         haskey(fid, PERTURBED_FIELDS_ROOT) ||
             throw(ArgumentError("read_perturbed_fields: $(REASONS[:perturbed_fields])"))
         g, o = fid[PERTURBED_FIELDS_ROOT], fid["$PERTURBED_FIELDS_ROOT/Operator"]
