@@ -53,9 +53,9 @@ specified in the input.
     `refined_psi_grid` + `override_psi_nodes`.
   - `psi_accuracy::Float64` - Target relative accuracy τ of splined profile derivatives for the
     two-pass auto grid (knot count scales as τ^(-1/3))
-  - `mtheta::Int` - Number of poloidal grid points; with `theta_accuracy > 0` the minimum, doubled until the metric converges
-  - `theta_accuracy::Float64` - Relative accuracy target of the poloidal grid. When positive, the force-balance stage doubles
-    `mtheta` until the kept Fourier coefficients of the stability metric change by less than this fraction of their largest value
+  - `mtheta::Int` - Number of poloidal grid points; with `theta_accuracy > 0` the minimum, raised until the metric is accurate enough
+  - `theta_accuracy::Float64` - Relative accuracy target of the poloidal grid. When positive, the force-balance stage raises `mtheta`
+    until the estimated error of the kept Fourier coefficients of the stability metric is below this fraction of their largest value
     (see `ForceFreeStates.resolve_theta_grid`); 0 keeps `mtheta` fixed
   - `newq0::Float64` - Target on-axis safety factor q(0); the q and F profiles are rescaled to
     meet it (0 = use input value); q is positive, so negative values are rejected

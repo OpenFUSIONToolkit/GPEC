@@ -686,7 +686,7 @@ include("display_check.jl")
         end
 
         @testset "automatic poloidal grid" begin
-            # A coarse mtheta that the accuracy target must raise; both paths double it through the same rule.
+            # A coarse mtheta that the accuracy target must raise; both paths raise it through the same rule.
             eq_overrides = Dict{String,Any}("mtheta" => 32, "theta_accuracy" => 1e-6)
             mktempdir() do dir
                 reference = GPEC.main([_stage_deck(dir; eq_overrides=eq_overrides)]).ffs
@@ -698,6 +698,13 @@ include("display_check.jl")
                 @test length(reference.equil.rzphi_ys) > length(coarse.rzphi_ys)
                 @test api.equil.rzphi_ys == reference.equil.rzphi_ys
                 @test api.free_boundary.et[1] ≈ reference.free_boundary.et[1] rtol = 1e-10
+                # The error estimate refits the θ splines through every second knot: that must be the metric of a grid half as fine.
+                half = GPEC.Equilibrium.reform(api.equil, collect(api.equil.rzphi_xs); mtheta=(length(api.equil.rzphi_ys) - 1) ÷ 2)
+                mpert = 8
+                @test all(
+                    isapprox(GPEC.ForceFreeStates.metric_band(api.equil, i, 2, mpert), GPEC.ForceFreeStates.metric_band(half, i, 1, mpert);
+                        rtol=1e-8) for i in (2, length(half.rzphi_xs) ÷ 2, length(half.rzphi_xs))
+                )
             end
         end
 

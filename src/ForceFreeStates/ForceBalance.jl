@@ -154,9 +154,12 @@ function _prepare_solve(prob::ForceBalanceProblem, alg::AbstractIntegrator; verb
 
     resolve_mode_space!(intr, ctrl)
 
-    equil = maybe_reform_equilibrium(equil, intr, ctrl)
-    mlow, mhigh = poloidal_mode_range(intr, ctrl, equil)
-    equil = resolve_theta_grid(equil, mhigh - mlow + 1)
+    if Equilibrium.wants_two_pass(equil.config)
+        equil = maybe_reform_equilibrium(equil, intr, ctrl) # its second pass takes the automatic θ grid too
+    else
+        mlow, mhigh = poloidal_mode_range(intr, ctrl, equil)
+        equil = resolve_theta_grid(equil, mhigh - mlow + 1)
+    end
 
     metric, mats, layer_overlap, km = prepare_force_free_states!(intr, ctrl, equil)
     return ctrl, intr, equil, metric, mats, layer_overlap, km
@@ -214,7 +217,11 @@ function maybe_reform_equilibrium(
         tau=eq_config.psi_accuracy, kin=kinetic_profiles, mandatory=mandatory, pinned=pinned,
         singfac_min=ctrl.singfac_min, n_min=n_min)
     psi_edge === nothing || (psi_nodes = psi_edge > psi_nodes[end] ? [psi_nodes[1:(end-1)]; psi_edge] : Equilibrium.truncate_psi_grid(psi_nodes, psi_edge))
-    equil = Equilibrium.reform(equil, psi_nodes)
+    # The second pass also takes the poloidal knot count the automatic θ grid asks for, so that costs no extra formation.
+    mlow, mhigh = poloidal_mode_range(intr, ctrl, equil)
+    mtheta = theta_target(equil, mhigh - mlow + 1)
+    pass1, equil = equil, Equilibrium.reform(equil, psi_nodes; mtheta=mtheta)
+    mtheta > length(pass1.rzphi_ys) - 1 && report_theta_grid(pass1, equil, mhigh - mlow + 1)
     implied = Equilibrium.implied_knot_count(equil; tau=eq_config.psi_accuracy, kin=kinetic_profiles)
     if implied > 1.5 * (length(psi_nodes) - 1)
         @warn "Two-pass psi grid: refined equilibrium implies $implied knots vs $(length(psi_nodes) - 1) used — " *
