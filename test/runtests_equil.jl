@@ -1,5 +1,6 @@
 using Statistics
 using TOML
+using Printf
 
 @testset "Equilibrium Unit Tests" begin
 
@@ -39,6 +40,26 @@ using TOML
         for kind in ("efit_arclength", "efit_by_inversion")
             @test_throws r"was removed.*eq_type=\"efit\"" GeneralizedPerturbedEquilibrium.Equilibrium.PlasmaEquilibrium(removed(kind))
         end
+    end
+
+    @testset "efit keeps the g-file's B_t and I_p signs" begin
+        # A DIII-D-like g-file with B_t < 0, and a copy with I_p flipped (header line 4 starts with the current)
+        gfile = joinpath(@__DIR__, "..", "examples", "DIIID-like_ideal_example", "TkMkr_D3Dlike_Hmode.geqdsk")
+        flipped = tempname() * ".geqdsk"
+        open(flipped, "w") do io
+            for (i, l) in enumerate(readlines(gfile))
+                i == 4 && (l = @sprintf("%16.9E", -parse(Float64, strip(l[1:16]))) * l[17:end])
+                println(io, l)
+            end
+        end
+        function signs(path)
+            config = GeneralizedPerturbedEquilibrium.Equilibrium.EquilibriumConfig(; eq_filename=path, eq_type="efit", jac_type="hamada",
+                grid_type="core_edge_packed", psilow=0.01, psihigh=0.99, mpsi=32, mtheta=64)
+            params = GeneralizedPerturbedEquilibrium.Equilibrium.PlasmaEquilibrium(config).params
+            return (params.bt_sign, params.ip_sign)
+        end
+        @test signs(gfile) == (-1, 1)
+        @test signs(flipped) == (-1, -1)
     end
 
     @testset "Resolved psihigh" begin
@@ -626,6 +647,16 @@ using TOML
             sol_config = Eq.SolovevConfig(64, 64, 64, e, a, r0, q0, 1.0, 1.0, 1.0)
             dri = Eq.sol_run(eq_config, sol_config)
             return Eq.equilibrium_solver(dri)
+        end
+
+        @testset "Solovev flux map is exact, live and replayed" begin
+            eq_config = Eq.EquilibriumConfig(; eq_type="sol", eq_filename="unused", jac_type="pest",
+                grid_type="core_edge_packed", psilow=1e-4, psihigh=0.99, mpsi=32, mtheta=64)
+            pe = Eq.PlasmaEquilibrium(eq_config, Eq.SolovevConfig(64, 64, 64, 1.6, 0.33, 1.0, 1.9, 1.0, 1.0, 1.0))
+            @test pe.flux_map.interp isa Eq.SolovevPsiMap
+            @test pe.flux_map((pe.ro, pe.zo)) ≈ pe.psio rtol = 1e-12
+            replayed = Eq.stored_flux_map(pe.config, nothing, pe.analytic, pe.ro, pe.zo)
+            @test replayed.psi == pe.flux_map.psi
         end
 
         @testset "Elongated Solovev (e=1.6)" begin

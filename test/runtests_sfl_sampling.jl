@@ -46,18 +46,48 @@ using GeneralizedPerturbedEquilibrium
 
     @testset "EFIT: resampled SFL knots lie on their flux surface" begin
         efit_file = joinpath(@__DIR__, "test_data", "CHEASE_test_data", "EQDSK_COCOS_02")
-        direct = Eq.PlasmaEquilibrium(
+        efit_eq(jac="boozer") = Eq.PlasmaEquilibrium(
             Eq.EquilibriumConfig(; eq_filename=efit_file, eq_type="efit",
-                jac_type="boozer", grid_type="core_edge_packed", psilow=0.01, psihigh=0.994, mpsi=64, mtheta=128)
+                jac_type=jac, grid_type="core_edge_packed", psilow=0.01, psihigh=0.994, mpsi=64, mtheta=128)
         )
+        direct = efit_eq()
+
+        # Equal-arc Jacobian uses Bp in the SFL weight (power_bp = 1) and satisfies ∫₀¹ J dθ = dV/dψ.
+        direct_ea = efit_eq("equal_arc")
+        dVdpsi_err = maximum(eachindex(direct_ea.rzphi_xs)) do i
+            J_avg = sum(@view(direct_ea.rzphi_jac.nodal_derivs.partials[1, i, 1:128])) / 128
+            abs(J_avg - direct_ea.profiles.dVdpsi_spline.y[i]) / abs(direct_ea.profiles.dVdpsi_spline.y[i])
+        end
+        @test dVdpsi_err < 1e-3
+
+        # Resampled SFL knots are projected onto ψ = const along their ray.
+        function knot_err(eq, raw_in)
+            err = 0.0
+            for i in eachindex(eq.rzphi_xs), j in eachindex(eq.rzphi_ys)
+                r = sqrt(eq.rzphi_rsquared.nodal_derivs.partials[1, i, j])
+                eta = 2π * (eq.rzphi_ys[j] + eq.rzphi_offset.nodal_derivs.partials[1, i, j])
+                psi_n = 1 - raw_in.psi_in((eq.ro + r * cos(eta), eq.zo + r * sin(eta))) / raw_in.psio
+                err = max(err, abs(psi_n - eq.rzphi_xs[i]))
+            end
+            return err
+        end
         raw = Eq.read_efit(Eq.EquilibriumConfig(; eq_filename=efit_file, eq_type="efit"))
         Eq.direct_position!(raw)
-        knot_err(eq) = maximum(eachindex(eq.rzphi_xs)) do i
-            maximum(eachindex(eq.rzphi_ys)) do j
-                r, eta = sqrt(eq.rzphi_rsquared.nodal_derivs.partials[1, i, j]), 2π * (eq.rzphi_ys[j] + eq.rzphi_offset.nodal_derivs.partials[1, i, j])
-                abs(1 - raw.psi_in((eq.ro + r * cos(eta), eq.zo + r * sin(eta))) / raw.psio - eq.rzphi_xs[i])
-            end
-        end
-        @test knot_err(direct) < 1e-11
+        @test knot_err(direct, raw) < 1e-11
+
+        # Near-separatrix DIII-D trace at loose flux_surface_rtol = 1e-7 stays on ψ = const.
+        d3d_file = joinpath(@__DIR__, "..", "examples", "DIIID-like_ideal_example", "TkMkr_D3Dlike_Hmode.geqdsk")
+        dir_d3d = Eq.PlasmaEquilibrium(
+            Eq.EquilibriumConfig(; eq_filename=d3d_file, eq_type="efit", jac_type="hamada",
+                grid_type="core_edge_packed", psilow=0.01, psihigh=0.9995, mpsi=32, mtheta=64, flux_surface_rtol=1e-7)
+        )
+        raw_d3d = Eq.read_efit(Eq.EquilibriumConfig(; eq_filename=d3d_file, eq_type="efit"))
+        Eq.direct_position!(raw_d3d)
+        @test knot_err(dir_d3d, raw_d3d) < 1e-11
+
+        # Projection throws rather than returning silently when Newton stalls at a stationary point (∇ψ = 0 at axis).
+        params = Eq.FieldLineDerivParams(dir_d3d.ro, dir_d3d.zo, raw_d3d.psi_in, raw_d3d.sq_in,
+            Eq.FastInterpolations.deriv1(raw_d3d.sq_in), raw_d3d.psio, 0, 0, 0, 0, Eq.DirectBField())
+        @test_throws ErrorException Eq.direct_refine(0.0, 0.0, 0.5 * raw_d3d.psio, params)
     end
 end

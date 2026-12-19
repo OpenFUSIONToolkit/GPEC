@@ -8,7 +8,7 @@ module Equilibrium
 
 using HDF5
 
-using ..Analysis: register!, _require, _draw
+using ..Analysis: register!, _require, _draw, hdf5_open
 import ...Equilibrium: PlasmaEquilibrium
 import ...ForceFreeStates: ForceFreeStatesResult, _find_rational_surfaces
 
@@ -37,7 +37,7 @@ function _profile_data(src::Union{PlasmaEquilibrium,ForceFreeStatesResult}; n=1)
 end
 
 function _profile_data(h5path::AbstractString; n=1)
-    h5open(h5path, "r") do fid
+    hdf5_open(h5path, "r") do fid
         (; psi=read(fid["Equilibrium/Profiles/psi"]), q=read(fid["Equilibrium/Profiles/q"]), mu0p=read(fid["Equilibrium/Profiles/mu0p"]),
             twopif=read(fid["Equilibrium/Profiles/2piF"]), q0=read(fid["Equilibrium/q_axis"]), q95=read(fid["Equilibrium/q_95"]), _surfaces(fid)...)
     end
@@ -50,7 +50,7 @@ function _geometry_data(src::Union{PlasmaEquilibrium,ForceFreeStatesResult}; n=1
 end
 
 function _geometry_data(h5path::AbstractString; n=1)
-    h5open(h5path, "r") do fid
+    hdf5_open(h5path, "r") do fid
         (; rcoords=read(fid["Equilibrium/Geometry/rcoords"]), offset=read(fid["Equilibrium/Geometry/offset"]), psi=read(fid["Equilibrium/Geometry/psi"]),
             theta=read(fid["Equilibrium/Geometry/theta"]), ro=read(fid["Equilibrium/R_axis"]), zo=read(fid["Equilibrium/Z_axis"]), _surfaces(fid)...)
     end
@@ -76,7 +76,7 @@ function _global_data(src::Union{PlasmaEquilibrium,ForceFreeStatesResult})
 end
 
 function _global_data(h5path::AbstractString)
-    h5open(h5path, "r") do fid
+    hdf5_open(h5path, "r") do fid
         (; q0=read(fid["Equilibrium/q_axis"]), q95=read(fid["Equilibrium/q_95"]), betan=read(fid["Equilibrium/beta_N"]),
             kappa=read(fid["Equilibrium/kappa"]), ip=read(fid["Equilibrium/I_p"]), bt=read(fid["Equilibrium/B_T_axis"]))
     end

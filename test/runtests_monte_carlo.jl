@@ -20,7 +20,7 @@ using LinearAlgebra
         # sensitivity re-expressed per mm at the coil radius; these hoops carry no radius here, so
         # reuse the per-degree column. Nothing in this file reads it — the sampler uses shift/tilt.
         return EF.SensitivityTable(names, 1, ComplexF64.(δ0), ComplexF64.(S), ComplexF64.(T),
-            rms(S), rms(T), rms(T), canc(S), canc(T))
+            rms(S), rms(T), rms(T), canc(S), canc(T), ones(Int, length(names)))
     end
     hoops(names; heights=zeros(length(names))) = [FT.make_pf_hoop(; radius=1.5, height=heights[i], name=nm) for (i, nm) in enumerate(names)]
     pdf_moments(res) = begin

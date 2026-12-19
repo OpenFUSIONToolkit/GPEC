@@ -26,6 +26,7 @@ include("PhysicalConstants.jl")
 include("KineticProfiles.jl")
 include("TrappedFraction.jl")
 include("NeoclassicalResistivity.jl")
+include("Threading.jl")
 include("HDF5Annotations.jl")
 include("Output.jl")
 include("HDF5Schema.jl")
@@ -61,5 +62,9 @@ using .TrappedFraction
 export TrappedFraction
 export TrappedFractionMethod, HirshmanSigmar, LinLiuMiller
 export trapped_fraction, trapped_fraction_nodes, trapped_fraction_eps
+
+export threading_enabled, effective_nthreads, set_threading!, with_threading
+export with_serial_blas, hdf5_open
+export @gpec_threads, parallel_for_workspace
 
 end # module Utilities

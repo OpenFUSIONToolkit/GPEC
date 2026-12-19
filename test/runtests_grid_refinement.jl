@@ -86,19 +86,22 @@ const GridRef = GeneralizedPerturbedEquilibrium.Equilibrium
         g = collect(range(0.0, 1.0; length=6))  # spacing 0.2
         @test GridRef.enforce_min_spacing(g, 0.01) == g
 
-        # Thins interior nodes to respect the ceiling, keeping both endpoints
-        g = collect(range(0.1, 0.9; length=801))  # spacing 1e-3, interior where taper saturates at 2e-3
-        f = GridRef.enforce_min_spacing(g, 2.0e-3)
-        @test f[1] == 0.1 && f[end] == 0.9
-        @test minimum(diff(f)) >= 2.0e-3 - 1e-12
+        # Thins to respect an arbitrary hmin > 1e-4 ceiling, keeping both endpoints
+        g = collect(range(0.0, 1.0; length=11))  # spacing 0.1
+        f = GridRef.enforce_min_spacing(g, 0.25)
+        @test f[1] == 0.0 && f[end] == 1.0
+        @test minimum(diff(f)) >= 0.25 - 1e-12
 
-        # Preserves near-separatrix knots under the tapered floor while thinning sub-1e-7 duplicates
+        # Preserves geometric core-model knots and cep axis/separatrix knots while thinning sub-1e-7 duplicates
+        core_log = [1e-4 * (0.03 / 1e-4)^(i / 36) for i in 0:36]
+        @test GridRef.enforce_min_spacing(core_log) == core_log
         cep = [1e-4 + (0.9995 - 1e-4) * sin((i / 1024) * (π / 2))^2 for i in 0:1024]
         f = GridRef.enforce_min_spacing(cep, GridRef.MIN_KNOT_SPACING)
         @test f[1] == cep[1] && f[end] == cep[end]
         @test all(i -> f[i+1] - f[i] >= GridRef.min_knot_spacing(0.5 * (f[i] + f[i+1])) - 1e-12, 1:(length(f)-1))
-        @test count(>(0.995), f) >= 40  # retains 42/44 edge knots (flat 1e-4 drops to 30)
-        @test GridRef.enforce_min_spacing(sort!(vcat(f, f[end] - 1e-8)), GridRef.MIN_KNOT_SPACING) == f
+        @test count(<(0.005), f) == count(<(0.005), cep)
+        @test count(>(0.995), f) >= 40
+        @test GridRef.enforce_min_spacing(sort!(vcat(f, f[1] + 1e-8, f[end] - 1e-8)), GridRef.MIN_KNOT_SPACING) == f
     end
 
     @testset "bracket_mandatory_nodes" begin
@@ -263,7 +266,7 @@ const GridRef = GeneralizedPerturbedEquilibrium.Equilibrium
         # -(1-psi)q', so a tolerance tighter than that must reject it.
         @test GridRef.edge_q_law(equil; shear_ratio=1.01) === nothing
 
-        # Implied knot count does not depend on pass-1 resolution (#349)
+        # Implied knot count does not depend on pass-1 resolution
         uniform_equil(m) = GridRef.PlasmaEquilibrium(
             GeneralizedPerturbedEquilibrium.equilibrium_config(
                 merge(inputs, Dict("Equilibrium" => merge(inputs["Equilibrium"], Dict("grid_type" => "uniform", "mpsi" => m)))),
@@ -289,5 +292,10 @@ const GridRef = GeneralizedPerturbedEquilibrium.Equilibrium
         grid = GridRef.refined_psi_grid(eq_pest; tau=1e-3)
         @test maximum(diff(grid)) <= 0.01 + GridRef.MIN_KNOT_SPACING
         @test length(grid) - 1 < GridRef.REFINED_N_CAP ÷ 2
+
+        # Flooring h_max at 2/REFINED_N_CAP keeps tight τ from saturating the cap and thinning rational patches.
+        grid_tight = GridRef.refined_psi_grid(eq_pest; tau=1e-6, mandatory=[0.5])
+        @test length(grid_tight) - 1 < GridRef.REFINED_N_CAP
+        @test minimum(diff(filter(x -> 0.495 <= x <= 0.505, grid_tight))) < 0.6 * maximum(diff(filter(x -> 0.2 <= x <= 0.4, grid_tight)))
     end
 end
