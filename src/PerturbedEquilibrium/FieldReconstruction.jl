@@ -971,19 +971,22 @@ end
     compute_field_strength_modes(xi_modes, psi_grid, ffs, geometric_matrices) -> (dB_over_B, div_xi_perp)
 
 Lagrangian δ|B|/B and ∇·ξ⊥ in mode space, `[npsi, numpert_total]` on `psi_grid`, the perturbation a
-neoclassical-transport (NTV) calculation is driven by. Nothing kinetic enters them: the Clebsch displacements
+neoclassical-transport (NTV) calculation is driven by. The transformation is purely geometric: the Clebsch displacements
 `xi_modes` go through the S, T, X, Y, Z geometric matrices `geometric_matrices`
 ([`ForceFreeStates.build_kinetic_metric_matrices`](@ref GeneralizedPerturbedEquilibrium.ForceFreeStates.build_kinetic_metric_matrices))
 into the J·B²-weighted κ·ξ and ∇·ξ⊥, which an inverse DFT, a division by J·B² and a forward DFT de-weight on each
 surface (Fortran PENTRC `set_peq`). Then δ|B|/B = −(∇·ξ⊥ + κ·ξ), so the curvature term is not stored.
 Each n block uses its own geometric-matrix block.
+
+The spectra inherit the `regularization_width` of `xi_modes` (through `clebsch_psi1` and `clebsch_alpha`). With a width of 0
+they diverge at the rational surfaces of an ideal solve, and a radial integral over them is set by those layers.
 """
 function compute_field_strength_modes(xi_modes::NamedTuple, psi_grid::Vector{Float64}, ffs::ForceFreeStatesResult, geometric_matrices::NamedTuple)
     equil = ffs.equil
     npsi = length(psi_grid)
     (; mpert, npert) = ffs
     mthsurf = length(equil.rzphi_ys) - 1
-    ft = FourierTransforms.FourierTransform(mthsurf, mpert, ffs.mlow)
+    ft = Utilities.FourierTransforms.FourierTransform(mthsurf, mpert, ffs.mlow)
 
     dB_over_B = zeros(ComplexF64, npsi, ffs.numpert_total)
     div_xi_perp = zeros(ComplexF64, npsi, ffs.numpert_total)
@@ -1027,9 +1030,10 @@ function compute_field_strength_modes(xi_modes::NamedTuple, psi_grid::Vector{Flo
 end
 
 # Remove the J·B² weight from m-space modes: inverse DFT, divide by J·B² on the θ grid, forward DFT into `out`.
-function _deweight_jbb!(out::AbstractVector{ComplexF64}, modes::Vector{ComplexF64}, ft::FourierTransforms.FourierTransform,
+function _deweight_jbb!(out::AbstractVector{ComplexF64}, modes::Vector{ComplexF64}, ft::Utilities.FourierTransforms.FourierTransform,
     jbb::Vector{Float64}, theta_buf::Vector{ComplexF64})
-    theta_buf .= FourierTransforms.inverse(ft, modes) ./ jbb
-    out .= ft(theta_buf)
+    Utilities.FourierTransforms.inverse_transform!(theta_buf, ft, modes)
+    theta_buf ./= jbb
+    Utilities.FourierTransforms.transform!(out, ft, theta_buf)
     return nothing
 end

@@ -278,6 +278,11 @@ function set_perturbation_data!(kf_intr::KineticForcesInternal, pe_state::Pertur
         return
     end
 
+    if pe_state.delta_B_over_B_lagrangian_modes === nothing || pe_state.div_xi_perp_modes === nothing
+        throw(ArgumentError("set_perturbation_data!: the perturbed equilibrium has no δ|B|/B and ∇·ξ⊥ spectra; " *
+                            "build it with perturbed_equilibrium, or call PerturbedEquilibrium.compute_field_strength_modes"))
+    end
+
     xi_modes = pe_state.xi_modes
     psi_grid = pe_state.psi_grid
     npsi = length(psi_grid)
@@ -294,7 +299,7 @@ function set_perturbation_data!(kf_intr::KineticForcesInternal, pe_state::Pertur
     xs_m_3 = cubic_interp(psi_grid, Series(clebsch_alpha_mat); itp_opts...)
     kf_intr.xs_m = [xs_m_1, xs_m_2, xs_m_3]
 
-    kf_intr.dbob_m = cubic_interp(psi_grid, Series(pe_state.dB_over_B_modes); itp_opts...)
+    kf_intr.dbob_m = cubic_interp(psi_grid, Series(pe_state.delta_B_over_B_lagrangian_modes); itp_opts...)
     kf_intr.divx_m = cubic_interp(psi_grid, Series(pe_state.div_xi_perp_modes); itp_opts...)
 
     if kf_intr.verbose

@@ -137,7 +137,7 @@ with the `RMPField` built from coils or a file as on the [Scripting API](api.md)
 | `PerturbedEquilibrium/Response/xi_psi`, `Jxi_*`, `xi_cov_*`, `xi_clebsch_*` | its contravariant, Jacobian-weighted, covariant and Clebsch components | |
 | `PerturbedEquilibrium/Response/b_n`, `b_R`, `b_Z`, `b_phi`, `b_psi_area_weighted` | the perturbed field in mode space: normal, cylindrical and area-weighted normal components | T |
 | `PerturbedEquilibrium/Response/Jb_*`, `b_cov_*` | its Jacobian-weighted and covariant components | |
-| `PerturbedEquilibrium/Response/delta_B_over_B_lagrangian`, `div_xi_perp` | the Lagrangian perturbation of the field strength ``\delta\lvert B\rvert/B`` and ``\nabla\cdot\xi_\perp`` in mode space, the input of a neoclassical toroidal viscosity (NTV) calculation; `KineticForces` reads them, and another NTV code can too (the curvature term is ``\kappa\cdot\xi = -(\delta\lvert B\rvert/B + \nabla\cdot\xi_\perp)``) | |
+| `PerturbedEquilibrium/Response/delta_B_over_B_lagrangian`, `div_xi_perp` | the Lagrangian perturbation of the field strength ``\delta\lvert B\rvert/B`` and ``\nabla\cdot\xi_\perp`` in mode space, the input of a neoclassical toroidal viscosity (NTV) calculation; `KineticForces` reads them, and another NTV code can too (the curvature term is ``\kappa\cdot\xi = -(\delta\lvert B\rvert/B + \nabla\cdot\xi_\perp)``). They carry `regularization_width`: with the default 0 they diverge at the rational surfaces of an ideal solve, so a radial integral over them is set by those layers | |
 | `PerturbedEquilibrium/SingularCoupling/rational_psi`, `rational_q`, `rational_m`, `rational_n`, `rational_area` | the resonant (surface, n) rows and their surface areas | m² (`rational_area`) |
 | `PerturbedEquilibrium/SingularCoupling/resonant_area_weighted_field` | ``\bar b^r`` at each rational surface | T |
 | `PerturbedEquilibrium/SingularCoupling/penetrated_area_weighted_field` | the penetrated area-weighted field | T |
@@ -171,6 +171,7 @@ GeneralizedPerturbedEquilibrium.PerturbedEquilibrium.PerturbedEquilibriumState
 ```@docs
 GeneralizedPerturbedEquilibrium.PerturbedEquilibrium.plasma_response
 GeneralizedPerturbedEquilibrium.PerturbedEquilibrium.compute_perturbed_equilibrium
+GeneralizedPerturbedEquilibrium.PerturbedEquilibrium.compute_field_strength_modes
 ```
 
 ```@docs

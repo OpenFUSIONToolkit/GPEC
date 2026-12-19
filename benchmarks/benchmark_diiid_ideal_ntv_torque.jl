@@ -11,8 +11,8 @@ Julia `gpec.toml` with benchmark-appropriate settings is built in a temp
 directory at runtime.
 
 Loads Fortran `gpec_xclebsch_n1.out` to populate PE Clebsch fields directly,
-then runs the KF JBB deweighting + torque integration pipeline — this
-isolates KF from the PE pipeline for direct comparison.
+then runs the PE JBB deweighting and the KF torque integration — this
+isolates KF from the PE response solve for direct comparison.
 
 Reference values are read from `pentrc_output_n1.nc` global attributes in
 the Fortran example directory.
@@ -252,7 +252,7 @@ function run_benchmark(fortran_dir::String=default_fortran_dir())
         @warn "Mode ranges differ: Fortran mpert=$mpert_f,mlow=$mlow_f vs Julia mpert=$(ffs.mpert),mlow=$(ffs.mlow)"
     end
 
-    # Build PE state from Fortran data and run JBB deweighting
+    # Build PE state from Fortran data and run the PE JBB deweighting
     _p("\n--- Build PE state (Fortran Clebsch → dbob_m/divx_m) ---")
     t1 = time()
 
@@ -283,7 +283,7 @@ function run_benchmark(fortran_dir::String=default_fortran_dir())
 
     # δ|B|/B and ∇·ξ⊥ from the Fortran Clebsch data (JBB de-weighting), then the KF interpolants
     geometric_matrices = GPE.ForceFreeStates.build_kinetic_metric_matrices(equil, ffs, metric)
-    pe_state.dB_over_B_modes, pe_state.div_xi_perp_modes = PE.compute_field_strength_modes(pe_state.xi_modes, psi_grid_f, ffs, geometric_matrices)
+    pe_state.delta_B_over_B_lagrangian_modes, pe_state.div_xi_perp_modes = PE.compute_field_strength_modes(pe_state.xi_modes, psi_grid_f, ffs, geometric_matrices)
     KF.set_perturbation_data!(kf_intr, pe_state)
 
     _pf("  JBB deweighting completed in %.1f s\n", time() - t1)

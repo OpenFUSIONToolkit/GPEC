@@ -300,17 +300,20 @@ include("display_check.jl")
     end
 
     @testset "δ|B|/B and ∇·ξ⊥ spectra carry one block per n" begin
-        # Each n block of a two-n run must match the single-n run of that n (the geometric matrices Y and Z carry n),
-        # up to the different poloidal mode ranges, which matter only toward the edge.
+        # Each n block of a two-n run must match the single-n run of that n (the geometric matrices Y and Z carry n).
+        # The two runs have different poloidal mode ranges, which matter toward the edge, so they are compared to 1e-3 in the core.
         drive(ffs, ns) = RMPField([GPEC.ForcingTerms.ForcingMode(; n, m, amplitude=1e-4 * cis(0.3m + n)) for n in ns for m in ffs.mlow:ffs.mhigh])
-        pe_of(ns) = (ffs = solve(equil, forward; nn=ns, wall=wall, ffs_kwargs...); (ffs, perturbed_equilibrium(plasma_response(ffs; verbose=false), drive(ffs, ns))))
+        function pe_of(ns)
+            ffs = solve(equil, forward; nn=ns, wall=wall, ffs_kwargs...)
+            return ffs, perturbed_equilibrium(plasma_response(ffs; verbose=false), drive(ffs, ns))
+        end
         ffs12, pe12 = pe_of(1:2)
-        @test size(pe12.dB_over_B_modes) == size(pe12.div_xi_perp_modes) == (length(pe12.psi_grid), ffs12.numpert_total)
+        @test size(pe12.delta_B_over_B_lagrangian_modes) == size(pe12.div_xi_perp_modes) == (length(pe12.psi_grid), ffs12.numpert_total)
         for n in 1:2
             ffs1, pe1 = pe_of(n)
             ms = intersect(ffs1.mlow:ffs1.mhigh, ffs12.mlow:ffs12.mhigh)
             cols12 = (n - 1) * ffs12.mpert .+ (ms .- ffs12.mlow .+ 1)
-            for (two_n, one_n) in ((pe12.dB_over_B_modes, pe1.dB_over_B_modes), (pe12.div_xi_perp_modes, pe1.div_xi_perp_modes))
+            for (two_n, one_n) in ((pe12.delta_B_over_B_lagrangian_modes, pe1.delta_B_over_B_lagrangian_modes), (pe12.div_xi_perp_modes, pe1.div_xi_perp_modes))
                 at12 = cubic_interp(pe12.psi_grid, Series(two_n[:, cols12]))
                 at1 = cubic_interp(pe1.psi_grid, Series(one_n[:, ms.-ffs1.mlow.+1]))
                 for psi in (0.2, 0.45)
@@ -321,7 +324,7 @@ include("display_check.jl")
         mktempdir() do dir
             save_to_hdf5(joinpath(dir, "gpec.h5"), pe12)
             h5open(joinpath(dir, "gpec.h5"), "r") do h5
-                @test read(h5["PerturbedEquilibrium/Response/delta_B_over_B_lagrangian"]) == pe12.dB_over_B_modes
+                @test read(h5["PerturbedEquilibrium/Response/delta_B_over_B_lagrangian"]) == pe12.delta_B_over_B_lagrangian_modes
                 @test read(h5["PerturbedEquilibrium/Response/div_xi_perp"]) == pe12.div_xi_perp_modes
             end
         end
@@ -691,6 +694,8 @@ include("display_check.jl")
                 @test pe.response.permeability ≈ reference.pe.response.permeability rtol = 1e-10
                 # The deck reads and normalizes its forcing file exactly as a fresh RMPField does.
                 @test pe.forcing_b ≈ reference.pe.forcing_b rtol = 1e-10
+                @test pe.delta_B_over_B_lagrangian_modes ≈ reference.pe.delta_B_over_B_lagrangian_modes rtol = 1e-10
+                @test pe.div_xi_perp_modes ≈ reference.pe.div_xi_perp_modes rtol = 1e-10
             end
         end
 
