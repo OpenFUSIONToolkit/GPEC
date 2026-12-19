@@ -154,7 +154,12 @@ function _prepare_solve(prob::ForceBalanceProblem, alg::AbstractIntegrator; verb
 
     resolve_mode_space!(intr, ctrl)
 
-    equil = maybe_reform_equilibrium(equil, intr, ctrl)
+    if Equilibrium.wants_two_pass(equil.config)
+        equil = maybe_reform_equilibrium(equil, intr, ctrl) # its second pass takes the automatic θ grid too
+    else
+        mlow, mhigh = poloidal_mode_range(intr, ctrl, equil)
+        equil = resolve_theta_grid(equil, mhigh - mlow + 1)
+    end
 
     metric, mats, layer_overlap, km = prepare_force_free_states!(intr, ctrl, equil)
     return ctrl, intr, equil, metric, mats, layer_overlap, km
@@ -168,6 +173,18 @@ equilibrium and the problem keywords, then solves it with `alg`.
 """
 CommonSolve.solve(equil::Equilibrium.PlasmaEquilibrium, alg::AbstractIntegrator; verbose::Bool=false, kwargs...) =
     CommonSolve.solve(ForceBalanceProblem(equil; kwargs...), alg; verbose)
+
+"""
+    poloidal_mode_range(intr, ctrl, equil) -> (mlow, mhigh)
+
+Poloidal harmonics of the run, from the toroidal range of `intr` and the q range of `equil`; `delta_mhigh` is doubled to match Fortran.
+"""
+function poloidal_mode_range(intr::ForceFreeStatesInternal, ctrl::ForceFreeStatesControl, equil::Equilibrium.PlasmaEquilibrium)
+    (ctrl.delta_mlow < 0 || ctrl.delta_mhigh < 0) && error("Negative delta_mlow or delta_mhigh not allowed")
+    mlow = trunc(Int, min(intr.nlow * equil.params.qmin, 0)) - 4 - ctrl.delta_mlow
+    mhigh = trunc(Int, intr.nhigh * equil.params.qmax) + 2 * ctrl.delta_mhigh
+    return mlow, mhigh
+end
 
 """
     maybe_reform_equilibrium(equil, intr, ctrl) -> equil
@@ -200,7 +217,11 @@ function maybe_reform_equilibrium(
         tau=eq_config.psi_accuracy, kin=kinetic_profiles, mandatory=mandatory, pinned=pinned,
         singfac_min=ctrl.singfac_min, n_min=n_min)
     psi_edge === nothing || (psi_nodes = psi_edge > psi_nodes[end] ? [psi_nodes[1:(end-1)]; psi_edge] : Equilibrium.truncate_psi_grid(psi_nodes, psi_edge))
-    equil = Equilibrium.reform(equil, psi_nodes)
+    # The second pass also takes the poloidal knot count the automatic θ grid asks for, so that costs no extra formation.
+    mlow, mhigh = poloidal_mode_range(intr, ctrl, equil)
+    mtheta = eq_config.theta_accuracy > 0 ? theta_target(equil, mhigh - mlow + 1; psimax=psi_nodes[end]) : eq_config.mtheta
+    pass1, equil = equil, Equilibrium.reform(equil, psi_nodes; mtheta=mtheta)
+    mtheta > length(pass1.rzphi_ys) - 1 && report_theta_grid(pass1, equil, mhigh - mlow + 1; psimax=psi_nodes[end])
     implied = Equilibrium.implied_knot_count(equil; tau=eq_config.psi_accuracy, kin=kinetic_profiles)
     if implied > 1.5 * (length(psi_nodes) - 1)
         @warn "Two-pass psi grid: refined equilibrium implies $implied knots vs $(length(psi_nodes) - 1) used — " *
@@ -362,13 +383,7 @@ function prepare_force_free_states!(
         resist_eval_all!(intr, equil)
     end
 
-    # Poloidal mode range; delta_mhigh is doubled to match Fortran.
-    delta_mhigh = 2 * ctrl.delta_mhigh
-    if ctrl.delta_mlow < 0 || ctrl.delta_mhigh < 0
-        error("Negative delta_mlow or delta_mhigh not allowed")
-    end
-    intr.mlow = trunc(Int, min(intr.nlow * equil.params.qmin, 0)) - 4 - ctrl.delta_mlow
-    intr.mhigh = trunc(Int, intr.nhigh * equil.params.qmax) + delta_mhigh
+    intr.mlow, intr.mhigh = poloidal_mode_range(intr, ctrl, equil)
     intr.mpert = intr.mhigh - intr.mlow + 1
     intr.numpert_total = intr.mpert * intr.npert
 

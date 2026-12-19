@@ -114,3 +114,16 @@ end
     @test size(fc.cos_coeffs) == (0, 1, 0)
     @test size(fc.sin_coeffs) == (0, 1, 0)
 end
+
+@testset "harmonics_needed" begin
+    harmonics_needed = GeneralizedPerturbedEquilibrium.Utilities.harmonics_needed
+    # 1/(cosh a − cos θ) has Fourier coefficients exactly ∝ e^(−a m), so the answer is ln(1/tol)/a.
+    poisson(a, N) = [1 / (cosh(a) - cos(2π * j / N)) for j in 0:(N-1)]
+    # Read directly: the spectrum reaches tol inside the fitted range.
+    @test harmonics_needed(poisson(0.2, 512), 1e-8) ≈ log(1e8) / 0.2 atol = 1
+    # Extrapolated along the fitted decay past the grid's harmonics.
+    @test harmonics_needed(poisson(0.05, 512), 1e-8) ≈ log(1e8) / 0.05 rtol = 0.02
+    # A feature narrower than the knot spacing shows no decay: unresolved.
+    @test harmonics_needed(poisson(0.01, 64), 1e-8) == Inf
+    @test harmonics_needed(zeros(64), 1e-8) == 0
+end

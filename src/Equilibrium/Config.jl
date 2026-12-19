@@ -53,7 +53,10 @@ specified in the input.
     `refined_psi_grid` + `override_psi_nodes`.
   - `psi_accuracy::Float64` - Target relative accuracy τ of splined profile derivatives for the
     two-pass auto grid (knot count scales as τ^(-1/3))
-  - `mtheta::Int` - Number of poloidal grid points
+  - `mtheta::Int` - Number of poloidal grid points; with `theta_accuracy > 0` the minimum, raised until the metric is accurate enough
+  - `theta_accuracy::Float64` - Relative accuracy target of the poloidal grid. When positive, the force-balance stage raises `mtheta`
+    until the estimated error of the kept Fourier coefficients of the stability metric is below this fraction of their largest value
+    (see `ForceFreeStates.resolve_theta_grid`); 0 keeps `mtheta` fixed
   - `newq0::Float64` - Target on-axis safety factor q(0); the q and F profiles are rescaled to
     meet it (0 = use input value); q is positive, so negative values are rejected
   - `flux_surface_rtol::Float64` - Relative tolerance of the ODE solves that trace each flux surface; their absolute tolerance
@@ -94,6 +97,7 @@ specified in the input.
     mpsi::Int = 0
     psi_accuracy::Float64 = 0.001
     mtheta::Int = 512
+    theta_accuracy::Float64 = 0.0
 
     newq0::Float64 = 0.0
     flux_surface_rtol::Float64 = 1e-10
@@ -121,7 +125,7 @@ specified in the input.
     # The `_` slots are the `power_*` fields, always derived from `jac_type` here.
     function EquilibriumConfig(eq_type, eq_filename, r0_norm, b0_norm, jac_type, _, _, _, _,
         jac_custom_power_bp, jac_custom_power_b, jac_custom_power_r, jac_custom_power_rc,
-        grid_type, psilow, psihigh, mpsi, psi_accuracy, mtheta, newq0, flux_surface_rtol,
+        grid_type, psilow, psihigh, mpsi, psi_accuracy, mtheta, theta_accuracy, newq0, flux_surface_rtol,
         imas_cocos, imas_use_inverse, kinetic_file, kinetic_group, kinetic_format, composition...)
         if jac_type == "hamada"
             @info "Forcing hamada coordinate jacobian exponents: power_*"
@@ -193,12 +197,13 @@ specified in the input.
                   "Leave psihigh = 1 to let the code choose the edge; a limited plasma is then carried to ψ = 1."
             psihigh = PSIHIGH_RESOLVED_MAX
         end
+        theta_accuracy >= 0 || error("theta_accuracy = $theta_accuracy must be non-negative (0 keeps mtheta fixed)")
         kinetic_format in KINETIC_FORMATS || error("kinetic_format = \"$kinetic_format\" must be one of $KINETIC_FORMATS")
         isempty(kinetic_file) && eq_type != "imas" && any(!isnothing, composition) &&
             error("the kinetic composition keys of [Equilibrium] describe the profiles of kinetic_file (or of an IMAS dd); set kinetic_file")
         return new(eq_type, eq_filename, r0_norm, b0_norm, jac_type, power_bp, power_b, power_r, power_rc,
             jac_custom_power_bp, jac_custom_power_b, jac_custom_power_r, jac_custom_power_rc,
-            grid_type, psilow, psihigh, mpsi, psi_accuracy, mtheta, newq0, flux_surface_rtol,
+            grid_type, psilow, psihigh, mpsi, psi_accuracy, mtheta, theta_accuracy, newq0, flux_surface_rtol,
             imas_cocos, imas_use_inverse, kinetic_file, kinetic_group, kinetic_format, composition...)
     end
 end

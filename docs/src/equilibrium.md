@@ -45,6 +45,27 @@ The fixed layouts `grid_type = "core_edge_packed"`, `"pow1"` and `"uniform"` wit
 
 ![Radial knot packing on the DIII-D-like example: the automatic two-pass grid against a fixed core_edge_packed grid.](assets/grid_knot_placement.png)
 
+### Poloidal grid
+
+The surfaces are sampled at `mtheta` knots uniform in the straight-field-line angle θ, and every poloidal Fourier consumer (the stability metric, the kinetic matrices, the field reconstruction and the vacuum boundary) inherits that sampling.
+The stability metric is built from cubic-spline θ-derivatives of the surface geometry, whose error falls as `mtheta^-4`.
+Close to a separatrix the energy is a small difference of large terms, so the same metric error moves the eigenvalue up to a hundred times more than in the core.
+On the DIII-D-like example formed to ψ_N = 0.99999, 256 knots leave a relative error of 1e-3 in λ₁ and Δ′ that 1024 knots bring to 5e-6, while at ψ_N = 0.995 256 knots already reach 4e-6.
+
+Setting `theta_accuracy` to a positive tolerance makes `mtheta` a minimum, raised before the stability solve without a search.
+For a directly traced equilibrium (a g-file) the knot values of r², the angle offset, ν and the field-line integral behind the Jacobian do not depend on `mtheta`, only the θ splines fit through them do.
+Refitting the splines through every second and every fourth knot therefore gives the metric of grids two and four times coarser, to roundoff.
+The two changes in the kept Fourier coefficients of the metric, on two dozen surfaces packed toward the edge, give the error of the present grid and the order at which it falls, in a few tens of milliseconds.
+`mtheta` is then doubled to the count at which that order brings the error below `theta_accuracy`, at most 8192, and the equilibrium is formed once at that count.
+On the automatic radial grid this happens in its second pass, so choosing `mtheta` costs no formation; on a fixed radial grid it costs one.
+The estimate on both grids is logged, with a larger starting `mtheta` when the estimate on the chosen grid is still above `theta_accuracy`, and a warning when it is more than ten times above.
+A starting grid far from resolving the geometry can overshoot: equal-arc coordinates formed to ψ_N = 0.99999 go straight to 8192 knots.
+The inverse tracers (CHEASE, i-files) interpolate their knot values from the input grid, which changes them by 1e-5 to 1e-4 between 256 and 1024 knots; the estimate does not see that part.
+On the DIII-D-like example, `theta_accuracy = 1e-6` from 256 knots keeps λ₁ within 2e-6 of a 4096-knot reference at ψ_N = 0.995 in all four coordinates.
+At ψ_N = 0.99999, where δW amplifies the metric error, Hamada coordinates reach 5e-6 at 1024 knots, while PEST and Boozer level off near 1e-5 to 1e-4 whatever `mtheta` is.
+The default `theta_accuracy = 0` keeps `mtheta` fixed.
+Raising `mtheta` itself costs little: from 512 to 2048 the DIII-D-like ideal run takes 1.6× as long, mostly in the ballooning scan, and the output grows by about 2.8 MB per 256 knots.
+
 ## Running it
 
 From `examples/DIIID-like_ideal_example/gpec.toml`:
@@ -60,7 +81,7 @@ psilow = 1e-4                # innermost flux surface
 psihigh = 0.995              # outermost flux surface
 mpsi = 0                     # 0: automatic radial grid
 psi_accuracy = 0.001         # spline accuracy that sizes the automatic grid
-mtheta = 256                 # poloidal resolution
+mtheta = 256                 # poloidal resolution (a minimum when theta_accuracy > 0)
 impurity_charge = 6
 impurity_mass = 12
 

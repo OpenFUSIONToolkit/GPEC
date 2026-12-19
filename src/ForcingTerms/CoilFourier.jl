@@ -307,8 +307,30 @@ function coil_forcing_modes(
     project_normal_flux!(bn, B_R, B_Z, forcing_grid.grid)
 
     verbose && @info "  Max |bn| = $(maximum(abs, bn)) T·m²"
+    check_coil_theta_resolution(bn, max(abs(m_low), abs(m_high)))
 
     return fourier_decompose_bn(bn, forcing_grid.grid, n, m_low, m_high)
+end
+
+# Relative size of the aliased b_n harmonics above which the coil grid is reported as too coarse.
+const COIL_ALIAS_TOL = 1e-4
+
+"""
+    check_coil_theta_resolution(bn, mband)
+
+Warn when the poloidal grid of the coil field `bn` (`mtheta × nzeta`) is too coarse for the harmonics up to `mband`: a coil close to
+the boundary puts a peak in b_n as narrow as its distance, and the harmonics beyond the grid alias onto the kept ones. The
+column with the largest field is measured with `Utilities.harmonics_needed` against `COIL_ALIAS_TOL`.
+"""
+function check_coil_theta_resolution(bn::AbstractMatrix{Float64}, mband::Integer)
+    mtheta = size(bn, 1)
+    column = argmax(j -> maximum(abs, @view(bn[:, j])), axes(bn, 2))
+    need = mband + Utilities.harmonics_needed(bn[:, column], COIL_ALIAS_TOL)
+    need <= mtheta && return nothing
+    advice = isfinite(need) ? "raise mtheta_coil to at least $(nextprod([2, 3], ceil(Int, need)))" : "raise mtheta_coil until the field's peak is resolved"
+    @warn "The coil field on the plasma boundary has harmonics beyond the mtheta_coil = $mtheta grid that alias onto m ≤ $mband by more " *
+          "than $COIL_ALIAS_TOL of its largest harmonic, as a coil close to the boundary does; $advice." maxlog = 1
+    return nothing
 end
 
 coil_forcing_modes(coil_set::CoilSet, forcing_grid::CoilForcingGrid, args...; kwargs...) = coil_forcing_modes([coil_set], forcing_grid, args...; kwargs...)
