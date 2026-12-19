@@ -37,6 +37,23 @@ label = "fluid CGL energy fcgl [J]"
 noise_threshold = 1e-8
 order = 12
 
+# The NTV drive PerturbedEquilibrium writes and KineticForces reads
+[quantities.pe_dB_over_B_norm]
+h5path = "PerturbedEquilibrium/Response/delta_B_over_B_lagrangian"
+type = "complex_matrix"
+extract = "norm"
+label = "||delta_B_over_B_lagrangian||"
+noise_threshold = 1e-8
+order = 13
+
+[quantities.pe_div_xi_perp_norm]
+h5path = "PerturbedEquilibrium/Response/div_xi_perp"
+type = "complex_matrix"
+extract = "norm"
+label = "||div_xi_perp||"
+noise_threshold = 1e-8
+order = 14
+
 # Stability anchors — confirm the upstream FFS/PE stages feeding the NTV diagnostic.
 [quantities.et_real]
 h5path = "ForceFreeStates/FreeBoundaryStability/eigenmode_energies"

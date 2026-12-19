@@ -167,6 +167,23 @@ label = "forcing-driven Delta_mn per row"
 noise_threshold = 1e-8
 order = 75
 
+# The NTV drive PerturbedEquilibrium writes, one block per toroidal mode number
+[quantities.pe_dB_over_B_norm]
+h5path = "PerturbedEquilibrium/Response/delta_B_over_B_lagrangian"
+type = "complex_matrix"
+extract = "norm"
+label = "||delta_B_over_B_lagrangian||"
+noise_threshold = 1e-8
+order = 76
+
+[quantities.pe_div_xi_perp_norm]
+h5path = "PerturbedEquilibrium/Response/div_xi_perp"
+type = "complex_matrix"
+extract = "norm"
+label = "||div_xi_perp||"
+noise_threshold = 1e-8
+order = 77
+
 # Runtime
 [quantities.runtime]
 h5path = ""
