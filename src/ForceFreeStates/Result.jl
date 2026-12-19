@@ -81,7 +81,7 @@ is ideal-closed by its EF columns.
   - `galerkin::Union{Nothing,GalerkinResult}` - RDCON Galerkin solver internals and FEM
     diagnostics. Its Δ′ payload lives in `delta_prime`, not here.
   - `layer_overlap` - The binding resistive-layer overlap scan (`Tearing.LayerOverlapScan`) when
-    `psilim_from_layer_overlap` capped the domain; `nothing` otherwise.
+    `psilim_from_layer_overlap` or the automatic edge capped the domain; `nothing` otherwise.
 """
 struct ForceFreeStatesResult{E<:Equilibrium.PlasmaEquilibrium,F<:MatrixSplines,P,A,C<:ForceFreeStatesControl,L} <: ModeSpace
     problem::P

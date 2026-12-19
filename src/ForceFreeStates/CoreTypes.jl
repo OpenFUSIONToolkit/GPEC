@@ -58,6 +58,12 @@ Solve-time scratch state for a force-balance solve: the resolved mode space, sin
   - `qlim::Float64` - Safety factor at psilim
   - `q1lim::Float64` - Safety factor derivative at psilim
   - `wall_settings::Union{Nothing,Vacuum.WallSettings}` - Wall shape settings for vacuum calculations
+  - `layer_overlap` - The resistive-layer overlap scan of the automatic edge, taken on the first-pass equilibrium; `nothing` otherwise
+  - `qlim_cap::Float64` - Upper bound on `qlim` located on the automatic edge's first pass, which `sing_lim!` then honours on the re-formed equilibrium; `Inf` otherwise
+  - `domain_to_boundary::Bool` - The automatic edge found a limited plasma: unless the layer-overlap cap binds, the domain ends at the plasma boundary ψ = 1 and `sing_lim!` skips the rational-offset rule
+  - `peak_search::Bool` - The automatic edge of a diverted plasma: the integration runs past the last rational surface inside the layer-overlap point and the domain
+    then ends at the δW peak of that last rational interval (`scan_edge_dW!`); `sing_lim!` skips the rational-offset rule
+  - `auto_edge::Bool` - The domain end was chosen by the automatic edge, so `check_auto_edge_depth` refuses one deeper than `AUTO_EDGE_MIN_PSILIM`
   - `verbose::Bool` - Log solve progress; set from the `verbose` keyword of `solve`
 """
 @kwdef mutable struct ForceFreeStatesInternal <: ModeSpace
@@ -80,6 +86,11 @@ Solve-time scratch state for a force-balance solve: the resolved mode space, sin
     qlim::Float64 = 0.0
     q1lim::Float64 = 0.0
     wall_settings::Union{Nothing,Vacuum.WallSettings} = nothing
+    layer_overlap::Any = nothing
+    qlim_cap::Float64 = Inf
+    domain_to_boundary::Bool = false
+    peak_search::Bool = false
+    auto_edge::Bool = false
     verbose::Bool = false
 end
 
@@ -113,7 +124,8 @@ Physical and workflow controls for a force-balance solve, together with its sele
     q (Solovev, LAR), where it cuts too much edge. Multi-n runs warn and fall back to `qhigh` / `psihigh`.
   - `psilim_from_layer_overlap::Union{Bool,InnerLayer.SLAYERModel}` - Cap `qlim` where adjacent rational surfaces' resistive layers overlap (Fitzpatrick, Nucl. Fusion
     2025 Sect. 5.9); `rational_offset_fraction` / `qhigh` still pick the final surface inside the cap. `true` uses the default `SLAYERModel()` closures, a
-    `SLAYERModel(; ...)` its own (a deck's `[SLAYER]` section). Requires the equilibrium's kinetic data; the result carries the scan as `layer_overlap`. Default `false`.
+    `SLAYERModel(; ...)` its own (a deck's `[SLAYER]` section). Uses the equilibrium's kinetic profiles, held flat beyond their last point, or a separatrix estimate from the equilibrium when there are none; the result carries
+    the scan as `layer_overlap`. Default `false`; the automatic edge (`psihigh = 1`) applies the cap regardless.
   - `rational_offset_fraction::Float64` - Distance beyond the last rational surface, in units of 1/n, in [0, 1). Used only when `truncate_at_rational_offset` is true. Default 0.2.
   - `frobenius_order::Int` - Order of the Frobenius expansion at rational surfaces. Default 6.
   - `qhigh::Float64` - Integration terminated at q limit determined by minimum of qhigh and qa from equil

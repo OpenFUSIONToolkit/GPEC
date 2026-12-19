@@ -35,55 +35,14 @@ using Printf
         @test !single_precision(joinpath(data_dir, "EQDSK_COCOS_02"))
     end
 
-    @testset "Load EFIT Data (arclength)" begin
-        arclength_config = GeneralizedPerturbedEquilibrium.Equilibrium.EquilibriumConfig(;
-            eq_filename=joinpath(data_dir, "EQDSK_COCOS_02"),
-            eq_type="efit_arclength",
-            jac_type="boozer",
-            grid_type="core_edge_packed",
-            psilow=0.01,
-            psihigh=0.994
-        )
-        global plasma_eq_arclength = GeneralizedPerturbedEquilibrium.Equilibrium.PlasmaEquilibrium(arclength_config)
-
-        @test plasma_eq_arclength isa GeneralizedPerturbedEquilibrium.Equilibrium.PlasmaEquilibrium
-        @test 6.5 < plasma_eq_arclength.ro < 7.5
-
-        # Magnetic axis should agree with the standard efit solver within 1 mm
-        @test isapprox(plasma_eq_arclength.ro, plasma_eq_efit.ro, atol=1e-3)
-        @test isapprox(plasma_eq_arclength.zo, plasma_eq_efit.zo, atol=1e-3)
-
-        # B field must be finite and positive
-        B_nodes = plasma_eq_arclength.eqfun_B.nodal_derivs.partials[1, :, :]
-        @test all(isfinite, B_nodes)
-        @test all(>(0), B_nodes)
+    @testset "Removed EFIT kinds name their replacement" begin
+        removed(kind) = GeneralizedPerturbedEquilibrium.Equilibrium.EquilibriumConfig(; eq_filename=joinpath(data_dir, "EQDSK_COCOS_02"), eq_type=kind)
+        for kind in ("efit_arclength", "efit_by_inversion")
+            @test_throws r"was removed.*eq_type=\"efit\"" GeneralizedPerturbedEquilibrium.Equilibrium.PlasmaEquilibrium(removed(kind))
+        end
     end
 
-    @testset "Load EFIT Data (by_inversion)" begin
-        inversion_config = GeneralizedPerturbedEquilibrium.Equilibrium.EquilibriumConfig(;
-            eq_filename=joinpath(data_dir, "EQDSK_COCOS_02"),
-            eq_type="efit_by_inversion",
-            jac_type="boozer",
-            grid_type="core_edge_packed",
-            psilow=0.01,
-            psihigh=0.994
-        )
-        global plasma_eq_inversion = GeneralizedPerturbedEquilibrium.Equilibrium.PlasmaEquilibrium(inversion_config)
-
-        @test plasma_eq_inversion isa GeneralizedPerturbedEquilibrium.Equilibrium.PlasmaEquilibrium
-        @test 6.5 < plasma_eq_inversion.ro < 7.5
-
-        # Magnetic axis should agree with the standard efit solver within 1 mm
-        @test isapprox(plasma_eq_inversion.ro, plasma_eq_efit.ro, atol=1e-3)
-        @test isapprox(plasma_eq_inversion.zo, plasma_eq_efit.zo, atol=1e-3)
-
-        # B field must be finite and positive
-        B_nodes = plasma_eq_inversion.eqfun_B.nodal_derivs.partials[1, :, :]
-        @test all(isfinite, B_nodes)
-        @test all(>(0), B_nodes)
-    end
-
-    @testset "efit_by_inversion keeps the g-file's B_t and I_p signs" begin
+    @testset "efit keeps the g-file's B_t and I_p signs" begin
         # A DIII-D-like g-file with B_t < 0, and a copy with I_p flipped (header line 4 starts with the current)
         gfile = joinpath(@__DIR__, "..", "examples", "DIIID-like_ideal_example", "TkMkr_D3Dlike_Hmode.geqdsk")
         flipped = tempname() * ".geqdsk"
@@ -93,36 +52,23 @@ using Printf
                 println(io, l)
             end
         end
-        function signs(path, eq_type)
-            config = GeneralizedPerturbedEquilibrium.Equilibrium.EquilibriumConfig(; eq_filename=path, eq_type, jac_type="hamada",
+        function signs(path)
+            config = GeneralizedPerturbedEquilibrium.Equilibrium.EquilibriumConfig(; eq_filename=path, eq_type="efit", jac_type="hamada",
                 grid_type="core_edge_packed", psilow=0.01, psihigh=0.99, mpsi=32, mtheta=64)
             params = GeneralizedPerturbedEquilibrium.Equilibrium.PlasmaEquilibrium(config).params
             return (params.bt_sign, params.ip_sign)
         end
-        for (path, expected) in ((gfile, (-1, 1)), (flipped, (-1, -1)))
-            @test signs(path, "efit") == expected
-            @test signs(path, "efit_by_inversion") == expected
-        end
-    end
-
-    @testset "Round-trip check sees inter-knot ringing" begin
-        flagged(k, m) = GeneralizedPerturbedEquilibrium.Equilibrium._roundtrip_verdict(k, m) !== :ok
-        @test !flagged(4.10e-6, 5.02e-6) && !flagged(3.57e-6, 4.19e-6)  # clean psihigh 0.995, 0.999
-        @test flagged(1.14e-5, 1.29e-3)    # 0.9999 ringing: under the tolerance, only the ratio catches it
-        @test !flagged(1.61e-4, 1.58e-4)   # smooth but coarse: ratio ~1, must not be called ringing
+        @test signs(gfile) == (-1, 1)
+        @test signs(flipped) == (-1, -1)
     end
 
     @testset "Resolved psihigh" begin
         # The config holds the user's request and is never written to; the value the
         # equilibrium is actually formed on rides on params.psihigh_resolved.
-        for eq in (plasma_eq_efit, plasma_eq_arclength, plasma_eq_inversion)
-            @test eq.params.psihigh_resolved == eq.rzphi_xs[end]
-            @test eq.params.psihigh_resolved <= eq.config.psihigh
-        end
-        # 0.994 sits inside the closed-flux region, so nothing is clamped
+        @test plasma_eq_efit.params.psihigh_resolved == plasma_eq_efit.rzphi_xs[end]
         @test plasma_eq_efit.params.psihigh_resolved == 0.994
 
-        # Requesting the separatrix itself must leave the request intact on the config
+        # psihigh = 1 on a fixed grid leaves the request intact on the config and forms the default edge
         edge_config = GeneralizedPerturbedEquilibrium.Equilibrium.EquilibriumConfig(;
             eq_filename=joinpath(data_dir, "EQDSK_COCOS_02"),
             eq_type="efit",
@@ -133,7 +79,7 @@ using Printf
         )
         plasma_eq_edge = GeneralizedPerturbedEquilibrium.Equilibrium.PlasmaEquilibrium(edge_config)
         @test edge_config.psihigh == 1.0
-        @test plasma_eq_edge.params.psihigh_resolved <= 1.0
+        @test plasma_eq_edge.params.psihigh_resolved == GeneralizedPerturbedEquilibrium.Equilibrium.DEFAULT_PSIHIGH
         @test plasma_eq_edge.params.psihigh_resolved == plasma_eq_edge.rzphi_xs[end]
     end
 
@@ -395,23 +341,6 @@ using Printf
         rerun = Eq.PlasmaEquilibrium(cfg(db; psihigh=0.995), Eq.build_inverse_from_ingest(cfg(db), eq.ingest))
         @test rerun.rzphi_xs == eq.rzphi_xs && rerun.psio == eq.psio
         @test rerun.profiles.q_spline.y == eq.profiles.q_spline.y
-    end
-
-    @testset "EFIT Method Consistency" begin
-        # All three methods solve the same equilibrium — q-profiles should broadly agree.
-        # Tolerance is 10% to allow for method-specific discretisation differences.
-        q_efit = plasma_eq_efit.profiles.q_spline.y
-        q_arclength = plasma_eq_arclength.profiles.q_spline.y
-        q_inversion = plasma_eq_inversion.profiles.q_spline.y
-
-        @test all(isfinite, q_arclength)
-        @test all(>(0), q_arclength)
-        @test all(isfinite, q_inversion)
-        @test all(>(0), q_inversion)
-
-        # Edge q values should agree to within 10%
-        @test isapprox(q_arclength[end], q_efit[end], rtol=0.10)
-        @test isapprox(q_inversion[end], q_efit[end], rtol=0.10)
     end
 
     @testset "Load CHEASE Binary" begin
@@ -718,6 +647,20 @@ using Printf
             sol_config = Eq.SolovevConfig(64, 64, 64, e, a, r0, q0, 1.0, 1.0, 1.0)
             dri = Eq.sol_run(eq_config, sol_config)
             return Eq.equilibrium_solver(dri)
+        end
+
+        @testset "Midplane found where near-separatrix θ moves it far from θ = 0.5" begin
+            # 1e-4 from the X-point, PEST and Boozer θ put the inboard midplane below θ = 0.25.
+            gfile = joinpath(@__DIR__, "..", "examples", "DIIID-like_ideal_example", "TkMkr_D3Dlike_Hmode.geqdsk")
+            rsep_of(jac) =
+                Eq.PlasmaEquilibrium(
+                    Eq.EquilibriumConfig(; eq_filename=gfile, eq_type="efit", jac_type=jac,
+                        grid_type="core_edge_packed", psilow=0.01, psihigh=0.99999, mpsi=64, mtheta=128)
+                ).params.rsep
+            rsep_arc = rsep_of("equal_arc")
+            for jac in ("pest", "boozer", "hamada")
+                @test rsep_of(jac) ≈ rsep_arc rtol = 1e-5
+            end
         end
 
         @testset "Solovev flux map is exact, live and replayed" begin

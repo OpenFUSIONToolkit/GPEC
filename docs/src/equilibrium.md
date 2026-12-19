@@ -15,8 +15,6 @@ The normalized flux ``\psi_N \in [0, 1]`` runs from the axis to the boundary, an
 | `eq_type` | Format | Notes |
 |---|---|---|
 | `"efit"` | EFIT g-file | flux surfaces traced by a field-line ODE in the geometric angle; the default |
-| `"efit_arclength"` | EFIT g-file | the same traced in arc length, which stays regular near the separatrix and reaches higher `psihigh` |
-| `"efit_by_inversion"` | EFIT g-file | level sets traced by marching squares and fed to the inverse solver; the most accurate geometry |
 | `"chease"` (`"chease_binary"`) | CHEASE binary output | inverse solver |
 | `"chease2"` (`"chease_ascii"`) | CHEASE ASCII output | inverse solver |
 | `"ifile"` | inverse i-file, as TokaMaker writes | inverse solver |
@@ -71,6 +69,9 @@ z = 1
 m = 2
 fraction = 1.0
 ```
+
+`psihigh` may be left out: its default of 1 lets the stability step choose the edge of an `"efit"` equilibrium on the auto grid (see [Automatic edge](@ref)), and forms every other equilibrium to 0.9995.
+A `psihigh` set within ``5\times10^{-6}`` of 1 is clamped to that distance with a warning, because the radial grid does not resolve a separatrix more closely.
 
 The same from a script, with the deck keys as keywords:
 

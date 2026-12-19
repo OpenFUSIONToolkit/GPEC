@@ -46,6 +46,10 @@ against surface separations in ψ.
   - `caveats` -- reasons the verdict itself is qualified: an overlap that could not be
     established or excluded, or one decided by a surface placed on the separatrix law
   - `notes` -- per-surface and bookkeeping detail that does not qualify the verdict
+  - `stand_in` -- plasma the widths were scored on: 0 the run's kinetic profiles, 1 those profiles held flat beyond
+    their last point, 2 the separatrix estimate made from the equilibrium
+  - `unscored` -- number of surfaces that could not be scored and may hide an overlap: those inside the overlap point,
+    or all of them when no overlap was found
 """
 struct LayerOverlapScan
     m::Vector{Int}
@@ -64,15 +68,17 @@ struct LayerOverlapScan
     first_overlap::Union{Int,Nothing}
     caveats::Vector{String}
     notes::Vector{String}
+    stand_in::Int
+    unscored::Int
 end
 
 # Keyword constructor, so an empty scan names only the fields it sets.
 LayerOverlapScan(; m=Int[], n=Int[], psi=Float64[], rs=Float64[], delta_s_m=Float64[],
     width_delta_s=Float64[], width_visco=Float64[], width_dr=Float64[], extrapolated=Bool[],
     psihigh_delta_s=nothing, psihigh_visco=nothing, psihigh_dr=nothing, psihigh=nothing,
-    first_overlap=nothing, caveats=String[], notes=String[]) =
+    first_overlap=nothing, caveats=String[], notes=String[], stand_in=0, unscored=0) =
     LayerOverlapScan(m, n, psi, rs, delta_s_m, width_delta_s, width_visco, width_dr, extrapolated,
-        psihigh_delta_s, psihigh_visco, psihigh_dr, psihigh, first_overlap, caveats, notes)
+        psihigh_delta_s, psihigh_visco, psihigh_dr, psihigh, first_overlap, caveats, notes, stand_in, unscored)
 
 # Real q spline of an inverse equilibrium, which carries q out to ψ = 1 (the direct path traces q only to psihigh).
 _inverse_q_spline(ingest::InverseIngest) =
@@ -349,7 +355,7 @@ function resistive_layer_overlap(equil, profiles::KineticProfiles;
             "against $(ms[k_dr])/$n_tor), not by one traced inside the grid")
 
     return LayerOverlapScan(ms, ns, psis, rss, dels_m, w_dels, w_visc, w_dr, extraps,
-        ph_dels, ph_visc, ph_dr, recommended, k_dr, caveats, notes)
+        ph_dels, ph_visc, ph_dr, recommended, k_dr, caveats, notes, 0, n_hidden)
 end
 
 # Walk outward and return (recommended psilim, index of first overlapping surface).
@@ -393,17 +399,78 @@ function Base.show(io::IO, ::MIME"text/plain", s::LayerOverlapScan)
     return nothing
 end
 
+# E×B rotation of the edge plasma standing in for missing kinetic profiles.
+const NOMINAL_EDGE_OMEGA_E = 0.0
+# Flux the stand-in profiles reach, past ψ = 1 so the surface that decides the last one inside is scored.
+const NOMINAL_PROFILE_END = 1.001
+# Stand-in profiles: d ln n/dψ (small, so the estimate stays the separatrix value across the edge) and η = d ln T/d ln n.
+const NOMINAL_LOG_GRADIENT = 1e-3
+const NOMINAL_ETA = 1.0
+
+"""
+    nominal_edge_plasma(estimate) -> KineticProfileData
+
+Flat kinetic profiles at the separatrix temperature, density and diffusivity of a [`separatrix_plasma_estimate`](@ref),
+for the layer-overlap scan of a run without kinetic profiles.
+"""
+function nominal_edge_plasma(estimate)
+    psi = collect(range(0.0, NOMINAL_PROFILE_END; length=16))
+    flat(x) = fill(x, length(psi))
+    # Density and temperature fall off together, weakly: the gradient-weighted closures need the ratio of the two
+    # log-gradients, which exactly flat profiles leave to rounding, while the diamagnetic frequencies stay negligible.
+    falling(x, eta) = x .* exp.(-NOMINAL_LOG_GRADIENT .* eta .* psi)
+    return KineticProfileData(; psi, n_e=falling(estimate.n_e, 1.0), n_i=falling(estimate.n_e / 1.2, 1.0),
+        T_e=falling(estimate.T_e, NOMINAL_ETA), T_i=falling(estimate.T_e, NOMINAL_ETA), omega_E=flat(NOMINAL_EDGE_OMEGA_E),
+        zeff_default=EDGE_ZEFF_SEPARATRIX, chi_e_default=estimate.chi, chi_i_default=estimate.chi, chi_phi_default=estimate.chi,
+        provenance="separatrix estimate from the equilibrium")
+end
+
+# `data` with every profile held at its last value out to `psi_end`.
+function flat_extended(data::KineticProfileData, psi_end::Real)
+    data.psi[end] < psi_end || return data
+    n = length(data.psi)
+    held(v) = v isa Vector{Float64} && length(v) == n ? vcat(v, v[end]) : v
+    profiles = (f => held(getfield(data, f)) for f in fieldnames(KineticProfileData) if f ∉ (:psi, :species_densities))
+    species = data.species_densities === nothing ? nothing : Dict(k => held(v) for (k, v) in data.species_densities)
+    return KineticProfileData(data; profiles..., psi=vcat(data.psi, Float64(psi_end)), species_densities=species)
+end
+
 """
     layer_overlap_scan(equil, model::SLAYERModel, ns) -> Union{Nothing,LayerOverlapScan}
 
 The binding resistive-layer overlap scan over the toroidal mode numbers `ns`: the one with the
 innermost overlap point, or the first scan when none overlaps. Uses the equilibrium's kinetic data
 and `model`'s layer closures, as the SLAYER tearing solve does, in the flux label Fitzpatrick (2025)
-Eq. (100) is anchored to. Caveats are logged as warnings and notes as info.
+Eq. (100) is anchored to. Caveats are logged as warnings and notes as info. A run without
+kinetic profiles is scored on the [`separatrix_plasma_estimate`](@ref) of its equilibrium, profiles that stop short of
+the edge are held flat beyond their last point, and a missing ion diffusivity takes the estimated one; each is recorded as a caveat.
 """
 function layer_overlap_scan(equil, model::SLAYERModel, ns)
     data = equil.kinetic
-    data === nothing && error("psilim_from_layer_overlap needs kinetic profiles: set kinetic_file in [Equilibrium] or attach_kinetic_profiles!")
+    stand_in = String[]
+    stand_in_code = 0
+    if data === nothing
+        estimate = separatrix_plasma_estimate(equil)
+        data = nominal_edge_plasma(estimate)
+        stand_in_code = 2
+        push!(
+            stand_in,
+            "no kinetic profiles: layer widths use a separatrix estimate from the equilibrium (T = $(@sprintf("%.0f", estimate.T_e)) eV, " *
+            "n_e = $(@sprintf("%.1e", estimate.n_e)) m⁻³, " *
+            "χ⊥ = $(@sprintf("%.2g", estimate.chi)) m²/s)"
+        )
+    else
+        if data.psi[end] < NOMINAL_PROFILE_END
+            push!(stand_in, "kinetic profiles end at ψ = $(data.psi[end]); held flat beyond it for the layer widths")
+            data = flat_extended(data, NOMINAL_PROFILE_END)
+            stand_in_code = 1
+        end
+        if data.chi_i === nothing && data.chi_i_default === nothing && model.P_perp_model in (:chi_perp_i, :D_perp)
+            chi = separatrix_plasma_estimate(equil).chi
+            push!(stand_in, "no ion diffusivity in the kinetic profiles: layer widths use the separatrix estimate χ⊥,i = $(@sprintf("%.2g", chi)) m²/s")
+            data = KineticProfileData(data; chi_i_default=chi)
+        end
+    end
     loaded = _slayer_profiles(data, model)
     chi = _slayer_chi_inputs(loaded, model, data; warn=false)
     zeff = loaded.zeff === nothing ? data.zeff_default : loaded.zeff
@@ -414,7 +481,9 @@ function layer_overlap_scan(equil, model::SLAYERModel, ns)
             resistivity_model=_build_resistivity_model(data.resistivity_model), lnLambda_form=data.lnLambda_form)
         for n in ns
     ]
+    scans = [LayerOverlapScan((f === :stand_in ? stand_in_code : getfield(scan, f) for f in fieldnames(LayerOverlapScan))...) for scan in scans]
     for (n, scan) in zip(ns, scans)
+        append!(scan.caveats, stand_in)
         foreach(msg -> @warn("Layer-overlap scan (n = $n): $msg"), scan.caveats)
         foreach(msg -> @info("Layer-overlap scan (n = $n): $msg"), scan.notes)
     end
