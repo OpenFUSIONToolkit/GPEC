@@ -31,7 +31,8 @@ end
 Double the poloidal knot count of `equil` until the metric it gives ([`make_metric`](@ref), harmonics below `mpert`) changes by less
 than `config.theta_accuracy` ([`metric_change`](@ref)) from one doubling to the next, re-forming `equil` on its own radial nodes.
 The spline θ-derivatives the metric is built from converge as `mtheta^-4`, so that change is the error of the coarser grid, which
-is returned. The configured `mtheta` is a minimum. A `theta_accuracy` of 0 returns `equil` unchanged.
+is returned. The configured `mtheta` is a minimum, first doubled to at least `2mpert` knots, which the kept harmonics need. A
+`theta_accuracy` of 0 returns `equil` unchanged.
 
 The doubling stops with a warning at `MTHETA_AUTO_MAX`, and when a doubling shrinks the change by less than
 `THETA_MIN_CONVERGENCE`: the input equilibrium, not the grid, then limits the metric's accuracy, and the finer grid is returned.
@@ -42,6 +43,12 @@ function resolve_theta_grid(equil::Equilibrium.PlasmaEquilibrium, mpert::Int)
     tol > 0 || return equil
     nodes = collect(equil.rzphi_xs)
     mtheta0 = length(equil.rzphi_ys) - 1
+    # The metric keeps harmonics below mpert, which a grid of fewer than 2mpert knots cannot hold.
+    mfloor = mtheta0
+    while mfloor < 2mpert
+        mfloor *= 2
+    end
+    mfloor > mtheta0 && (equil = Equilibrium.reform(equil, nodes; mtheta=mfloor))
     metric = make_metric(equil, mpert)
     previous = Inf
     while true
