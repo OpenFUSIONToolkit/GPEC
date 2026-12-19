@@ -456,7 +456,8 @@ function direct_fieldline_int(psifac::Float64, raw_profile::DirectRunInput, ro::
     sol_matrix = reduce(hcat, sol.u::Vector{Vector{Float64}})'
     y_out = hcat(sol.t::Vector{Float64}, sol_matrix)
     # State is [∫dl/Bp, rfac, ∫dl/(R²Bp), ∫jac·dl/Bp] and the integration variable is η itself.
-    return sample_trace_at_sfl_angles(sol, y_out, 4, theta_nodes, (u, eta, _) -> (eta, u[1], u[2], u[3], u[4])), bfield
+    # Dense output is slightly off the surface between steps, so each sample is refined back onto ψ = psi0.
+    return sample_trace_at_sfl_angles(sol, y_out, 4, theta_nodes, (u, eta, _) -> (eta, u[1], direct_refine(u[2], eta, psi0, params), u[3], u[4])), bfield
 end
 
 """
@@ -560,7 +561,7 @@ Direct equilibrium driver: locates the axis, traces each flux surface with `fiel
     ff_val = zeros!(pool, Float64, 4)
     ff_deriv_val = zeros!(pool, Float64, 4)
 
-    is_pest = equil_params.power_bp == 0 && equil_params.power_b == 0 && equil_params.power_r == 2 && equil_params.power_rc == 0
+    is_pest = equil_params.jac_type == "pest"
 
     for ipsi in (mpsi+1):-1:1  # outermost to innermost
         # Every tracer returns the surface sampled at theta_nodes, so all surfaces share SFL abscissae.
