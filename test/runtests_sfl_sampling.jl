@@ -52,13 +52,14 @@ using GeneralizedPerturbedEquilibrium
         )
         direct = efit_eq()
 
-        # Equal-arc Jacobian uses Bp in the SFL weight (power_bp = 1) and satisfies ∫₀¹ J dθ = dV/dψ.
+        # Equal-arc uses Bp in the SFL weight (power_bp = 1). The knot average of J is dV/dψ to rounding, because J is the
+        # θ-derivative of a periodic fit.
         direct_ea = efit_eq("equal_arc")
         dVdpsi_err = maximum(eachindex(direct_ea.rzphi_xs)) do i
             J_avg = sum(@view(direct_ea.rzphi_jac.nodal_derivs.partials[1, i, 1:128])) / 128
             abs(J_avg - direct_ea.profiles.dVdpsi_spline.y[i]) / abs(direct_ea.profiles.dVdpsi_spline.y[i])
         end
-        @test dVdpsi_err < 1e-3
+        @test dVdpsi_err < 1e-12
 
         # Resampled SFL knots are projected onto ψ = const along their ray.
         function knot_err(eq, raw_in)
@@ -85,9 +86,9 @@ using GeneralizedPerturbedEquilibrium
         Eq.direct_position!(raw_d3d)
         @test knot_err(dir_d3d, raw_d3d) < 1e-11
 
-        # Projection throws rather than returning silently when Newton stalls at a stationary point (∇ψ = 0 at axis).
+        # The refine solver throws rather than returning silently when Newton stalls at a stationary point (∇ψ = 0 at axis).
         params = Eq.FieldLineDerivParams(dir_d3d.ro, dir_d3d.zo, raw_d3d.psi_in, raw_d3d.sq_in,
             Eq.FastInterpolations.deriv1(raw_d3d.sq_in), raw_d3d.psio, 0, 0, 0, 0, Eq.DirectBField())
-        @test_throws ErrorException Eq.direct_refine(0.0, 0.0, 0.5 * raw_d3d.psio, params)
+        @test_throws Eq.Roots.ConvergenceFailed Eq.direct_refine(0.0, 0.0, 0.5 * raw_d3d.psio, params)
     end
 end
