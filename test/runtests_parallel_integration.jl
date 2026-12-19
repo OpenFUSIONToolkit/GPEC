@@ -162,7 +162,7 @@ end
         # GROWTH_TARGET, and the crossings stay where they were.
         intr.mhigh = 200
         respaced = GeneralizedPerturbedEquilibrium.ForceFreeStates.balance_integration_chunks(base_chunks, ctrl, intr)
-        @test all(c -> 100 * log(c.psi_end / c.psi_start) <= log(GeneralizedPerturbedEquilibrium.ForceFreeStates.GROWTH_TARGET) + 1e-9, respaced)
+        @test all(c -> intr.mhigh / 2 * log(c.psi_end / c.psi_start) <= log(GeneralizedPerturbedEquilibrium.ForceFreeStates.GROWTH_TARGET) + 1e-9, respaced)
         @test [(c.psi_end, c.ising, c.direction) for c in respaced if c.needs_crossing] ==
               [(c.psi_end, c.ising, c.direction) for c in balanced if c.needs_crossing]
         @test length(respaced) > length(balanced)
