@@ -62,6 +62,61 @@ With `compute_torque_response = true`, `plasma_response` refers that quadratic f
 Only the Hermitian part ``(T_{xe} + T_{xe}^\dagger)/2`` contributes to the torque; its eigenvectors are the applied spectra of extremal torque, and the anti-Hermitian part carries the energy.
 Each `perturbed_equilibrium(resp, rmp)` call contracts ``T_{xe}`` with its field into a `TorqueResponse`: the applied torque ``T_\mathrm{applied}`` and the source form ``T_\mathrm{source} = M^\dagger T M`` with one column of ``M`` per forcing source, so that driving the sources at scale factors ``s`` gives ``s^\dagger T_\mathrm{source}\, s / 2``.
 
+### Perturbed fields off the flux surfaces
+
+[`perturbed_field`](@ref GeneralizedPerturbedEquilibrium.PerturbedEquilibrium.perturbed_field) turns a no-wall perturbed
+equilibrium into [`MagneticField`](@ref GeneralizedPerturbedEquilibrium.PerturbedEquilibrium.MagneticField) parts that evaluate
+anywhere in the poloidal plane (`R > 0`) at any machine toroidal angle:
+
+| Part | Field | Fortran GPEC |
+|---|---|---|
+| `plasma` | vacuum field of the response minus the forcing (outside `psilim`, zero inside) | `pbrzphi` |
+| `coil` | free-space Biot–Savart field of the forcing's coils (`NaN` within `R/256` of a wire; coil forcing only) | `cbrzphi` |
+| `total` | `plasma + coil` outside (`plasma` alone without coil geometry); the response's `b` inside `psilim` | `brzphi` |
+| `equilibrium` | axisymmetric B₀ from direct ψ(R, Z) and F(ψ) (`F` at the plasma boundary outside; g-file, IMAS, or direct analytic) | `eqbrzphi` |
+
+```julia
+resp = plasma_response(ffs)
+for rmp in (RMPField("upper.dat"), RMPField("lower.dat"))
+    δB = perturbed_field(perturbed_equilibrium(resp, rmp))
+    B = δB(R_probe, φ_probe, Z_probe)                     # real total field at machine angles φ, summed over n
+    Btot = (δB.equilibrium + δB.total)(field_grid(δB; φ=[0.0, π / 2]))   # B₀ + δB on an R × φ × Z grid
+end
+```
+
+Calling a field returns `(; B_R, B_φ, B_Z, region)` `[T]` in machine coordinates (`region = 0` inside `psilim`, `1` outside),
+while [`harmonics`](@ref GeneralizedPerturbedEquilibrium.PerturbedEquilibrium.harmonics) returns complex amplitudes
+∝ `exp(i(mθ − nϕ))` on `ϕ = 0` (`ϕ = −helicity·φ`, `helicity = bt_sign·ip_sign`) with `B_ϕ` along internal `ϕ`
+(`B_φ = −helicity·B_ϕ`, synthesized at `φ` as `Re[X·e^{in·helicity·φ}]`; `gpec.h5` stores `PerturbedFields/*/B_phi` along
+laboratory `φ`). Fields on the same control surface add, and
+[`perturbed_field_operators`](@ref GeneralizedPerturbedEquilibrium.PerturbedEquilibrium.perturbed_field_operators) caches the
+2D no-wall operators ([Off-Surface Vacuum Field Evaluation](@ref)) on `resp` across forcings.
+
+Inside `psilim`, `total` evaluates `b` (`m ∈ [mlow, mhigh]`) via Newton `(ψ, θ)` inversion using unregularized `b^θ` and `b_ζ`
+(unlike the regularized `Response/` `b_R, b_Z, b_phi`). With coils, `B·n̂` is continuous across `psilim` in `[mlow, mhigh]`
+(out-of-band coil harmonics remain a truncation jump; `compute_coil_forcing_modes!` warns above 5% and names `delta_mlow` or
+`delta_mhigh` to raise); without coil geometry, `B·n̂` jumps across `psilim` by `−b_{n,ext}`.
+[`equilibrium_field`](@ref GeneralizedPerturbedEquilibrium.PerturbedEquilibrium.equilibrium_field) also builds `B₀` (`bt_sign·|F|/R`
+toroidally) from an equilibrium or `ForceFreeStatesResult` alone.
+
+#### Fields of the resonant surface currents
+
+[`resonant_fields`](@ref GeneralizedPerturbedEquilibrium.PerturbedEquilibrium.resonant_fields) (or `singular_surfaces = true`
+on [`perturbed_field`](@ref GeneralizedPerturbedEquilibrium.PerturbedEquilibrium.perturbed_field), stored on `δB.resonant`)
+builds the free-space field of each singular-coupling row's ideal shielding sheet on `ψ_s` (Fortran `vsbrzphi`), labelled by
+`row`, `m`, `n`, `psi`, and `current`:
+
+```julia
+pe = perturbed_equilibrium(resp, rmp)        # with compute_singular_coupling = true
+for f in resonant_fields(pe)
+    H = harmonics(f, R_probe, Z_probe)
+end
+```
+
+Each sheet carries current `I` in `m = nq` alone with normal flux `Φ = −L[:, m]·I/(2πn)`
+([Park et al. (2007a)](citations.md#PerturbedEquilibrium) Eq. 21b), evaluated as the exterior solution outside `ψ_s` and the
+interior solution inside (`B·n̂` continuous across `ψ_s`). These are free-space shielding diagnostics, not fields summing to `plasma`.
+
 ## Governing equations
 
 The applied field is specified as its normal-flux spectrum ``\Phi_x`` on the control surface, one entry per (m, n).
@@ -106,21 +161,36 @@ integrator = "Forward"             # the dense ξ solution the response needs ("
 [PerturbedEquilibrium]
 compute_singular_coupling = true   # resonant fields, islands and Chirikov parameter
 regularization_width = 0.05        # regularization of the ideal response at each rational surface (default 0)
+
+# Optional off-surface magnetic field evaluation (commented block in examples/DIIID-like_ideal_example/gpec.toml)
+[PerturbedFields]
+parts = ["plasma", "coil", "total", "equilibrium"] # default ["plasma"], plus "coil", "total" with coil forcing
+nR = 128                                           # Grid points in R (default 128)
+nZ = 128                                           # Grid points in Z (default 128)
+singular_surfaces = true                           # Also evaluate resonant shielding current sheets under PerturbedFields/Singular
 ```
 
+`[PerturbedFields]` also accepts `R_range = [min, max]` and `Z_range = [min, max]` in metres (default: the control-surface box padded by 30% of the minor radius), `points_file = "probes.h5"` (an HDF5 file with equal-length vectors `R` and `Z` in metres at its root; path relative to the deck directory), and `mtheta` (default `mtheta_vacuum`); `main` returns the [`PerturbedField`](@ref GeneralizedPerturbedEquilibrium.PerturbedEquilibrium.PerturbedField) as `perturbed_field`.
 `regularization_width` is for the NTV torque of an ideal solve only; see [Kinetic Forces](kinetic_forces.md).
 `compute_torque_response = true` adds the torque response matrices of a kinetic forward solve.
-In a script the same two steps are
+In a script the same steps are
 
 ```julia
 using GeneralizedPerturbedEquilibrium
 
 resp = plasma_response(ffs; compute_singular_coupling=true)
 pe   = perturbed_equilibrium(resp, rmp; regularization_width=0.05)   # rmp: an RMPField, see the Scripting API
+δB   = perturbed_field(pe; singular_surfaces=true)
 save_to_hdf5("gpec.h5", pe)
+save_to_hdf5("gpec.h5", δB)
 ```
 
-with the `RMPField` built from coils or a file as on the [Scripting API](api.md) page; computing the response does not write a file.
+with the `RMPField` built from coils or a file as on the [Scripting API](api.md) page; computing the response does not write a file. [`read_perturbed_field`](@ref GeneralizedPerturbedEquilibrium.PerturbedEquilibrium.read_perturbed_field) rebuilds the exterior `plasma` part from `gpec.h5` to evaluate at new points without rerunning:
+
+```julia
+f = read_perturbed_field("gpec.h5")
+f([2.3, 2.4], [0.0, 0.5], [0.0, 0.1])          # (; B_R, B_φ, B_Z, region)
+```
 
 ## Outputs
 
@@ -150,6 +220,12 @@ with the `RMPField` built from coils or a file as on the [Scripting API](api.md)
 | `PerturbedEquilibrium/Energies/plasma_energy`, `vacuum_energy`, `surface_energy` | the perturbed energies | J |
 | `PerturbedEquilibrium/Energies/toroidal_torque` | the boundary-response torque ``T_\phi``; for a matched result, the torque absorbed in the resistive layers, the sum over surfaces of each layer's dissipation ``\propto \operatorname{Im}\Delta_\pm \lvert d_\pm\rvert^2`` | N·m |
 | `PerturbedEquilibrium/TorqueResponse/psi`, `m`, `n`, `T_xe`, `T_source`, `T_applied`, `total_torque` | the torque response matrices of a kinetic forward solve and their contraction with the run's forcing | N·m/T², N·m |
+| `PerturbedFields/R`, `Z`, `region`, `n`, `helicity`, `flux` | off-surface grid coordinates, plasma/vacuum mask (`0` inside `psilim`, `1` outside), toroidal mode numbers, helicity, and control-surface plasma flux harmonics | m (`R`, `Z`), Wb (`flux`) |
+| `PerturbedFields/{Plasma,Coil,Total}/B_R`, `B_Z`, `B_phi` | complex off-surface field harmonics `[nR × nZ × nn]` on `ϕ = 0` (`B_phi = −helicity·B_ϕ` along laboratory `φ`) | T |
+| `PerturbedFields/Equilibrium/B_R`, `B_Z`, `B_phi` | real axisymmetric equilibrium field `[nR × nZ]` (`B_phi` along laboratory `φ`) | T |
+| `PerturbedFields/Points/R`, `Z`, `region`, `{Plasma,Coil,Total,Equilibrium}/B_*` | the same coordinates, mask, and field harmonics at scattered target points | m, T |
+| `PerturbedFields/Operator/n`, `plasma_R`, `plasma_Z`, `flux_basis`, `chi_ext` | cached 2D no-wall vacuum boundary nodes and operators used by `read_perturbed_field` | m (`plasma_*`), 1/m (`chi_ext`) |
+| `PerturbedFields/Singular/rational_index`, `rational_m`, `rational_n`, `rational_psi`, `resonant_current`, `flux`, `B_R`, `B_Z`, `B_phi`, `Points/B_*` | per-rational-surface shielding current sheets and their off-surface harmonic fields `[nR × nZ × nrow]` (`B_phi` along laboratory `φ`) | A (`resonant_current`), Wb (`flux`), T (`B_*`) |
 
 The `Analysis` module plots these; see [Analysis](analysis.md).
 `SingularCoupling/` quantities are indexed by rational-surface index, since with several n one q value can host several resonances; `rational_psi` and `rational_q` are attached to that axis as HDF5 dimension scales, so plotting against either is direct (`read(g["rational_q"])` in Julia, `dset.dims[0]["q_rational"]` through `h5py`).
@@ -159,6 +235,19 @@ The `Analysis` module plots these; see [Analysis](analysis.md).
 With several toroidal modes (`nn = [1, 2, ...]`) every `mode` axis in `PerturbedEquilibrium/` runs over the full `numpert_total = mpert·npert` space, m fastest and one block of `mpert` entries per n, labelled by `mode_m` and `mode_n`.
 The equilibrium is axisymmetric, so different n never couple: ``\Lambda``, ``L``, ``P`` and ``\varrho`` are block-diagonal in n with each block equal to the single-n matrix, the energies and the torque are sums of the single-n values evaluated on the diagonal blocks alone, `Response/` holds one block of columns per n, and `SingularCoupling/` has one row per resonant (surface, n) pair sorted by ψ, so an integer-q surface appears once for each n that resonates there and those rows are not neighbours in the Chirikov parameter.
 `truncate_at_rational_offset` is ignored for multi-n runs, so set the edge with `qhigh` or `psihigh` away from any rational m/n in the range; `KineticForces` still takes a single n.
+
+For comparisons with Fortran `vbrzphi` and `vvbrzphi`, [`control_surface_flux`](@ref GeneralizedPerturbedEquilibrium.PerturbedEquilibrium.control_surface_flux)
+gives the response and forcing fluxes, which `Vacuum.vacuum_field` evaluates with the same operators; a Fortran field
+file holds `(B_R, B_Z, −B_ϕ) = (B_R, B_Z, helicity·B_φ)` of GPEC's `harmonics` (`B_ϕ` internal) and `gpec.h5` (`B_phi = B_φ` laboratory), complex conjugated when the helicity is positive. Driven by the same
+control-surface flux, the two codes agree to ~1e-5 of the peak field beyond about five grid spacings from the surface;
+nearer the surface Fortran's finite-difference evaluation is off by up to the field itself, while GPEC's stays accurate
+down to the surface.
+
+Outside a rational surface ψ_s, beyond six grid spacings, `resonant_fields` agrees with Fortran's `vsbrzphi` to ≤ 5e-4 of
+the field for the same current, and the currents agree to ~1% once the radial grid resolves the surface (Solov'ev: `mpsi = 128`;
+at `mpsi = 16` both codes' q = 2 current is unconverged). Inside ψ_s, Fortran uses `2S[b]`, the single layer of the exterior
+solution, which is exact only in the cylindrical limit: on the Solov'ev example it differs from the interior field by ~0.5%
+of the peak field and breaks `B·n̂` continuity across the sheet by 8–15% of `b_n`.
 
 ## API reference
 
@@ -190,4 +279,19 @@ GeneralizedPerturbedEquilibrium.PerturbedEquilibrium.torque_profile
 GeneralizedPerturbedEquilibrium.PerturbedEquilibrium.coil_flux_spectra
 GeneralizedPerturbedEquilibrium.PerturbedEquilibrium.build_torque_response!
 GeneralizedPerturbedEquilibrium.PerturbedEquilibrium.apply_torque_response!
+```
+
+```@docs
+GeneralizedPerturbedEquilibrium.PerturbedEquilibrium.perturbed_field
+GeneralizedPerturbedEquilibrium.PerturbedEquilibrium.PerturbedField
+GeneralizedPerturbedEquilibrium.PerturbedEquilibrium.MagneticField
+GeneralizedPerturbedEquilibrium.PerturbedEquilibrium.harmonics
+GeneralizedPerturbedEquilibrium.PerturbedEquilibrium.resonant_fields
+GeneralizedPerturbedEquilibrium.PerturbedEquilibrium.equilibrium_field
+GeneralizedPerturbedEquilibrium.PerturbedEquilibrium.FieldTargets
+GeneralizedPerturbedEquilibrium.PerturbedEquilibrium.field_points
+GeneralizedPerturbedEquilibrium.PerturbedEquilibrium.field_grid
+GeneralizedPerturbedEquilibrium.PerturbedEquilibrium.perturbed_field_operators
+GeneralizedPerturbedEquilibrium.PerturbedEquilibrium.control_surface_flux
+GeneralizedPerturbedEquilibrium.PerturbedEquilibrium.read_perturbed_field
 ```

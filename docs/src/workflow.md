@@ -24,6 +24,7 @@ Every stage after `Equilibrium` reads the force-free states, and `KineticForces`
 | Is it Mercier, resistive-interchange or ballooning unstable? | `[LocalStability]` (+ `[Ballooning]`) | `LocalStability/D_I`, `LocalStability/D_R`, `LocalStability/ballooning_Delta_prime` |
 | What is the tearing stability index Δ′ at each rational surface? | `[ForceFreeStates] integrator = "Riccati"` or `"Galerkin"` (+ `[Riccati]` or `[Galerkin]`) | `SingularSurfaces/Delta_prime_matrix` |
 | How does the plasma respond to an RMP or error field; do islands overlap? | `[ForcingTerms]` + `[PerturbedEquilibrium]` | `PerturbedEquilibrium/SingularCoupling/resonant_area_weighted_field`, `…/island_half_width`, `…/chirikov_parameter` |
+| What is the perturbed, coil, or equilibrium magnetic field at `(R, Z)` probes or on a poloidal grid? | `[ForcingTerms]` + `[PerturbedEquilibrium]` + `[PerturbedFields]` | `PerturbedFields/{Plasma,Coil,Total,Equilibrium}/B_R`, `B_Z`, `B_phi` |
 | What NTV torque does that field drive? | `[KineticForces]` (+ `[Equilibrium] kinetic_file`) | `KineticForces/<method>/total_torque` |
 | How tight must the coil tolerances be to avoid locking? | `[ErrorFields]` | `ErrorFields/Risk/locking_probability_percent` |
 | What are the tearing growth rate and critical resonant field? | `[Tearing]` (+ `[SLAYER]` or `[GGJ]`) | `Tearing/Roots/gamma`, `Tearing/Roots/omega`, `Tearing/CriticalResonantField/` |
@@ -160,6 +161,7 @@ The keys each section accepts are the fields of its control struct, listed in th
 | `[Match]`, `[GGJ]` | the inner-layer matching stage and the options of its GGJ layer model | [Tearing](inner_layer.md) |
 | `[ForcingTerms]`, `[[ForcingTerms.coil_set]]` | the external field: a file or coil sets | [Forcing Terms](forcing_terms.md) |
 | `[PerturbedEquilibrium]` | the plasma response stage and its singular-coupling options | [Perturbed Equilibrium](perturbed_equilibrium.md) |
+| `[PerturbedFields]` | off-surface perturbed, coil, equilibrium and resonant-sheet magnetic fields on an `R–Z` grid or point set | [Perturbed Equilibrium](perturbed_equilibrium.md) |
 | `[KineticForces]` | the NTV torque stage and the kinetic solve of `ForceFreeStates` | [Kinetic Forces](kinetic_forces.md) |
 | `[Tearing]`, `[Tearing.search]`, `[Tearing.CriticalResonantField]`, `[SLAYER]` | the tearing stage, its root search, the critical field and the SLAYER layer model | [Tearing](inner_layer.md) |
 | `[ErrorFields]`, `[ErrorFields.MonteCarlo]`, `[ErrorFields.scenario]`, `[ErrorFields.Risk]`, `[ErrorFields.NTV]` | the error-field tolerance stage | [Error Fields](error_fields.md) |
@@ -214,6 +216,7 @@ All results are written to one HDF5 file (`[Run] output_file`, default `gpec.h5`
 | `LocalStability/` | `D_I`, `D_R`, `ballooning_Delta_prime` on `psi`; the α boundary on `ballooning_psi` |
 | `SingularSurfaces/` | Per-rational-surface data: `rational_psi`, `rational_q`, GGJ coefficients, `Delta_prime_matrix` and the PEST-3 matrices, `Match/`, `Kinetic/` |
 | `PerturbedEquilibrium/` | `ForcingModes/`, `Response/`, `ResponseMatrices/`, `SingularCoupling/`, `Energies/` |
+| `PerturbedFields/` | Off-surface `R–Z` grid and `Points/` magnetic-field harmonics (`Plasma/`, `Coil/`, `Total/`, `Equilibrium/`), `Operator/`, and `Singular/` |
 | `KineticForces/` | `<method>/` torque and energy profiles; `PerSpecies/<species>/<method>/` for multi-ion runs |
 | `ErrorFields/` | `CoilSensitivities/`, `MonteCarlo/`, `Risk/`, `NTV/` |
 | `Tearing/` | `PerSurface/`, `Roots/`, `LayerWidths/`, `Diagnostics/`, `CriticalResonantField/` |
@@ -228,7 +231,7 @@ Pass the file in place of a directory to replay it, from the shell or as `main([
 ./gpec runs/shot123/gpec.h5 --output-dir runs/shot123_reg --override PerturbedEquilibrium.regularization_width=0.05
 ```
 
-The replay writes `gpec_rerun.h5` (or `--output-name`) into `--output-dir`, default the current directory, and never overwrites its source; the inputs it replays from the snapshot (a forcing spectrum, tolerances, kinetic profiles, a wall file) are written beside it as `<stem>_forcing.h5`, `<stem>_tolerances.toml`, `<stem>_kinetic.h5` and `<stem>_wall.dat`.
+The replay writes `gpec_rerun.h5` (or `--output-name`) into `--output-dir`, default the current directory, and never overwrites its source; the inputs it replays from the snapshot (a forcing spectrum, field points, tolerances, kinetic profiles, a wall file) are written beside it as `<stem>_forcing.h5`, `<stem>_points.h5`, `<stem>_tolerances.toml`, `<stem>_kinetic.h5` and `<stem>_wall.dat`.
 `--override section.key=value` may repeat, and `--override-file` merges a TOML file of changes.
 A coil-driven run re-reads the coil files its deck names unless `--coil-source coils` is given, which rebuilds the field from the coil geometry stored in the file, so the original coil files are not needed.
 

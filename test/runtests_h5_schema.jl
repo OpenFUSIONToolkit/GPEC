@@ -46,6 +46,9 @@ include("h5_metadata_check.jl")
     @test _group_name_ok("Tearing/Scan", "Surface_1")        # scan indices verbatim
     @test _group_name_ok("Input/RawInputs/Coils", "my_coils") # raw-snapshot names verbatim
     @test _group_name_ok("", "SingularSurfaces")
+    @test _group_name_ok("", "PerturbedFields")
+    @test _group_name_ok("PerturbedFields", "Plasma")
+    @test !_group_name_ok("PerturbedFields", "plasma")
     @test !_group_name_ok("", "singular")
     @test !_group_name_ok("SingularSurfaces", "kinetic")
 end
