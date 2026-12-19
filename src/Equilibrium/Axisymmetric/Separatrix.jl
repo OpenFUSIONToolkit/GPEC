@@ -40,7 +40,9 @@ end
 
 # Follow |∇ψ|² downhill from a seed with damped Newton steps on ∇ψ = 0. Returns the critical point,
 # or `nothing` when the descent leaves the flux grid or stalls short of one.
-function _descend_to_critical_point(psi_in, ingest::DirectIngest, r::Float64, z::Float64, grad_tol::Float64)
+function _descend_to_critical_point(fmap::FluxMap, r::Float64, z::Float64, grad_tol::Float64)
+    psi_in = fmap.interp
+    (rmin, rmax), (zmin, zmax) = extrema(fmap.R), extrema(fmap.Z)
     for _ in 1:100
         d = _flux_derivatives(psi_in, r, z)
         g = d.pr^2 + d.pz^2
@@ -52,7 +54,7 @@ function _descend_to_critical_point(psi_in, ingest::DirectIngest, r::Float64, z:
         stepped = false
         while t >= 1e-6
             rn, zn = r + t * dr, z + t * dz
-            if ingest.rmin <= rn <= ingest.rmax && ingest.zmin <= zn <= ingest.zmax
+            if rmin <= rn <= rmax && zmin <= zn <= zmax
                 dn = _flux_derivatives(psi_in, rn, zn)
                 if dn.pr^2 + dn.pz^2 < g
                     r, z, stepped = rn, zn, true
@@ -81,7 +83,7 @@ reconstruction may place its boundary slightly inside the X-point flux.
 
 Returns `nothing` when the law does not apply or cannot be trusted:
 
-  - the equilibrium is not a direct (2D flux) one — an inverse equilibrium carries its own q;
+  - the equilibrium has no `flux_map` — an inverse equilibrium carries its own q;
   - no minimum of the poloidal field on the outermost surface leads to a saddle outside the grid
     (a plasma with no X-point nearby; a limited plasma that has one still gets a law);
   - q is not rising at the anchor;
@@ -91,9 +93,9 @@ Returns `nothing` when the law does not apply or cannot be trusted:
 function separatrix_q_law(equil::PlasmaEquilibrium;
     psi_max::Real=Float64(equil.profiles.xs[end]),
     shear_ratio::Real=SEPARATRIX_SHEAR_RATIO)
-    ingest = equil.ingest
-    ingest isa DirectIngest || return nothing
-    psi_in = cubic_interp((ingest.psi_xs, ingest.psi_ys), ingest.psi_rz; extrap=ExtendExtrap())
+    fmap = equil.flux_map
+    fmap === nothing && return nothing
+    psi_in = fmap.interp
     xs = equil.profiles.xs
     psi_anchor = min(Float64(psi_max), Float64(xs[end]))
     q_anchor = Float64(equil.profiles.q_spline(psi_anchor))
@@ -117,17 +119,16 @@ function separatrix_q_law(equil::PlasmaEquilibrium;
     # Each minimum of the poloidal field is where the surface passes a null; follow it there.
     n = length(bp)
     grad_tol = 1e-10 * maximum(bp .* rs)
-    merge_dist = 1e-6 * (ingest.rmax - ingest.rmin)
-    f_edge = abs(Float64(ingest.sq_fs[end, 1]))
+    merge_dist = 1e-6 * (maximum(fmap.R) - minimum(fmap.R))
     saddles = NamedTuple{(:psi, :A, :r, :z),NTuple{4,Float64}}[]
     for i in 1:n
         (bp[i] < bp[mod1(i - 1, n)] && bp[i] <= bp[mod1(i + 1, n)]) || continue
-        cp = _descend_to_critical_point(psi_in, ingest, rs[i], zs[i], grad_tol)
+        cp = _descend_to_critical_point(fmap, rs[i], zs[i], grad_tol)
         (cp === nothing || cp.det >= 0) && continue
-        psi_x = 1.0 - Float64(psi_in((cp.r, cp.z))) / ingest.psio
+        psi_x = 1.0 - Float64(psi_in((cp.r, cp.z))) / fmap.psio
         psi_x > psi_anchor || continue
         any(s -> hypot(s.r - cp.r, s.z - cp.z) < merge_dist, saddles) && continue
-        push!(saddles, (psi=psi_x, A=f_edge / (2π * cp.r * sqrt(-cp.det)), r=cp.r, z=cp.z))
+        push!(saddles, (psi=psi_x, A=fmap.F_edge / (2π * cp.r * sqrt(-cp.det)), r=cp.r, z=cp.z))
     end
     isempty(saddles) && return nothing
     sort!(saddles; by=s -> s.psi)

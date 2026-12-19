@@ -15,7 +15,8 @@ State `y = [R, Z, ∫dl/Bp, ∫dl/(R²Bp), ∫jac·dl/Bp]`.
 The independent variable `s` is arc length, in m.
 
 The tangent direction `(dR/ds, dZ/ds) = (∂ψ/∂Z, −∂ψ/∂R) / |∇ψ|` follows the
-ψ = const level set counterclockwise, staying on the flux surface without correction.
+ψ = const level set counterclockwise; per-step and per-sample normal projection
+(`_arclength_refine_normal`) removes accumulated drift off the level set.
 
 Near x-points where Bp → 0, the position integration (dy[1:2]) remains well-behaved
 because `grad_norm` never appears in the denominator alone. dy[3:5] use abstol=1e20
@@ -52,6 +53,26 @@ so the solver never restricts step size for them.
     rfac = sqrt((R - params.ro)^2 + (Z - params.zo)^2)
     rfac_eff = max(rfac, eps(Float64))
     dy[5] = Bp_eff^(params.power_bp - 1) * B_val^params.power_b / (R^params.power_r * rfac_eff^params.power_rc)
+end
+
+# Normal-gradient Newton projection of (R, Z) onto the ψ = psi0 level set.
+@inline function _arclength_refine_normal(R::Float64, Z::Float64, psi0::Float64, params::FieldLineDerivParams)
+    rc, zc = R, Z
+    tol_psi = 1e-13 * max(abs(params.psio), 1e-30)
+    for _ in 1:10
+        direct_get_bfield!(params.bfield, rc, zc, params.psi_in, params.sq_in, params.sq_in_deriv, params.psio; derivs=1)
+        f = params.bfield.psi - psi0
+        abs(f) <= tol_psi && return rc, zc
+        g2 = params.bfield.psir^2 + params.bfield.psiz^2
+        g2 <= 1e-28 && break
+        step = f / g2
+        rc -= step * params.bfield.psir
+        zc -= step * params.bfield.psiz
+        abs(step) * sqrt(g2) <= 1e-13 * max(abs(rc), 1.0) && break
+    end
+    df = params.psi_in((rc, zc)) - psi0
+    !(abs(df) <= 1e-9 * max(abs(params.psio), 1e-30)) && error("Flux-surface projection onto ψ = $psi0 failed to converge (|Δψ| = $(abs(df)), |ψ_axis| = $(abs(params.psio)))")
+    return rc, zc
 end
 
 """
@@ -104,13 +125,19 @@ outboard midplane (Z = zo, R > ro) after a minimum arc-length guard.
             terminate!(integrator)
         end
     end
-    callback = ContinuousCallback(condition, affect_upward!, nothing; save_positions=(true, false))
+    cb_term = ContinuousCallback(condition, affect_upward!, nothing; save_positions=(true, false))
+    cb_refine = DiscreteCallback((u, t, i) -> true, ig -> begin
+            rc, zc = _arclength_refine_normal(ig.u[1], ig.u[2], psi0_guess, params)
+            ig.u[1] = rc
+            ig.u[2] = zc
+        end; save_positions=(false, false))
+    callback = CallbackSet(cb_term, cb_refine)
 
     prob = ODEProblem{true}(arclength_fieldline_der!, u0, (0.0, 1.0e4), params)
     # Tight tolerances on position (y[1:2]); integrals (y[3:5]) effectively unconstrained near x-points
     reltol_vec = [equil_config.flux_surface_rtol, equil_config.flux_surface_rtol, 1e20, 1e20, 1e20]
     abstol_vec = [equil_abstol(equil_config.flux_surface_rtol), equil_abstol(equil_config.flux_surface_rtol), 1e20, 1e20, 1e20]
-    sol = solve(prob, BS5(); callback=callback, reltol=reltol_vec, abstol=abstol_vec,
+    sol = solve(prob, Vern9(); callback=callback, reltol=reltol_vec, abstol=abstol_vec,
         dt=2π / 200, adaptive=true, dense=true)
     # The only complete ending is the callback's terminate! on return to the midplane; Success means it never fired.
     sol.retcode == ReturnCode.Terminated || error(
@@ -145,10 +172,11 @@ outboard midplane (Z = zo, R > ro) after a minimum arc-length guard.
         y_out[i, 5] = sol.u[i][5]
     end
 
-    # The integration variable is arc length, so η at a sample is unwrapped against its bracketing step.
+    # Project resampled SFL points back onto ψ = psi0_guess and unwrap η against the bracketing step.
     function state_row(u, _s, lo)
-        η = y_out[lo, 1] + rem2pi(atan(u[2] - zo, u[1] - ro) - η_atan[lo], RoundNearest)
-        return (η, u[3], sqrt((u[1] - ro)^2 + (u[2] - zo)^2), u[4], u[5])
+        R_s, Z_s = _arclength_refine_normal(u[1], u[2], psi0_guess, params)
+        η = y_out[lo, 1] + rem2pi(atan(Z_s - zo, R_s - ro) - η_atan[lo], RoundNearest)
+        return (η, u[3], sqrt((R_s - ro)^2 + (Z_s - zo)^2), u[4], u[5])
     end
 
     # bfield at the starting point carries F and P for the surface-averaged quantities

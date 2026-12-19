@@ -1,6 +1,6 @@
 # Utilities
 
-`Utilities` holds the helpers shared by the physics modules: Fourier transforms and adaptive sampling, physical constants, the neoclassical resistivity closures and trapped fraction, the HDF5 annotation layer of `gpec.h5`, the Hermite finite-element basis, and the IMAS export.
+`Utilities` holds the helpers shared by the physics modules: Fourier transforms and adaptive sampling, physical constants, the neoclassical resistivity closures and trapped fraction, threading and HDF5/BLAS concurrency controls, the HDF5 annotation layer of `gpec.h5`, the Hermite finite-element basis, and the IMAS export.
 
 ## Fourier transforms and sampling
 

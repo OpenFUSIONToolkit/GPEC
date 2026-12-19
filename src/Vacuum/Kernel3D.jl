@@ -82,6 +82,21 @@ coincidence (`r² < 1e-30`). Written by component: `dot` would let `@fastmath` r
 end
 
 """
+    laplace_kernel_gradients(x, y, n) -> (single, ∇single, double, ∇double)
+
+[`laplace_kernel`](@ref) with its gradients in the observer `x`; zero at coincidence. Used off the surface, not in the solve.
+"""
+@inline function laplace_kernel_gradients(x::SVector{3,Float64}, y::SVector{3,Float64}, n::SVector{3,Float64})
+    Δ = x - y
+    r2 = dot(Δ, Δ)
+    r2 < 1e-30 && return (0.0, zero(SVector{3,Float64}), 0.0, zero(SVector{3,Float64}))
+    rinv = inv(sqrt(r2))
+    r3inv = rinv * rinv * rinv
+    double = dot(Δ, n) * r3inv
+    return (rinv, -r3inv * Δ, double, r3inv * n - (3 * double * rinv * rinv) * Δ)
+end
+
+"""
 Extract a periodically wrapped `PATCH_DIM × PATCH_DIM` patch centered at `(idx_pol_center, idx_tor_center)`.
 """
 function extract_patch!(patch::AbstractMatrix, data::AbstractVector, idx_pol_center::Int, idx_tor_center::Int, npol::Int, ntor::Int, PATCH_DIM::Int)
@@ -205,11 +220,12 @@ Used to screen out far plasma–wall observers (`d ≥ NEAR_GAP * h`) before ext
 end
 
 """
-    closest_source_point!(patch, quad, r, i, j) -> (; i, j, U, V, d, hθ, hζ)
+    closest_source_point!(patch, quad, r, i, j) -> (; i, j, U, V, d, signed_d, hθ, hζ, h, foot, normal_outward)
 
 Refine the source point closest to `r` starting from collocation node `(i, j)`. `patch` is left holding the upsampled
 patch about the updated `(i, j)`, re-centred as the Gauss–Newton search moves, and `(U, V)` are the point's coordinates
-on it; `d` is the distance and `hθ`, `hζ` the local node spacings.
+on it; `d` is the Euclidean distance, `signed_d` the signed distance along outward unit normal `normal_outward`,
+`hθ`, `hζ` the local node spacings (`h = max(hθ, hζ)`), and `foot` the surface point.
 """
 function closest_source_point!(patch::Matrix{SurfacePoint}, quad::SourceQuadrature, r::SVector{3,Float64}, i::Int, j::Int)
     mtheta, nzeta = quad.source.mtheta, quad.source.nzeta
@@ -227,9 +243,10 @@ function closest_source_point!(patch::Matrix{SurfacePoint}, quad::SourceQuadratu
         i, j, U, V = mod1(i + su, mtheta), mod1(j + sv, nzeta), U - 2su, V - 2sv
     end
     q = interpolate_patch(patch, U, V, val)[1]
-    d, hθ, hζ = norm(r - q.r), norm(q.rθ) * dθ, norm(q.rζ) * dζ
-    d < 1e-3 * min(hθ, hζ) && throw(ArgumentError("plasma and wall touch (gap $(d) m)"))
-    return (; i, j, U, V, d, hθ, hζ)
+    normal_outward = -quad.source.normal_orient * normalize(cross(q.rθ, q.rζ))
+    d, signed_d = norm(r - q.r), dot(r - q.r, normal_outward)
+    hθ, hζ = norm(q.rθ) * dθ, norm(q.rζ) * dζ
+    return (; i, j, U, V, d, signed_d, hθ, hζ, h=max(hθ, hζ), foot=q.r, normal_outward)
 end
 
 """
@@ -317,6 +334,7 @@ function kernel_row!(ws::KernelWorkspace, quad::SourceQuadrature, observer, idx_
         if node.d <= NEAR_GAP * node.h
             # Close cross-surface: polar patch centred on the closest source point, with radial nodes sinh-graded to the gap
             cp = closest_source_point!(patch, quad, r_obs, node.i, node.j)
+            cp.d < 1e-3 * min(cp.hθ, cp.hζ) && throw(ArgumentError("plasma and wall touch (gap $(cp.d) m)"))
             # Kernel peak width in normalized patch radius ρ ∈ [0, 1], using min(hθ, hζ) for the sharpest polar direction
             ε = cp.d / (quad.patch_rad * min(cp.hθ, cp.hζ))
             add_near_correction!(ws, quad, r_obs, cp.i, cp.j, cp.U, cp.V, sinh_nodes(ε, 0.0, 1.0, quad.cross_radial_rule), quad.cross_order)
@@ -380,12 +398,11 @@ function compute_3D_kernel_matrices!(
     # One operator row is accumulated per observer, so the field-period fold and the basis change both happen before anything is stored.
     # `store_kernel_row!` needs two rows of scratch: the reconstructed partner and their combination.
     nsym = sym_basis === nothing ? 0 : 2 * num_points_per_fp
-    workspaces = [KernelWorkspace{eltype(phases)}(4 * PATCH_RAD + 1, source.mtheta, source.nzeta ÷ length(phases), num_points_per_fp, nsym)
-                  for _ in 1:Threads.maxthreadid()]
-
-    # :static pins each task to its thread, so the threadid()-indexed scratch below stays private
-    Threads.@threads :static for i_pair in eachindex(observers)
-        ws = workspaces[Threads.threadid()]
+    Utilities.parallel_for_workspace(
+        () -> KernelWorkspace{eltype(phases)}(4 * PATCH_RAD + 1, source.mtheta, source.nzeta ÷ length(phases), num_points_per_fp, nsym),
+        eachindex(observers);
+        greedy=true
+    ) do i_pair, ws
         kernel_row!(ws, quad, observer, observers[i_pair])
         store_kernel_row!(grad_blocks, sym_basis, ws.row_double, ws.sym_work, i_pair, row_index, col_index)
         populate_greenfunction && store_kernel_row!(green_blocks, sym_basis, ws.row_single, ws.sym_work, i_pair, row_index, 1)

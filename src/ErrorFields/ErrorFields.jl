@@ -4,7 +4,7 @@ module ErrorFields
 ErrorFields - Error-field sensitivity of a perturbed equilibrium to coil misalignment
 
 Given one perturbed-equilibrium solve and its coil sets, the module linearizes the resonant
-drive of each named coil set with respect to its rigid-body degrees of freedom, so that any
+drive of each named coil set with respect to its placement degrees of freedom (rigid motion, or the n-fold distortions at n ≥ 2), so that any
 tolerance question downstream (Monte Carlo over manufacturing tolerances, locking risk,
 allowable-tolerance scans) reduces to cheap linear algebra on a small table instead of a new
 plasma solve or a new Biot-Savart integration.
@@ -17,7 +17,7 @@ plasma solve or a new Biot-Savart integration.
 - `Overlap.jl`: `ResonantDriveContext` (everything a finished run offers for judging coil geometry,
   gathered once), `coil_overlaps`, `combine_overlaps`, `applied_spectrum` — the entry point for
   evaluating a coil design against a stored solve without re-running the plasma
-- `Sensitivity.jl`: `compute_coil_sensitivities` (central-difference sweep of every rigid
+- `Sensitivity.jl`: `compute_coil_sensitivities` (central-difference sweep of every placement
   shift and tilt of every coil set on one shared boundary grid), `sensitivity_table`
 - `Output.jl`: HDF5 writer under `ErrorFields/CoilSensitivities/` and the matching reader
 - `ToleranceTOML.jl`: the tolerance input file — `read_tolerance_toml`, `ToleranceSet`,
