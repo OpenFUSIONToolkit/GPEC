@@ -649,6 +649,20 @@ using Printf
             return Eq.equilibrium_solver(dri)
         end
 
+        @testset "Midplane found where near-separatrix θ moves it far from θ = 0.5" begin
+            # 1e-4 from the X-point, PEST and Boozer θ put the inboard midplane below θ = 0.25.
+            gfile = joinpath(@__DIR__, "..", "examples", "DIIID-like_ideal_example", "TkMkr_D3Dlike_Hmode.geqdsk")
+            rsep_of(jac) =
+                Eq.PlasmaEquilibrium(
+                    Eq.EquilibriumConfig(; eq_filename=gfile, eq_type="efit", jac_type=jac,
+                        grid_type="core_edge_packed", psilow=0.01, psihigh=0.99999, mpsi=64, mtheta=128)
+                ).params.rsep
+            rsep_arc = rsep_of("equal_arc")
+            for jac in ("pest", "boozer", "hamada")
+                @test rsep_of(jac) ≈ rsep_arc rtol = 1e-5
+            end
+        end
+
         @testset "Solovev flux map is exact, live and replayed" begin
             eq_config = Eq.EquilibriumConfig(; eq_type="sol", eq_filename="unused", jac_type="pest",
                 grid_type="core_edge_packed", psilow=1e-4, psihigh=0.99, mpsi=32, mtheta=64)
