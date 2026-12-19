@@ -943,6 +943,40 @@ include("display_check.jl")
             end
         end
 
+        @testset "perturbed fields" begin
+            # Single run exercising [PerturbedFields] deck-vs-API parity across mtheta, R_range, Z_range, points_file, all parts, and singular_surfaces.
+            mktempdir() do dir
+                hoop = Dict{String,Any}("name" => "hoop", "source" => "pf_hoop", "radius" => 12.0, "height" => 1.2,
+                    "currents" => [2.0e3], "tiltx" => [3.0])
+                _stage_deck(dir;
+                    extra_sections=Dict{String,Any}(
+                        "TJAnalytic" => Dict{String,Any}("solver" => "direct"),
+                        "ForcingTerms" => Dict{String,Any}("forcing_data_format" => "coil", "mtheta_coil" => 128, "nzeta_coil" => 32,
+                            "coil_set" => [hoop]),
+                        "PerturbedEquilibrium" => Dict{String,Any}("compute_singular_coupling" => true),
+                        "PerturbedFields" => Dict{String,Any}("mtheta" => 72, "nR" => 8, "nZ" => 10, "R_range" => [7.5, 12.5],
+                            "Z_range" => [-1.8, 1.8], "points_file" => "points.h5",
+                            "parts" => ["plasma", "coil", "total", "equilibrium"], "singular_surfaces" => true)))
+                h5open(f -> (f["R"] = [11.5, 10.0]; f["Z"] = [0.0, 0.0]), joinpath(dir, "points.h5"), "w")
+                reference = GPEC.main([dir])
+                δB = perturbed_field(reference.pe; mtheta=72, singular_surfaces=true)
+                rf = resonant_fields(reference.pe; mtheta=72)
+                eq_f = equilibrium_field(reference.equil; psilim=reference.ffs.psilim, mtheta=72)
+                grid = field_grid(δB; nR=8, nZ=10, R_range=[7.5, 12.5], Z_range=[-1.8, 1.8])
+                pts = field_points([11.5, 10.0], [0.0, 0.0])
+                api_file = joinpath(dir, "api.h5")
+                save_to_hdf5(api_file, δB; grid, points=pts, parts=[:plasma, :coil, :total, :equilibrium])
+                @test !isempty(rf) && [f.label.m for f in rf] == [f.label.m for f in reference.perturbed_field.resonant]
+                # The tabulated ψ(R, Z) of the direct solve does not cover the whole grid: B₀ is NaN off it, on both paths alike.
+                B0_R = harmonics(eq_f, grid).B_R
+                @test any(isnan, B0_R) && count(isfinite, B0_R) > 20 && isapprox(B0_R, harmonics(δB.equilibrium, grid).B_R; rtol=1e-12, nans=true)
+                for p in ("R", "Z", "region", "Plasma/B_R", "Coil/B_phi", "Total/B_Z", "Equilibrium/B_phi",
+                    "Points/R", "Points/Total/B_R", "Singular/rational_m", "Singular/B_R", "Singular/Points/B_phi")
+                    @test isapprox(h5read(api_file, "PerturbedFields/$p"), h5read(joinpath(dir, "gpec.h5"), "PerturbedFields/$p"); rtol=1e-12, nans=true)
+                end
+            end
+        end
+
         @testset "IMAS equilibrium" begin
             # A deck cannot load an IMAS dd yet (eq_type = "imas" takes one only through the API), so
             # imas_use_inverse and the kinetic profiles read from core_profiles are API-only for now.

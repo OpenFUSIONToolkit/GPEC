@@ -2,6 +2,7 @@ module ForcingTerms
 # Module for external field specification and forcing term calculations
 
 using DelimitedFiles
+using FFTW: fft, ifft
 using HDF5
 using LinearAlgebra
 
