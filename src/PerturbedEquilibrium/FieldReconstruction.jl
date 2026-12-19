@@ -934,8 +934,8 @@ neoclassical-transport (NTV) calculation is driven by. The transformation is pur
 `xi_modes` go through the S, T, X, Y, Z geometric matrices `geometric_matrices`
 ([`ForceFreeStates.build_kinetic_metric_matrices`](@ref GeneralizedPerturbedEquilibrium.ForceFreeStates.build_kinetic_metric_matrices))
 into the J·B²-weighted κ·ξ and ∇·ξ⊥, which an inverse DFT, a division by J·B² and a forward DFT de-weight on each
-surface (Fortran PENTRC `set_peq`). Then δ|B|/B = −(∇·ξ⊥ + κ·ξ), so the curvature term is not stored.
-Each n block uses its own geometric-matrix block.
+surface. Then δ|B|/B = −(∇·ξ⊥ + κ·ξ), so the curvature term is not stored.
+Each n block uses its own geometric-matrix block. Matches the perturbation built in Fortran PENTRC `set_peq`.
 
 The spectra inherit the `regularization_width` of `xi_modes` (through `clebsch_psi1` and `clebsch_alpha`). With a width of 0
 they diverge at the rational surfaces of an ideal solve, and a radial integral over them is set by those layers.

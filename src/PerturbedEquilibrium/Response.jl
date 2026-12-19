@@ -115,7 +115,7 @@ function apply_response!(state::PerturbedEquilibriumState; verbose::Bool=false)
     state.b_n_modes = b_n_modes
     state.xi_n_modes = xi_n_modes
 
-    # Lagrangian δ|B|/B and ∇·ξ⊥, the drive of a neoclassical-transport calculation (Fortran PENTRC set_peq).
+    # Lagrangian δ|B|/B and ∇·ξ⊥, the drive of a neoclassical-transport calculation.
     state.delta_B_over_B_lagrangian_modes, state.div_xi_perp_modes =
         compute_field_strength_modes(xi_modes, state.psi_grid, ffs, resp.geometric_matrices)
 

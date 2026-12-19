@@ -250,7 +250,7 @@ end
 
 Populate the perturbation interpolants of `kf_intr` over ψ from the perturbed equilibrium: `xs_m`
 ([ξ^ψ, ∂ξ^ψ/∂ψ, ξ^α], the Clebsch displacements) and the Lagrangian δ|B|/B (`dbob_m`) and ∇·ξ⊥ (`divx_m`) spectra
-that `PerturbedEquilibrium` derives and writes (Fortran PENTRC `set_peq`). Errors unless the run has a single
+that `PerturbedEquilibrium` derives and writes. Errors unless the run has a single
 toroidal mode.
 """
 function set_perturbation_data!(kf_intr::KineticForcesInternal, pe_state::PerturbedEquilibrium.PerturbedEquilibriumState)
