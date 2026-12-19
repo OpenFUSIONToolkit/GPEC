@@ -352,6 +352,11 @@ FastInterpolations.value_gradient(fmap::FluxMap, pt; kwargs...) = _value_gradien
 _value_gradient(interp::FastInterpolations.CubicInterpolantND, pt; kwargs...) = value_gradient(interp, pt; kwargs...)
 _value_gradient(interp, pt; kwargs...) = (interp(pt; kwargs...), (interp(pt; deriv=DerivOp(1, 0), kwargs...), interp(pt; deriv=DerivOp(0, 1), kwargs...)))
 
+# Whether ψ is defined at (R, Z): everywhere for a closed-form map, only on its grid for a tabulated one.
+covers(fmap::FluxMap, R::Real, Z::Real) = _covers(fmap.interp, fmap, R, Z)
+_covers(::FastInterpolations.CubicInterpolantND, fmap, R, Z) = fmap.R[1] <= R <= fmap.R[end] && fmap.Z[1] <= Z <= fmap.Z[end]
+_covers(_, fmap, R, Z) = true
+
 # The flux map of a formed run input: a direct source's own (positioned) map, or an IMAS combined ingest's rectangular
 # map, which is already normalized to the equilibrium's LCFS flux; none for an inverse source alone.
 flux_map(input::DirectRunInput) = FluxMap(input)

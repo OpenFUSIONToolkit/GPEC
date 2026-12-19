@@ -73,7 +73,7 @@ anywhere in the poloidal plane (`R > 0`) at any machine toroidal angle:
 | `plasma` | vacuum field of the response minus the forcing (outside `psilim`, zero inside) | `pbrzphi` |
 | `coil` | free-space Biot–Savart field of the forcing's coils (`NaN` within `R/256` of a wire; coil forcing only) | `cbrzphi` |
 | `total` | `plasma + coil` outside (`plasma` alone without coil geometry); the response's `b` inside `psilim` | `brzphi` |
-| `equilibrium` | axisymmetric B₀ from direct ψ(R, Z) and F(ψ) (`F` at the plasma boundary outside; g-file, IMAS, or direct analytic) | `eqbrzphi` |
+| `equilibrium` | axisymmetric B₀ from direct ψ(R, Z) and F(ψ) (`F` at the plasma boundary outside; g-file, IMAS, or direct analytic; `NaN` outside the grid of a tabulated ψ(R, Z)) | `eqbrzphi` |
 
 ```julia
 resp = plasma_response(ffs)

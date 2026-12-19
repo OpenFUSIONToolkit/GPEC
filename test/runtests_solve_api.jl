@@ -934,10 +934,12 @@ include("display_check.jl")
                 api_file = joinpath(dir, "api.h5")
                 save_to_hdf5(api_file, δB; grid, points=pts, parts=[:plasma, :coil, :total, :equilibrium])
                 @test !isempty(rf) && [f.label.m for f in rf] == [f.label.m for f in reference.perturbed_field.resonant]
-                @test harmonics(eq_f, grid).B_R ≈ harmonics(δB.equilibrium, grid).B_R rtol = 1e-12
+                # The tabulated ψ(R, Z) of the direct solve does not cover the whole grid: B₀ is NaN off it, on both paths alike.
+                B0_R = harmonics(eq_f, grid).B_R
+                @test any(isnan, B0_R) && count(isfinite, B0_R) > 20 && isapprox(B0_R, harmonics(δB.equilibrium, grid).B_R; rtol=1e-12, nans=true)
                 for p in ("R", "Z", "region", "Plasma/B_R", "Coil/B_phi", "Total/B_Z", "Equilibrium/B_phi",
                     "Points/R", "Points/Total/B_R", "Singular/rational_m", "Singular/B_R", "Singular/Points/B_phi")
-                    @test h5read(api_file, "PerturbedFields/$p") ≈ h5read(joinpath(dir, "gpec.h5"), "PerturbedFields/$p") rtol = 1e-12
+                    @test isapprox(h5read(api_file, "PerturbedFields/$p"), h5read(joinpath(dir, "gpec.h5"), "PerturbedFields/$p"); rtol=1e-12, nans=true)
                 end
             end
         end
