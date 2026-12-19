@@ -472,7 +472,7 @@ function kinetic_torque(pe::PerturbedEquilibrium.PerturbedEquilibriumState, ctrl
     axis_psi_c = axis_validity_boundary(ctrl, species, kinetic_profiles, equil, Float64[sng.psifac for sng in ffs.surfaces])
 
     kf_intr = KineticForcesInternal(equil; verbose)
-    set_perturbation_data!(kf_intr, pe, ffs, equil, ffs.metric)
+    set_perturbation_data!(kf_intr, pe)
     if species === nothing
         total = KineticForcesState()
         compute_torque_all_methods!(total, kf_intr, ctrl, equil, kinetic_profiles; axis_psi_c)
