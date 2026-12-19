@@ -1,6 +1,6 @@
 # Compare the area-normalized b^ψ (PerturbedEquilibrium/Response/psi_area = b^ψ/⟨J·|∇ψ|⟩_θ) for one
 # poloidal harmonic between two GPEC runs that are identical except for which ξ feeds PerturbedEquilibrium:
-#   (1) IDEAL galerkin matched ξ   (integrator = "Galerkin" with [Match] ideal = true)
+#   (1) IDEAL galerkin ξ           (integrator = "Galerkin", no [Match]: its solution is the ideal ξ)
 #   (2) FORWARD ξ                  (integrator = "Forward", no [Match])
 #
 # PE writes no ψ grid, so it's reconstructed: gal-ideal → ForceFreeStates/Solutions/GalerkinIntegration/psi (already excludes on-surface points);

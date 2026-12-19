@@ -11,7 +11,7 @@ Insert kinetic evaluation knots across near-singular structure of F̄ that the g
 resolve. Scans cond(F̄) (the same operator `find_kinetic_singular_surfaces!` searches — Park &
 Logan Eq. 70, so shifted and split resonances are included), takes peaks between
 `relaxed_frac`·threshold and the singular threshold, measures each peak's FWHM, and adds knots
-only where fewer than `target` knots lie inside it. New points respect `MIN_KNOT_SPACING`, stay
+only where fewer than `target` knots lie inside it. New points respect `Equilibrium.min_knot_spacing`, stay
 above the near-axis validity band, and are capped at `max_add`; each costs one kernel evaluation
 and the existing values are reused. A well-resolved grid inserts nothing.
 """
@@ -49,8 +49,9 @@ function refine_grid_at_fbar_peaks(xs::Vector{Float64}, kw::Array{ComplexF64,3},
         w = (scan[r] - scan[l]) / 3
         for x in (scan[i], scan[i] - w, scan[i] + w)
             (lo < x < hi && x > 2 * psi_c) || continue
-            any(y -> abs(y - x) < Equilibrium.MIN_KNOT_SPACING, xs) && continue
-            any(y -> abs(y - x) < Equilibrium.MIN_KNOT_SPACING, add) && continue
+            hmin_x = Equilibrium.min_knot_spacing(x)
+            any(y -> abs(y - x) < hmin_x, xs) && continue
+            any(y -> abs(y - x) < hmin_x, add) && continue
             push!(add, x)
         end
     end
@@ -227,12 +228,8 @@ function _compute_fkg_matrices(
     r3_flat = zeros(ComplexF64, mpsi, np^2)
     ga_flat = zeros(ComplexF64, mpsi, np^2)
 
-    # Each ψ writes its own row of the *_flat arrays; the only shared mutable is the
-    # bracket-search hint, one per thread. `:static` pins tasks so threadid() indexing is sound.
-    thread_hints = [Ref(1) for _ in 1:Threads.maxthreadid()]
-
-    Threads.@threads :static for ipsi in 1:mpsi
-        hint = thread_hints[Threads.threadid()]
+    # Each ψ writes its own row of the *_flat arrays with a task-local spline bracket hint.
+    Utilities.parallel_for_workspace(() -> Ref(1), 1:mpsi) do ipsi, hint
         psi = xs[ipsi]
 
         # Evaluate ideal and kinetic matrices from splines (full np×np, block-diagonal in n)

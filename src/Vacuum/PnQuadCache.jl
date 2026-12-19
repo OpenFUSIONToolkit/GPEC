@@ -1,5 +1,5 @@
 # Precomputed constants for the 32-point Gauss quadrature in Pn_minus_half_2007!: node constants fixed at load
-# time, and a per-n sinh/cosh cache (independent of s) behind a SpinLock that callers query once per kernel call.
+# time, and a per-n sinh/cosh cache (independent of s) behind a ReentrantLock that callers query once per kernel call.
 
 # ── Quadrature node constants (integration limits: xl=0, xu=5) ───────────────
 # Uses gausslegendre(32) directly because this file is included before Kernel2D.jl.
@@ -35,18 +35,16 @@ struct PnQuadEntry
 end
 
 const _PN_CACHE = Dict{Int,PnQuadEntry}()
-const _PN_CACHE_LOCK = Threads.SpinLock()
+const _PN_CACHE_LOCK = ReentrantLock()
 
 """
     reset_caches!()
 
-Empty Vacuum's run-filled module-level caches: the per-n Legendre quadrature entries and the
-singular-quadrature data. Called after the precompile workload so no run state is serialized
+Empty Vacuum's run-filled module-level cache of per-n Legendre quadrature entries. Called after the precompile workload so no run state is serialized
 into the package image.
 """
 function reset_caches!()
     @lock _PN_CACHE_LOCK empty!(_PN_CACHE)
-    @lock _SINGULAR_QUAD_LOCK SINGULAR_QUAD_CACHE[] = nothing
     return nothing
 end
 

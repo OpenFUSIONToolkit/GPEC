@@ -8,280 +8,342 @@
 # Original implementation: Dhairya Malhotra
 #
 # Modifications Copyright (C) 2026 Columbia Fusion Research Center and Seoul National University:
-#   - Julia translation; runtime patch, quadrature and interpolation orders (default Lagrange
-#     order 5), with the patch clamped on coarse grids
+#   - Julia translation; runtime patch, quadrature and interpolation orders, with the patch clamped on coarse grids
 #   - stencil corner by rounding, so odd orders are equivariant under the patch's pi-rotation
-#   - one sparse interpolation matrix, applied forward to the geometry and transposed to scatter weights
+#   - one near-field routine for every row: polar nodes interpolated and their weights scattered by per-node Lagrange
+#     stencils (no stored interpolation matrix), about the observer or, off the source surface, the closest source point
 #   - VACUUM kernel convention: 1/r and n.grad'(1/r) over 2pi, unit Green's-identity diagonal
 #   - far field by the trapezoidal rule on the collocation grid, without upsampling
-#   - singular correction applied to plasma-wall cross-surface blocks
+#   - patch geometry upsampled 2x by trigonometric interpolation to refine the polar interpolation stencil,
+#     correction weights folded back to the collocation nodes by its transpose (BIEST instead upsamples the
+#     whole surface and density and shrinks the patch)
+#   - plasma-wall rows: sinh-mapped radial nodes [Johnston & Elliott, Int. J. Numer. Meth. Engng 62 (2005) 564]; rows
+#     beyond NEAR_GAP node spacings take the trapezoidal rule alone
 #   - dense operator row assembly, field-period folding, stellarator-symmetric basis, threading
 #
 # SPDX-License-Identifier: Apache-2.0
 # Full text in LICENSES/Apache-2.0.txt; attribution in NOTICE.
 
 """
-    SingularQuadratureData
-
-Precomputed polar singular-correction quadrature (Malhotra JCP 397 (2019) 108791, Sec. 3.2).
-
-## Fields
-
-  - `Gpou::Matrix{Float64}`: Partition of unity on the Cartesian patch, `Gpou = -χ` (PATCH_DIM × PATCH_DIM)
-  - `Ppou::Matrix{Float64}`: Partition of unity times polar quadrature weights (RAD_DIM × ANG_DIM)
-  - `P2G::SparseMatrixCSC{Float64,Int}`: Lagrange interpolation matrix (Ngrid × Npolar): `polar = P2G' * patch`, `grid = P2G * polar`
-  - `PATCH_DIM::Int`: Patch width `2 * PATCH_RAD + 1`
-  - `PATCH_RAD::Int`: Number of points on each side of the source point treated as singular
-  - `ANG_DIM::Int`: Number of angular quadrature points
-  - `RAD_DIM::Int`: Number of radial quadrature points
-  - `INTERP_ORDER::Int`: Lagrange interpolation order
+Thread-local scratch for `compute_3D_kernel_matrices!`, one per thread so the parallel observer loop does not race.
+`patch` holds the upsampled source patch and `M_grid` the double- and single-layer correction weights on it;
+`T` is the operator row's element type.
 """
-struct SingularQuadratureData
-    Gpou::Matrix{Float64}
-    Ppou::Matrix{Float64}
-    P2G::SparseMatrixCSC{Float64,Int}
-    PATCH_DIM::Int
-    PATCH_RAD::Int
-    ANG_DIM::Int
-    RAD_DIM::Int
-    INTERP_ORDER::Int
+struct KernelWorkspace{T<:Number}
+    patch::Matrix{SurfacePoint}
+    M_grid::Array{Float64,3}
+    fold_tmp::Matrix{Float64}
+    folded_patch::Matrix{T}
+    row_single::Vector{T}
+    row_double::Vector{T}
+    sym_work::Vector{ComplexF64}
+end
+
+function KernelWorkspace{T}(UP_DIM::Int, mtheta::Int, nzeta_fp::Int, nrow::Int, nsym::Int) where {T}
+    return KernelWorkspace{T}(
+        fill(zero(SurfacePoint), UP_DIM, UP_DIM),
+        zeros(UP_DIM, UP_DIM, 2),
+        zeros(UP_DIM, mtheta),
+        zeros(T, nzeta_fp, mtheta),
+        zeros(T, nrow),
+        zeros(T, nrow),
+        zeros(ComplexF64, nsym)
+    )
 end
 
 """
-    SingularQuadratureData(PATCH_RAD, RAD_DIM, INTERP_ORDER)
+    singular_quadrature_params(mtheta, nzeta, nfp) -> (PATCH_RAD, RAD_DIM, INTERP_ORDER)
 
-Build the polar quadrature, partitions of unity, and Lagrange interpolant for the singular patch.
-`ANG_DIM = 2 * RAD_DIM`. `INTERP_ORDER` must be `≤ 2 * PATCH_RAD + 1`.
-
-# Arguments
-
-  - `PATCH_RAD::Int`: Number of points adjacent to source point to treat as singular
-  - `RAD_DIM::Int`: Radial quadrature order
-  - `INTERP_ORDER::Int`: Lagrange interpolation order
-
-# Returns
-
-  - `SingularQuadratureData`: Precomputed quadrature data
+Singular-quadrature settings for an `mtheta` × `nzeta` per-field-period grid. Settings are empirically determined based on
+achieving high-order convergence. Warns if the patch is clamped to fit the full torus.
 """
-function SingularQuadratureData(PATCH_RAD::Int, RAD_DIM::Int, INTERP_ORDER::Int)
-
-    # Total size of square patch extracted around singular point (odd number: 2*PATCH_RAD+1)
-    PATCH_DIM = 2 * PATCH_RAD + 1
-    @assert INTERP_ORDER <= PATCH_DIM "Must have INTERP_ORDER <= PATCH_DIM, got INTERP_ORDER=$INTERP_ORDER, PATCH_DIM=$PATCH_DIM"
-    # Number of angular quadrature nodes in polar coordinates (uniformly distributed around circle)
-    ANG_DIM = 2 * RAD_DIM
-
-    # Setup radial quadrature
-    qx_raw, qw_raw = gausslegendre(RAD_DIM) # points on [-1,1]
-    qx = (qx_raw .+ 1) ./ 2  # [-1, 1] → [0, 1]
-    qw = qw_raw ./ 2         # Adjust weights for interval change
-
-    # χ(r) = exp(-36 r^p), p from PATCH_DIM
-    pou_power = PATCH_DIM > 45 ? 10 : (PATCH_DIM > 20 ? 8 : 6)
-    pou(r) = r ≥ 1.0 ? 0.0 : exp(-36.0 * r^pou_power)
-
-    # Gpou = -χ on the Cartesian patch
-    Gpou = zeros(PATCH_DIM, PATCH_DIM)
-    coords = LinRange(-1.0, 1.0, PATCH_DIM)
-    for (i, x) in enumerate(coords), (j, y) in enumerate(coords)
-        Gpou[i, j] = -pou(sqrt(x^2 + y^2))
+function singular_quadrature_params(mtheta::Int, nzeta::Int, nfp::Int)
+    full_rad = mtheta ÷ 3 # always fits the poloidal grid, so only nzeta can force a clamp
+    patch_rad = min(full_rad, (nzeta * nfp - 1) ÷ 2)
+    if patch_rad < full_rad
+        @warn "Singular patch does not fit the toroidal grid: clamping PATCH_RAD from $full_rad to $patch_rad, so check that outputs are converged. " *
+              "Raise nzeta to at least $(cld(2 * full_rad + 1, nfp)) per field period (now $nzeta) to keep the full patch."
     end
-
-    # Ppou = χ(ρ) M²/4 r dr dθ [Malhotra JCP 397 (2019) 108791 eq. 38]
-    Ppou = zeros(RAD_DIM, ANG_DIM)
-    dθ = 2π / ANG_DIM
-    for j in 1:ANG_DIM, i in 1:RAD_DIM
-        dr = qw[i] * PATCH_RAD
-        rdθ = qx[i] * PATCH_RAD * dθ
-        Ppou[i, j] = pou(qx[i]) * dr * rdθ
-    end
-
-    # Spacing between Lagrange interpolation nodes in [0,1] for INTERP_ORDER-point stencil
-    h = 1.0 / (INTERP_ORDER - 1)
-
-    # Compute 2D tensor-product Lagrange basis function at (x0, x1) in local
-    # stencil coordinates for basis node (i0, i1) on uniform grid with spacing h
-    @inline function lagrange_interp(x0::Float64, x1::Float64, i0::Int, i1::Int)
-        Lx = Ly = 1.0
-        ξ0 = x0 / h
-        ξ1 = x1 / h
-        for j0 in 0:(INTERP_ORDER-1)
-            j0 != i0 && (Lx *= (ξ0 - j0) / (i0 - j0))
-        end
-        for j1 in 0:(INTERP_ORDER-1)
-            j1 != i1 && (Ly *= (ξ1 - j1) / (i1 - j1))
-        end
-        return Lx * Ly
-    end
-
-    # grid = P2G * polar, polar = P2G' * grid; each column is the INTERP_ORDER² Lagrange stencil
-    Ngrid = PATCH_DIM * PATCH_DIM
-    Npolar = RAD_DIM * ANG_DIM
-
-    # Preallocate COO storage:
-    #   I_coo[k], J_coo[k] = (row, column) index of kth nonzero
-    #   V_coo[k]           = interpolation weight
-    nnz_per_polar = INTERP_ORDER^2
-    I_coo = Vector{Int}(undef, Npolar * nnz_per_polar)
-    J_coo = Vector{Int}(undef, Npolar * nnz_per_polar)
-    V_coo = Vector{Float64}(undef, Npolar * nnz_per_polar)
-
-    idx = 1
-    for ir in 1:RAD_DIM, ia in 1:ANG_DIM
-        # Map polar node to unit square: x0, x1 ∈ [0,1] × [0,1]
-        x0 = 0.5 + 0.5 * qx[ir] * cos(dθ * (ia - 1))
-        x1 = 0.5 + 0.5 * qx[ir] * sin(dθ * (ia - 1))
-
-        # Lower-left corner indices of INTERP_ORDER × INTERP_ORDER stencil centered on (x0,x1).
-        # Round, don't truncate, and keep INTERP_ORDER odd: the stencil must be equivariant under the patch's π-rotation or stellarator symmetry is lost.
-        y0 = clamp(round(Int, x0 * (PATCH_DIM - 1)) - (INTERP_ORDER - 1) ÷ 2, 0, PATCH_DIM - INTERP_ORDER)
-        y1 = clamp(round(Int, x1 * (PATCH_DIM - 1)) - (INTERP_ORDER - 1) ÷ 2, 0, PATCH_DIM - INTERP_ORDER)
-
-        # Local coordinates within INTERP_ORDER×INTERP_ORDER stencil, normalized to [0,1]
-        z0 = (x0 * (PATCH_DIM - 1) - y0) * h
-        z1 = (x1 * (PATCH_DIM - 1) - y1) * h
-
-        # Polar point index (column in P2G)
-        j_polar = ir + RAD_DIM * (ia - 1)
-
-        # Populate stencil contributions for this polar node
-        for i0 in 1:INTERP_ORDER, i1 in 1:INTERP_ORDER
-            # Grid point index (row in P2G), using column-major layout
-            i_grid = (y0 + i0) + PATCH_DIM * (y1 + i1 - 1)
-            I_coo[idx] = i_grid
-            J_coo[idx] = j_polar
-            V_coo[idx] = lagrange_interp(z0, z1, i0 - 1, i1 - 1)
-            idx += 1
-        end
-    end
-
-    # Assemble sparse interpolation matrix
-    P2G = sparse(I_coo, J_coo, V_coo, Ngrid, Npolar)
-
-    return SingularQuadratureData(Gpou, Ppou, P2G, PATCH_DIM, PATCH_RAD, ANG_DIM, RAD_DIM, INTERP_ORDER)
-end
-
-# Cached singular quadrature; rebuilt if PATCH_RAD / RAD_DIM / INTERP_ORDER change
-const SINGULAR_QUAD_CACHE = Ref{Union{Nothing,SingularQuadratureData}}(nothing)
-const _SINGULAR_QUAD_LOCK = ReentrantLock()
-
-"""
-    get_singular_quadrature(PATCH_RAD, RAD_DIM, INTERP_ORDER)
-
-Return the cached [`SingularQuadratureData`](@ref), rebuilding it if the parameters changed. Takes a lock,
-so concurrent solves on different grids each get the data for their own parameters.
-"""
-function get_singular_quadrature(PATCH_RAD::Int, RAD_DIM::Int, INTERP_ORDER::Int)
-    @lock _SINGULAR_QUAD_LOCK begin
-        cached = SINGULAR_QUAD_CACHE[]
-        if !isnothing(cached) &&
-           cached.PATCH_RAD == PATCH_RAD &&
-           cached.RAD_DIM == RAD_DIM &&
-           cached.INTERP_ORDER == INTERP_ORDER
-            return cached
-        end
-        data = SingularQuadratureData(PATCH_RAD, RAD_DIM, INTERP_ORDER)
-        SINGULAR_QUAD_CACHE[] = data
-        return data
-    end
+    return patch_rad, max(12, round(Int, mtheta / 2)), 11
 end
 
 """
-    laplace_kernel(ox, oy, oz, sx, sy, sz, nx, ny, nz) -> (single, double)
+    laplace_kernel(x, y, n) -> (single, double)
 
-Fused Laplace kernels: `single = 1/r`, `double = (Δx·n)/r³`. Shares `√(r²)`; returns `(0, 0)` at coincidence (`r² < 1e-30`).
+Laplace kernels at observer `x` from source `y` with normal `n`: `single = 1/r`, `double = (Δx·n)/r³`; `(0, 0)` at
+coincidence (`r² < 1e-30`). Written by component: `dot` would let `@fastmath` reorder the sums.
 """
-@fastmath @inline function laplace_kernel(
-    ox::Float64, oy::Float64, oz::Float64,
-    sx::Float64, sy::Float64, sz::Float64,
-    nx::Float64, ny::Float64, nz::Float64
-)
-    dx = ox - sx
-    dy = oy - sy
-    dz = oz - sz
-    r2 = dx * dx + dy * dy + dz * dz
+@fastmath @inline function laplace_kernel(x::SVector{3,Float64}, y::SVector{3,Float64}, n::SVector{3,Float64})
+    Δ = x - y
+    r2 = Δ[1] * Δ[1] + Δ[2] * Δ[2] + Δ[3] * Δ[3]
     r2 < 1e-30 && return (0.0, 0.0)
     rinv = inv(sqrt(r2))
-    single = rinv
+    return (rinv, (Δ[1] * n[1] + Δ[2] * n[2] + Δ[3] * n[3]) * (rinv * rinv * rinv))
+end
+
+"""
+    laplace_kernel_gradients(x, y, n) -> (single, ∇single, double, ∇double)
+
+[`laplace_kernel`](@ref) with its gradients in the observer `x`; zero at coincidence. Used off the surface, not in the solve.
+"""
+@inline function laplace_kernel_gradients(x::SVector{3,Float64}, y::SVector{3,Float64}, n::SVector{3,Float64})
+    Δ = x - y
+    r2 = dot(Δ, Δ)
+    r2 < 1e-30 && return (0.0, zero(SVector{3,Float64}), 0.0, zero(SVector{3,Float64}))
+    rinv = inv(sqrt(r2))
     r3inv = rinv * rinv * rinv
-    double = (dx * nx + dy * ny + dz * nz) * r3inv
-    return (single, double)
+    double = dot(Δ, n) * r3inv
+    return (rinv, -r3inv * Δ, double, r3inv * n - (3 * double * rinv * rinv) * Δ)
 end
 
 """
 Extract a periodically wrapped `PATCH_DIM × PATCH_DIM` patch centered at `(idx_pol_center, idx_tor_center)`.
 """
-function extract_patch!(patch::Array{Float64,3}, data::Matrix{Float64}, idx_pol_center::Int, idx_tor_center::Int, npol::Int, ntor::Int, PATCH_DIM::Int)
+function extract_patch!(patch::AbstractMatrix, data::AbstractVector, idx_pol_center::Int, idx_tor_center::Int, npol::Int, ntor::Int, PATCH_DIM::Int)
     PATCH_RAD = (PATCH_DIM - 1) ÷ 2
     @inbounds for j in 1:PATCH_DIM, i in 1:PATCH_DIM
         idx_pol = periodic_wrap(idx_pol_center - PATCH_RAD + i - 1, npol)
         idx_tor = periodic_wrap(idx_tor_center - PATCH_RAD + j - 1, ntor)
-        idx_src = idx_pol + npol * (idx_tor - 1)
-        patch[i, j, 1] = data[idx_src, 1]
-        patch[i, j, 2] = data[idx_src, 2]
-        patch[i, j, 3] = data[idx_src, 3]
+        patch[i, j] = data[idx_pol+npol*(idx_tor-1)]
     end
 end
 
 """
-Interpolate a Cartesian patch onto polar quadrature nodes: `polar = P2G' * patch`.
+    SourceQuadrature
+
+Read-only source-surface quadrature data for `compute_3D_kernel_matrices!`, built once per call and shared across threads
+(per-thread scratch lives in [`KernelWorkspace`](@ref)).
+
+## Fields
+
+  - `source`: Underlying `PlasmaGeometry3D` or `WallGeometry3D`
+  - `points_up`: Source `(r, ∂r/∂θ, ∂r/∂ζ)` on the 2× trigonometrically upsampled grid (node `2i - 1` is collocation node `i`)
+  - `points`, `normals`: Collocation positions and area-weighted normals for the far-field trapezoidal sum
+  - `period_col`: `(field_period, period_0_col)` of each full-torus collocation node
+  - `phases`: Field-period Bloch phases `ω^{k(d-1)}` (`d = 1:nfp`)
+  - `Uθ_patch`, `Uζ_patch`: Upsampling matrices restricted to the patch about node `(1, 1)`, with `Uζ_patch` pre-folded onto field period 0 (see [`fold_patch_to_row!`](@ref))
+  - `patch_rad`, `ANG_DIM`: Patch radius (in collocation spacings) and polar angular node count
+  - `self_radial`, `cross_radial_rule`: Gauss radial rule on `[0, 1]` for same-surface rows, and [`sinh_rule`](@ref) for close plasma–wall rows
+  - `self_order`, `cross_order`: Lagrange stencil orders (`Val`) on the upsampled patch for self and plasma–wall rows
 """
-function interpolate_to_polar!(polar_data::Array{Float64,3}, patch::Array{Float64,3}, P2G::SparseMatrixCSC{Float64,Int})
-    patch_flat = reshape(patch, :, size(patch, 3))
-    mul!(reshape(polar_data, :, size(patch, 3)), P2G', patch_flat)
+struct SourceQuadrature{T<:Number,P<:AbstractVector{T},S,NS,NC,R}
+    source::S
+    points_up::Vector{SurfacePoint}
+    points::Vector{SVector{3,Float64}}
+    normals::Vector{SVector{3,Float64}}
+    period_col::Vector{Tuple{Int,Int}}
+    phases::P
+    Uθ_patch::Matrix{Float64}
+    Uζ_patch::Matrix{T}
+    patch_rad::Int
+    ANG_DIM::Int
+    self_radial::Vector{Tuple{Float64,Float64}}
+    cross_radial_rule::R
+    self_order::Val{NS}
+    cross_order::Val{NC}
 end
 
-"""
-    compute_polar_normal!(n_polar, dr_dθ, dr_dζ, normal_orient)
+# Lagrange order on plasma–wall rows: 9 points match 11 there at 2/3 the cost
+const CROSS_INTERP_ORDER = 9
 
-`n = ∂r/∂θ × ∂r/∂ζ` at the polar nodes. Re-apply `normal_orient`: these normals are rebuilt from
-interpolated tangents, so they do not inherit the stored surface orientation.
-"""
-function compute_polar_normal!(n_polar::Array{Float64,3}, dr_dθ::Array{Float64,3}, dr_dζ::Array{Float64,3}, normal_orient::Int)
-    @inbounds for ia in axes(dr_dθ, 2), ir in axes(dr_dθ, 1)
-        n_polar[ir, ia, 1] = dr_dθ[ir, ia, 2] * dr_dζ[ir, ia, 3] - dr_dθ[ir, ia, 3] * dr_dζ[ir, ia, 2]
-        n_polar[ir, ia, 2] = dr_dθ[ir, ia, 3] * dr_dζ[ir, ia, 1] - dr_dθ[ir, ia, 1] * dr_dζ[ir, ia, 3]
-        n_polar[ir, ia, 3] = dr_dθ[ir, ia, 1] * dr_dζ[ir, ia, 2] - dr_dθ[ir, ia, 2] * dr_dζ[ir, ia, 1]
+function SourceQuadrature(source, phases::AbstractVector{<:Number}, patch_rad::Int, RAD_DIM::Int, INTERP_ORDER::Int)
+    mtheta, nzeta, nfp = source.mtheta, source.nzeta, length(phases)
+    UP_DIM, nzeta_fp = 4 * patch_rad + 1, nzeta ÷ nfp
+    @assert INTERP_ORDER <= UP_DIM "Must have INTERP_ORDER <= UP_DIM, got INTERP_ORDER=$INTERP_ORDER, UP_DIM=$UP_DIM"
+
+    Uθ, Uζ = trig_interp_matrix(mtheta, 2 * mtheta), trig_interp_matrix(nzeta, 2 * nzeta)
+    up = trig_upsample(hcat(source.r, source.dr_dθ, source.dr_dζ), Uθ, Uζ, mtheta, nzeta)
+    points_up = [SurfacePoint(up[k, SVector(1, 2, 3)], up[k, SVector(4, 5, 6)], up[k, SVector(7, 8, 9)]) for k in axes(up, 1)]
+
+    # Upsampling rows for the UP_DIM patch centred on collocation node 1 (fine index 1); translation invariance lets
+    # `fold_patch_to_row!` reuse them for any patch centre, and `Uζ_patch` pre-folds all nfp field periods onto period 0
+    Uθ_patch = Uθ[periodic_wrap.((1:UP_DIM) .- 2 * patch_rad, 2 * mtheta), :]
+    Uζ_patch = zeros(eltype(phases), nzeta_fp, UP_DIM)
+    for i in 1:UP_DIM, d in eachindex(phases), j in 1:nzeta_fp
+        Uζ_patch[j, i] += phases[d] * Uζ[periodic_wrap(i - 2 * patch_rad, 2 * nzeta), j+(d-1)*nzeta_fp]
     end
-    n_polar .*= normal_orient
-end
 
-"""
-Thread-local scratch for `compute_3D_kernel_matrices!`. One instance per thread so the parallel observer loop does not race.
-"""
-struct KernelWorkspace
-    r_patch::Array{Float64,3}
-    dr_dθ_patch::Array{Float64,3}
-    dr_dζ_patch::Array{Float64,3}
-    r_polar::Array{Float64,3}
-    dr_dθ_polar::Array{Float64,3}
-    dr_dζ_polar::Array{Float64,3}
-    n_polar::Array{Float64,3}
-    M_polar_single::Matrix{Float64}
-    M_polar_double::Matrix{Float64}
-    M_grid_single_flat::Vector{Float64}
-    M_grid_double_flat::Vector{Float64}
-end
-
-"""
-    KernelWorkspace(PATCH_DIM, RAD_DIM, ANG_DIM)
-
-Preallocated patch, polar, and grid buffers for one observer row.
-"""
-function KernelWorkspace(PATCH_DIM::Int, RAD_DIM::Int, ANG_DIM::Int)
-    return KernelWorkspace(
-        zeros(PATCH_DIM, PATCH_DIM, 3),
-        zeros(PATCH_DIM, PATCH_DIM, 3),
-        zeros(PATCH_DIM, PATCH_DIM, 3),
-        zeros(RAD_DIM, ANG_DIM, 3),
-        zeros(RAD_DIM, ANG_DIM, 3),
-        zeros(RAD_DIM, ANG_DIM, 3),
-        zeros(RAD_DIM, ANG_DIM, 3),
-        zeros(RAD_DIM, ANG_DIM),
-        zeros(RAD_DIM, ANG_DIM),
-        zeros(PATCH_DIM^2),
-        zeros(PATCH_DIM^2)
+    num_points = mtheta * nzeta
+    self_radial = let (t, w) = gausslegendre(RAD_DIM)
+        collect(zip((t .+ 1) ./ 2, w ./ 2))
+    end
+    return SourceQuadrature(
+        source, points_up,
+        [SVector{3}(@view source.r[k, :]) for k in 1:num_points],
+        [SVector{3}(@view source.normal[k, :]) for k in 1:num_points],
+        [fldmod1(k, num_points ÷ nfp) for k in 1:num_points],
+        phases, Uθ_patch, Uζ_patch, patch_rad, 2 * RAD_DIM,
+        # Plasma–wall rows: 1–8 × RAD_DIM nodes, RAD_DIM per 2 units of the sinh variable
+        self_radial, sinh_rule(RAD_DIM, 8, 2.0),
+        Val(INTERP_ORDER), Val(min(INTERP_ORDER, CROSS_INTERP_ORDER))
     )
+end
+
+"""
+Add correction weights on the upsampled patch about collocation node `(i_obs, j_obs)` to the operator row:
+`Uζ_patch * M_up' * Uθ_patch` (the transposed trigonometric upsampling about the first node, field periods folded into
+`Uζ_patch`) maps them onto the collocation nodes, shifted to `(i_obs, j_obs)` by translation invariance. `j_obs` lies
+in field period 0; a patch centred in another period passes that period's phase as `phase0`.
+"""
+function fold_patch_to_row!(row::Vector{T}, M_up::AbstractMatrix{Float64}, quad::SourceQuadrature, ws::KernelWorkspace{T},
+    i_obs::Int, j_obs::Int, phase0::T) where {T<:Number}
+    (; fold_tmp, folded_patch) = ws
+    mul!(fold_tmp, transpose(M_up), quad.Uθ_patch)
+    mul!(folded_patch, quad.Uζ_patch, fold_tmp)
+
+    # Shifting from node 1 to j_obs wraps entries from the end of period d - 1 into period d when j < j_obs,
+    # adding one more Bloch step `wrap_phase` (assumes geometric phases, phases[d] = wrap_phase^(d-1))
+    wrap_phase = quad.phases[min(2, end)]
+    nzeta_fp, mtheta = size(folded_patch)
+    @inbounds for j in 1:nzeta_fp
+        j_fold = j - j_obs + 1
+        phase = j_fold < 1 ? phase0 * wrap_phase : phase0
+        j_fold < 1 && (j_fold += nzeta_fp)
+        for i in 1:mtheta
+            row[i+mtheta*(j-1)] += phase * folded_patch[j_fold, periodic_wrap(i - i_obs + 1, mtheta)]
+        end
+    end
+end
+
+"""
+    nearest_source_node(quad, r) -> (; i, j, d, h)
+
+Collocation node `(i, j)` of `quad.source` nearest to `r`, its distance `d` from `r`, and its larger cell spacing `h`.
+Used to screen out far plasma–wall observers (`d ≥ NEAR_GAP * h`) before extracting a patch for Gauss–Newton.
+"""
+@inline function nearest_source_node(quad::SourceQuadrature, r::SVector{3,Float64})
+    (; mtheta, nzeta) = quad.source
+    k = argmin(k -> sum(abs2, r - quad.points[k]), eachindex(quad.points))
+    i, j = mod1(k, mtheta), (k - 1) ÷ mtheta + 1
+    q = quad.points_up[2i-1+2mtheta*(2j-2)]
+    return (; i, j, d=norm(r - q.r), h=max(norm(q.rθ) * (2π / mtheta), norm(q.rζ) * (2π / nzeta)))
+end
+
+"""
+    closest_source_point!(patch, quad, r, i, j) -> (; i, j, U, V, d, signed_d, hθ, hζ, h, foot, normal_outward)
+
+Refine the source point closest to `r` starting from collocation node `(i, j)`. `patch` is left holding the upsampled
+patch about the updated `(i, j)`, re-centred as the Gauss–Newton search moves, and `(U, V)` are the point's coordinates
+on it; `d` is the Euclidean distance, `signed_d` the signed distance along outward unit normal `normal_outward`,
+`hθ`, `hζ` the local node spacings (`h = max(hθ, hζ)`), and `foot` the surface point.
+"""
+function closest_source_point!(patch::Matrix{SurfacePoint}, quad::SourceQuadrature, r::SVector{3,Float64}, i::Int, j::Int)
+    mtheta, nzeta = quad.source.mtheta, quad.source.nzeta
+    UP_DIM, val = size(patch, 1), quad.cross_order
+    c = (UP_DIM - 1) / 2  # patch centre
+    dθ, dζ = 2π / mtheta, 2π / nzeta
+
+    U, V = c, c
+    # Re-centre `patch` on the collocation node nearest (U, V) (2 fine spacings per coarse step) so the polar disk stays inside it
+    for iter in 1:3
+        extract_patch!(patch, quad.points_up, 2i - 1, 2j - 1, 2mtheta, 2nzeta, UP_DIM)
+        U, V = closest_point(patch, r, U, V, dθ / 2, dζ / 2, val)
+        su, sv = round(Int, (U - c) / 2), round(Int, (V - c) / 2)
+        (su == sv == 0 || iter == 3) && break
+        i, j, U, V = mod1(i + su, mtheta), mod1(j + sv, nzeta), U - 2su, V - 2sv
+    end
+    q = interpolate_patch(patch, U, V, val)[1]
+    normal_outward = -quad.source.normal_orient * normalize(cross(q.rθ, q.rζ))
+    d, signed_d = norm(r - q.r), dot(r - q.r, normal_outward)
+    hθ, hζ = norm(q.rθ) * dθ, norm(q.rζ) * dζ
+    return (; i, j, U, V, d, signed_d, hθ, hζ, h=max(hθ, hζ), foot=q.r, normal_outward)
+end
+
+"""
+    add_near_correction!(ws, quad, r_obs, i, j, U, V, radial, Val(N))
+
+Add the near-field correction of the row in `ws` about source point `(U, V)` of the upsampled patch about collocation
+node `(i, j)`, which `ws.patch` already holds: polar quadrature on the radial nodes `radial`
+([`foreach_polar_node`](@ref)), folded onto the row, minus the trapezoidal sum it replaces.
+"""
+function add_near_correction!(ws::KernelWorkspace{T}, quad::SourceQuadrature, r_obs::SVector{3,Float64}, i::Int, j::Int,
+    U::Float64, V::Float64, radial, ::Val{N}) where {T<:Number,N}
+    (; patch, M_grid, row_single, row_double) = ws
+    (; source, phases, patch_rad) = quad
+    populate_greenfunction = source isa PlasmaGeometry3D
+    UP_DIM, PATCH_DIM = size(patch, 1), 2 * patch_rad + 1
+    mtheta, nzeta = source.mtheta, source.nzeta
+    dθdζ = 4π^2 / (mtheta * nzeta)
+
+    # Polar quadrature, scattered onto the upsampled patch by each node's Lagrange stencil
+    fill!(M_grid, 0)
+    M_double, M_single = view(M_grid, :, :, 1), view(M_grid, :, :, 2)
+    foreach_polar_node(patch, U, V, radial, patch_rad, quad.ANG_DIM, Val(N)) do q, cu, cv, wu, wv, w
+        # Area-weighted normal from the interpolated tangents (single layer omits |∂r/∂θ × ∂r/∂ζ| because the RHS carries it)
+        near_single, near_double = laplace_kernel(r_obs, q.r, source.normal_orient * cross(q.rθ, q.rζ))
+        @inbounds for b in 1:N, a in 1:N
+            L = w * dθdζ * wu[a] * wv[b]
+            M_double[cu+a, cv+b] += near_double * L
+            populate_greenfunction && (M_single[cu+a, cv+b] += near_single * L)
+        end
+    end
+    # On a plasma–wall row the closest source node (i, j) can cross a seam out of period 0
+    period, j_fp = fldmod1(j, nzeta ÷ length(phases))
+    fold_patch_to_row!(row_double, M_double, quad, ws, i, j_fp, phases[period])
+    populate_greenfunction && fold_patch_to_row!(row_single, M_single, quad, ws, i, j_fp, phases[period])
+
+    # Remove the trapezoidal sum under the patch: net weight (1 - χ), with χ centred at (U, V) — offset (δu, δv) in
+    # collocation spacings from (i, j), so ±(patch_rad + 1) covers the ≤0.5-cell shift on plasma–wall rows
+    δu, δv = (U - (UP_DIM - 1) / 2) / 2, (V - (UP_DIM - 1) / 2) / 2
+    @inbounds for b in (-patch_rad-1):(patch_rad+1), a in (-patch_rad-1):(patch_rad+1)
+        χ = patch_pou(hypot(a - δu, b - δv) / patch_rad, PATCH_DIM)
+        χ == 0 && continue
+        idx_src = periodic_wrap(i + a, mtheta) + mtheta * (periodic_wrap(j + b, nzeta) - 1)
+        d_src, idx_col = quad.period_col[idx_src]
+        far_single, far_double = laplace_kernel(r_obs, quad.points[idx_src], quad.normals[idx_src])
+        populate_greenfunction && (row_single[idx_col] -= phases[d_src] * (far_single * χ * dθdζ))
+        row_double[idx_col] -= phases[d_src] * (far_double * χ * dθdζ)
+    end
+end
+
+"""
+    kernel_row!(ws, quad, observer, idx_obs)
+
+Fill `ws.row_double` (and `ws.row_single` for a plasma source) with observer `idx_obs`'s operator row: trapezoidal rule
+over all sources, then the near-field correction about the observer (same surface) or about the closest source point.
+"""
+function kernel_row!(ws::KernelWorkspace, quad::SourceQuadrature, observer, idx_obs::Int)
+    (; patch, row_single, row_double) = ws
+    (; source, phases) = quad
+    populate_greenfunction = source isa PlasmaGeometry3D
+    dθdζ = 4π^2 / (source.mtheta * source.nzeta)
+    fill!(row_double, 0)
+    populate_greenfunction && fill!(row_single, 0)
+
+    i_obs = mod1(idx_obs, observer.mtheta)
+    j_obs = (idx_obs - 1) ÷ observer.mtheta + 1
+    r_obs = SVector{3}(@view observer.r[idx_obs, :])
+
+    # Far field: trapezoidal rule over all sources (the kernels return zero at r_src = r_obs); fold each source's field
+    # period onto period 0
+    @inbounds for idx_src in eachindex(quad.points)
+        far_single, far_double = laplace_kernel(r_obs, quad.points[idx_src], quad.normals[idx_src])
+        d, idx_col = quad.period_col[idx_src]
+        populate_greenfunction && (row_single[idx_col] += phases[d] * (far_single * dθdζ))
+        row_double[idx_col] += phases[d] * (far_double * dθdζ)
+    end
+
+    if observer === source
+        # Same surface: polar quadrature with singular correction about the observer, at the centre of its upsampled patch
+        extract_patch!(patch, quad.points_up, 2 * i_obs - 1, 2 * j_obs - 1, 2 * source.mtheta, 2 * source.nzeta, size(patch, 1))
+        c = 2.0 * quad.patch_rad
+        add_near_correction!(ws, quad, r_obs, i_obs, j_obs, c, c, quad.self_radial, quad.self_order)
+    else
+        # Cross surface: the periodic trapezoidal sum only needs a correction if the observer is close to a source point
+        node = nearest_source_node(quad, r_obs)
+        if node.d <= NEAR_GAP * node.h
+            # Close cross-surface: polar patch centred on the closest source point, with radial nodes sinh-graded to the gap
+            cp = closest_source_point!(patch, quad, r_obs, node.i, node.j)
+            cp.d < 1e-3 * min(cp.hθ, cp.hζ) && throw(ArgumentError("plasma and wall touch (gap $(cp.d) m)"))
+            # Kernel peak width in normalized patch radius ρ ∈ [0, 1], using min(hθ, hζ) for the sharpest polar direction
+            ε = cp.d / (quad.patch_rad * min(cp.hθ, cp.hζ))
+            add_near_correction!(ws, quad, r_obs, cp.i, cp.j, cp.U, cp.V, sinh_nodes(ε, 0.0, 1.0, quad.cross_radial_rule), quad.cross_order)
+        end
+    end
+
+    # Normalize so the Green's-identity term is a unit shift and the exterior/interior jump is 2I, as in the 2D kernel
+    row_double ./= 2π
+    populate_greenfunction && (row_single ./= 2π)
 end
 
 """
@@ -289,11 +351,16 @@ end
 
 3D single- and double-layer kernels with Malhotra's polar singular correction (PPCF 62 (2020) 024004).
 
-Far field: trapezoidal rule. Near field: polar quadrature blended by a partition of unity.
+Far field: trapezoidal rule. Near field ([`kernel_row!`](@ref), [`add_near_correction!`](@ref)): polar quadrature blended
+by a partition of unity, on source data upsampled 2× by trigonometric interpolation, about the observer on Gauss radial
+nodes, or for a plasma–wall row about the closest source point on sinh-mapped ones. Plasma–wall rows more than `NEAR_GAP`
+source node spacings away keep the trapezoidal rule alone, as in 2D.
 
 A source in field period `d` is accumulated onto the period-0 column with weight `phases[d+1]`, so
 the block-circulant reduction is written in and the full-torus source blocks are never stored.
 `phases = [1.0]` is the single-period (real) case.
+
+The `2 * PATCH_RAD + 1` point patch must fit both grid directions; [`singular_quadrature_params`](@ref) gives settings that do.
 
 `grad_blocks` is `∇_{x_src} φ · n_src`; `green_blocks` is `φ`, filled only when `source` is the
 plasma (Chance 1997 eqs. 26–27). `sym_basis` evaluates one point per reflection pair and emits the
@@ -310,130 +377,39 @@ function compute_3D_kernel_matrices!(
     phases::AbstractVector{<:Number},
     sym_basis::Union{Nothing,StellSymBasis}=nothing
 )
+    @assert (observer.mtheta, observer.nzeta) == (source.mtheta, source.nzeta) "observer and source must share one grid"
     num_points = observer.mtheta * observer.nzeta
     @assert num_points % length(phases) == 0 "full-torus grid ($num_points points) is not divisible by nfp ($(length(phases)))"
     num_points_per_fp = num_points ÷ length(phases) # observer/source points in one field period
-    dθdζ = 4π^2 / num_points
 
-    # Surface sub-block of the operator this call fills
-    col_index = (source isa PlasmaGeometry3D ? 1 : 2)
-    row_index = (observer isa PlasmaGeometry3D ? 1 : 2)
-
-    # 𝒢ⁿ only needed for plasma as source term (RHS of eqs. 26/27 in Chance 1997)
+    # Surface sub-block of the operator this call fills; 𝒢 is only needed for a plasma source (Chance 1997 eqs. 26–27)
     populate_greenfunction = source isa PlasmaGeometry3D
+    col_index = populate_greenfunction ? 1 : 2
+    row_index = (observer isa PlasmaGeometry3D ? 1 : 2)
 
     # Each reflection pair's second row follows from its first, so only the representatives are evaluated
     observers = sym_basis === nothing ? (1:num_points_per_fp) : sym_basis.pair_reps
     sym_basis === nothing || @assert isodd(INTERP_ORDER) "stellarator symmetry needs an odd INTERP_ORDER; an even stencil is not π-rotation equivariant"
 
-    # Clamp the patch on coarse grids, with a warning.
-    # Bound once into a new name: reassigning PATCH_RAD inside the branch would box it in the threaded closure below.
-    patch_rad = min(PATCH_RAD, (min(source.mtheta, source.nzeta) - 1) ÷ 2)
-    if patch_rad < PATCH_RAD
-        @warn "PATCH_RAD=$(PATCH_RAD) is greater than half the number of points in the toroidal or poloidal direction, which is not supported. Setting PATCH_RAD to $(patch_rad), be sure to check if outputs are converged. This can be avoided by setting mtheta and nzeta to be greater than $(2 * PATCH_RAD + 1)."
-    end
+    @assert 2 * PATCH_RAD + 1 <= min(source.mtheta, source.nzeta) "singular patch (PATCH_RAD=$PATCH_RAD) is wider than the $(source.mtheta) × $(source.nzeta) grid"
 
-    quad_data = get_singular_quadrature(patch_rad, RAD_DIM, INTERP_ORDER)
-    (; PATCH_DIM, ANG_DIM, Ppou, Gpou, P2G) = quad_data
+    quad = SourceQuadrature(source, phases, PATCH_RAD, RAD_DIM, INTERP_ORDER)
 
-    # One operator row is accumulated per observer, so the field-period fold and the basis change both happen before anything is stored
-    max_threadid = Threads.maxthreadid()
-    workspaces = [KernelWorkspace(PATCH_DIM, RAD_DIM, ANG_DIM) for _ in 1:max_threadid]
-    Trow = eltype(phases)
-    rows_double = [zeros(Trow, num_points_per_fp) for _ in 1:max_threadid]
-    rows_single = [zeros(Trow, num_points_per_fp) for _ in 1:max_threadid]
-    # `store_kernel_row!` needs two rows of scratch: the reconstructed partner and their combination
-    sym_work = [zeros(ComplexF64, sym_basis === nothing ? 0 : 2 * num_points_per_fp) for _ in 1:max_threadid]
-
-    # :static pins each task to its thread, so the threadid()-indexed scratch below stays private
-    Threads.@threads :static for i_pair in eachindex(observers)
-        tid = Threads.threadid()
-        ws = workspaces[tid]
-        (; r_patch, dr_dθ_patch, dr_dζ_patch, r_polar, dr_dθ_polar, dr_dζ_polar,
-            n_polar, M_polar_single, M_polar_double, M_grid_single_flat, M_grid_double_flat) = ws
-        row_double = rows_double[tid]
-        row_single = rows_single[tid]
-        fill!(row_double, 0)
-        populate_greenfunction && fill!(row_single, 0)
-
-        # Convert linear index to 2D indices
-        idx_obs = observers[i_pair]
-        i_obs = mod1(idx_obs, observer.mtheta)
-        j_obs = (idx_obs - 1) ÷ observer.mtheta + 1
-        r_obs = @view observer.r[idx_obs, :]
-
-        # Far field: trapezoidal rule over all sources (the kernels return zero at r_src = r_obs)
-        @inbounds for idx_src in 1:num_points
-            # Evaluate kernels at grid points
-            r_src = @view source.r[idx_src, :]
-            n_src = @view source.normal[idx_src, :]
-            far_single, far_double = laplace_kernel(r_obs[1], r_obs[2], r_obs[3], r_src[1], r_src[2], r_src[3], n_src[1], n_src[2], n_src[3])
-
-            # Periodic trapezoidal rule (constant weights); fold this source's field period onto period 0
-            d, idx_col = fldmod1(idx_src, num_points_per_fp)
-            populate_greenfunction && (row_single[idx_col] += phases[d] * (far_single * dθdζ))
-            row_double[idx_col] += phases[d] * (far_double * dθdζ)
-        end
-
-        # Near field: polar quadrature with singular correction. Extract patches of source data around the singular point (size = PATCH_DIM x PATCH_DIM x dof)
-        extract_patch!(r_patch, source.r, i_obs, j_obs, source.mtheta, source.nzeta, PATCH_DIM)
-        extract_patch!(dr_dθ_patch, source.dr_dθ, i_obs, j_obs, source.mtheta, source.nzeta, PATCH_DIM)
-        extract_patch!(dr_dζ_patch, source.dr_dζ, i_obs, j_obs, source.mtheta, source.nzeta, PATCH_DIM)
-
-        # Interpolate coordinates and tangent vectors to polar quadrature points
-        interpolate_to_polar!(r_polar, r_patch, P2G)
-        interpolate_to_polar!(dr_dθ_polar, dr_dθ_patch, P2G)
-        interpolate_to_polar!(dr_dζ_polar, dr_dζ_patch, P2G)
-
-        # Compute normal vectors at polar points from interpolated tangent vectors
-        compute_polar_normal!(n_polar, dr_dθ_polar, dr_dζ_polar, source.normal_orient)
-
-        # Evaluate kernels and apply quadrature weights: area element × POU, where POU contains rdrdθ already
-        @inbounds for ia in 1:ANG_DIM, ir in 1:RAD_DIM
-            r_src = @view r_polar[ir, ia, :]
-            n_src = @view n_polar[ir, ia, :]
-            near_single, near_double = laplace_kernel(r_obs[1], r_obs[2], r_obs[3], r_src[1], r_src[2], r_src[3], n_src[1], n_src[2], n_src[3])
-
-            M_polar_single[ir, ia] = near_single * Ppou[ir, ia] * dθdζ
-            M_polar_double[ir, ia] = near_double * Ppou[ir, ia] * dθdζ
-        end
-
-        # Scatter the polar corrections back to the Cartesian patch: grid = P2G * polar
-        mul!(M_grid_double_flat, P2G, vec(M_polar_double))
-        M_grid_double = reshape(M_grid_double_flat, PATCH_DIM, PATCH_DIM)
-        if populate_greenfunction
-            mul!(M_grid_single_flat, P2G, vec(M_polar_single))
-            M_grid_single = reshape(M_grid_single_flat, PATCH_DIM, PATCH_DIM)
-        end
-
-        # POU correction: singular correction + (1 + Gpou) * far-field terms
-        @inbounds for j in 1:PATCH_DIM, i in 1:PATCH_DIM
-            # Map back to global indices
-            idx_pol = periodic_wrap(i_obs - patch_rad + i - 1, source.mtheta)
-            idx_tor = periodic_wrap(j_obs - patch_rad + j - 1, source.nzeta)
-            idx_src = idx_pol + source.mtheta * (idx_tor - 1)
-            d, idx_col = fldmod1(idx_src, num_points_per_fp)
-
-            # Remainder of far-field contribution on the singular grid: Gpou = -χ
-            r_src = @view source.r[idx_src, :]
-            n_src = @view source.normal[idx_src, :]
-            far_single, far_double = laplace_kernel(r_obs[1], r_obs[2], r_obs[3], r_src[1], r_src[2], r_src[3], n_src[1], n_src[2], n_src[3])
-
-            # Apply near + far contributions
-            populate_greenfunction && (row_single[idx_col] += phases[d] * (M_grid_single[i, j] + far_single * Gpou[i, j] * dθdζ))
-            row_double[idx_col] += phases[d] * (M_grid_double[i, j] + far_double * Gpou[i, j] * dθdζ)
-        end
-
-        # Normalize so the Green's-identity term below is a unit shift and the exterior/interior jump is 2I, as in the 2D kernel
-        row_double ./= 2π
-        populate_greenfunction && (row_single ./= 2π)
-
-        store_kernel_row!(grad_blocks, sym_basis, row_double, sym_work[tid], i_pair, row_index, col_index)
-        populate_greenfunction && store_kernel_row!(green_blocks, sym_basis, row_single, sym_work[tid], i_pair, row_index, 1)
+    # One operator row is accumulated per observer, so the field-period fold and the basis change both happen before anything is stored.
+    # `store_kernel_row!` needs two rows of scratch: the reconstructed partner and their combination.
+    nsym = sym_basis === nothing ? 0 : 2 * num_points_per_fp
+    Utilities.parallel_for_workspace(
+        () -> KernelWorkspace{eltype(phases)}(4 * PATCH_RAD + 1, source.mtheta, source.nzeta ÷ length(phases), num_points_per_fp, nsym),
+        eachindex(observers);
+        greedy=true
+    ) do i_pair, ws
+        kernel_row!(ws, quad, observer, observers[i_pair])
+        store_kernel_row!(grad_blocks, sym_basis, ws.row_double, ws.sym_work, i_pair, row_index, col_index)
+        populate_greenfunction && store_kernel_row!(green_blocks, sym_basis, ws.row_single, ws.sym_work, i_pair, row_index, 1)
     end
 
     # Volume-integral term of Green's identity; invariant under the basis change, so it is the same unit shift on every block
-    if typeof(source) == typeof(observer)
+    if observer === source
         for (b, H) in enumerate(grad_blocks)
             nsize = sym_basis === nothing ? num_points_per_fp : sym_basis.block_sizes[b]
             for i in 1:nsize

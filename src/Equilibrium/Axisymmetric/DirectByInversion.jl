@@ -96,7 +96,7 @@ Bool indicating whether any clamping occurred.
 """
 function clamp_psihigh_to_separatrix(raw_profile::DirectRunInput)
     psihigh = raw_profile.psihigh_resolved
-    ψ_coarse = raw_profile.psi_in.nodal_derivs.partials[1, :, :]
+    ψ_coarse = _psi_nodal_grid(raw_profile.psi_in, raw_profile.psi_in_xs, raw_profile.psi_in_ys)
 
     has_closed_contour(ψ_high) = any(
         _is_closed_curve,
@@ -440,7 +440,7 @@ function equilibrium_solver_by_inversion(
     @info "efit_by_inversion: topology = $topology"
 
     # Clip the fine grid to the plasma bounding box, from one coarse contour of the nodal ψ near psihigh, plus a margin.
-    ψ_coarse = raw_profile.psi_in.nodal_derivs.partials[1, :, :]
+    ψ_coarse = _psi_nodal_grid(raw_profile.psi_in, raw_profile.psi_in_xs, raw_profile.psi_in_ys)
     ψ_bbox_target = psio * max(1.0 - psihigh, 1e-3)   # outermost needed surface, ≥ 0.001·psio
     cl_bbox = Ctr.contour(raw_profile.psi_in_xs, raw_profile.psi_in_ys, ψ_coarse, ψ_bbox_target)
     bbox_curve = select_plasma_contour(Ctr.lines(cl_bbox), ro, zo)
@@ -488,14 +488,11 @@ function equilibrium_solver_by_inversion(
 
     @info "efit_by_inversion: a_low=$(@sprintf("%.1f", a_low*1000)) mm; grid=$(nr_fine)×$(nz_fine) β_r=$(@sprintf("%.2f", β_r)) β_z=$(@sprintf("%.2f", β_z)) (dR=$(@sprintf("%.2f", dR_axis*1000)) mm dZ=$(@sprintf("%.2f", dZ_axis*1000)) mm); zoom threshold ψ<$(@sprintf("%.4f", near_axis_threshold))"
 
-    # Evaluate ψ on the fine grid column by column in parallel; one hint pair per thread, reset at each column.
+    # Evaluate ψ on the fine grid column by column in parallel; one hint pair per column.
     ψ_fine = Matrix{Float64}(undef, nr_fine, nz_fine)
-    thread_hints = [(Ref(1), Ref(1)) for _ in 1:Threads.maxthreadid()]
-    Threads.@threads for j in 1:nz_fine
+    Utilities.@gpec_threads for j in 1:nz_fine
         z = z_grid[j]
-        h = thread_hints[Threads.threadid()]
-        h[1][] = 1
-        h[2][] = 1
+        h = (Ref(1), Ref(1))
         @inbounds for i in 1:nr_fine
             ψ_fine[i, j] = raw_profile.psi_in((r_fine[i], z); hint=h)
         end
@@ -512,7 +509,7 @@ function equilibrium_solver_by_inversion(
     # surface_status: 0 = traced on the global grid, 1 = deferred to the zoomed pass, -1 = failed.
     surface_status = Vector{Int8}(undef, mpsi + 1)
 
-    Threads.@threads for ipsi in 1:(mpsi+1)
+    Utilities.@gpec_threads for ipsi in 1:(mpsi+1)
         psifac = psi_nodes[ipsi]
 
         # Surface too small for the global grid to resolve with n_min=10: defer to zoomed pass.
@@ -581,17 +578,15 @@ function equilibrium_solver_by_inversion(
         @info "efit_by_inversion: zoomed core grid $(nr_zoom)×$(nz_zoom) covering [ro±$(@sprintf("%.0f", a_zoom_r*1000)) mm, zo±$(@sprintf("%.0f", a_zoom_z*1000)) mm]; dR=$(@sprintf("%.2f", dR_zoom*1000)) mm, dZ=$(@sprintf("%.2f", dZ_zoom*1000)) mm (target ≤ $(@sprintf("%.2f", a_low/n_min_cells*1000)) mm); tracing $n_zoom_surfaces surfaces (threshold=$n_near_axis_fill + $zoom_extend_factor× overlap)"
 
         ψ_zoom = Matrix{Float64}(undef, nr_zoom, nz_zoom)
-        Threads.@threads for j in 1:nz_zoom
+        Utilities.@gpec_threads for j in 1:nz_zoom
             z = z_zoom_grid[j]
-            h = thread_hints[Threads.threadid()]
-            h[1][] = 1
-            h[2][] = 1
+            h = (Ref(1), Ref(1))
             @inbounds for i in 1:nr_zoom
                 ψ_zoom[i, j] = raw_profile.psi_in((r_zoom_grid[i], z); hint=h)
             end
         end
 
-        Threads.@threads for ipsi in 1:n_zoom_surfaces
+        Utilities.@gpec_threads for ipsi in 1:n_zoom_surfaces
             psifac = psi_nodes[ipsi]
             ψ_target = psio * (1.0 - psifac)
             cl_z = Ctr.contour(r_zoom_grid, z_zoom_grid, ψ_zoom, ψ_target)
@@ -669,7 +664,8 @@ function equilibrium_solver_by_inversion(
     # Intermediate inverse input; the captured DirectIngest rides on the original eq_input,
     # which PlasmaEquilibrium forwards onto the equilibrium, so this one carries ingest=nothing.
     inv_input = InverseRunInput(raw_profile.config, raw_profile.sq_in,
-        rz_in_xs, rz_in_ys, rz_in_R, rz_in_Z, ro, zo, psio, nothing, raw_profile.psihigh_resolved)
+        rz_in_xs, rz_in_ys, rz_in_R, rz_in_Z, ro, zo, psio, raw_profile.bt_sign, raw_profile.ip_sign, nothing,
+        raw_profile.psihigh_resolved)
 
     pe = equilibrium_solver(inv_input; override_psi_nodes)
 

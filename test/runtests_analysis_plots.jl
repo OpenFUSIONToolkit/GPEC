@@ -23,9 +23,9 @@ using TOML
         return GPEC.main([dir]), joinpath(dir, "gpec.h5")
     end
 
-    # The data extractors each dual-source plot reads, by the capability that guards them.
+    # The data extractors each dual-source plot reads, by the capabilities that guard them.
     extractors = (
-        (A.ForceFreeStates._mode_displacement_data, :solution_profiles), (A.ForceFreeStates._criterion_data, :fixed_boundary_criterion),
+        (A.ForceFreeStates._mode_displacement_data, (:solution_profiles, :free_boundary)), (A.ForceFreeStates._criterion_data, :fixed_boundary_criterion),
         (A.ForceFreeStates._energy_eigenvector_data, :free_boundary), (A.ForceFreeStates._delta_prime_data, :delta_prime),
         (A.ForceFreeStates._cond_fbar_data, :kinetic_scan), (A.ForceFreeStates._energy_data, :free_boundary),
         (A.ForceFreeStates._edge_scan_data, :edge_scan), (A.ForceFreeStates._ballooning_data, :ballooning_scan),
@@ -43,8 +43,8 @@ using TOML
         # The file holds every capability a plot can read from a path (coil geometry is in memory only).
         path_needs = union((e.needs for e in A.PLOTS if A._accepts(e, h5))...)
         @test intersect(caps, path_needs) ⊆ A.capabilities(h5)
-        for (f, cap) in extractors
-            cap in caps && hasmethod(f, Tuple{typeof(x)}) && @test _same(f(x), f(h5))
+        for (f, need) in extractors
+            all(in(caps), need isa Symbol ? (need,) : need) && hasmethod(f, Tuple{typeof(x)}) && @test _same(f(x), f(h5))
         end
         for e in A.PLOTS
             A._accepts(e, x) || continue
@@ -95,6 +95,20 @@ using TOML
 
             # Field views that take more than the result: any control-surface spectrum, the displaced boundary, the 3D surface.
             CF = A.CoilForcing
+            # The forcing spectrum reconstructs to the coil's own outward normal field in tesla: its n = 1 part, evaluated
+            # by Biot-Savart on the same (θ, machine φ) points.
+            mθ, nφ, ψc = 128, 32, ret.ffs.psilim
+            grid = GPEC.ForcingTerms.sample_boundary_grid(ret.equil, mθ, 1; psi=ψc)
+            φs = [2π * (k - 1) / nφ for k in 1:nφ]
+            obs_R, obs_Z, obs_φ = repeat(grid.R, nφ), repeat(grid.Z, nφ), repeat(φs; inner=mθ)
+            BR, Bφ, BZ = zeros(mθ * nφ), zeros(mθ * nφ), zeros(mθ * nφ)
+            GPEC.ForcingTerms.compute_biot_savart_boundary!(BR, Bφ, BZ, obs_R, obs_φ, obs_Z, ret.pe.coil_sets)
+            bn = [(BR[i+(k-1)*mθ] * grid.dZ_dtheta[i] - BZ[i+(k-1)*mθ] * grid.dR_dtheta[i]) / hypot(grid.dR_dtheta[i], grid.dZ_dtheta[i])
+                  for i in 1:mθ, k in 1:nφ]
+            direct = [2real(sum(bn[i, k′] * cis(-φs[k′]) for k′ in 1:nφ) / nφ * cis(φs[k])) for i in 1:mθ, k in 1:nφ]
+            recon = CF.control_surface_scalar(ret.equil, (ret.resp.m_modes, ret.pe.forcing_b), 1; mtheta=mθ, nphi=nφ, psi=ψc)
+            @test dot(recon, direct) / dot(recon, recon) ≈ 1 rtol = 1e-2
+            @test norm(direct - recon) < 0.05 * norm(direct)
             @test CF.plot_control_surface(ret.pe, ret.pe.forcing_b_rootarea; label="the applied forcing", coils=true) isa Figure
             @test CF.plot_control_surface(ret.pe, ret.pe.forcing_b_rootarea ./ maximum(abs, ret.pe.forcing_b_rootarea); arb=true) isa Figure
             @test_throws ArgumentError CF.plot_control_surface(ret.pe, ret.pe.forcing_b; weighting=:flux)
@@ -106,6 +120,9 @@ using TOML
             @test A.capabilities(ret.resp) ⊆ A.capabilities(ret.pe)
             @test plot_dominant_mode_surface(ret.resp; mode=length(ret.resp.dominant_singular_values)) isa Figure
             @test_throws "mode must be 1 to" plot_dominant_mode_surface(ret.resp; mode=length(ret.resp.dominant_singular_values) + 1)
+            # Any coupling matrix the response carries can be decomposed and drawn; other names are refused.
+            @test A.PerturbedEquilibrium.plot_coupling_matrix(ret.resp; matrix=:resonant_current) isa Figure
+            @test_throws "matrix must be one of" A.PerturbedEquilibrium.plot_coupling_matrix(ret.resp; matrix=:bogus)
             @test_throws "coils = true needs" CF.plot_control_surface(ret.resp, ret.resp.dominant_right_singular_vectors[:, 1]; coils=true)
             # A bare equilibrium marks the q = m/n crossings of n = 1, which include every surface the solve found.
             bare, solved = A.Equilibrium._surfaces(ret.equil), A.Equilibrium._surfaces(ret.ffs)
@@ -142,6 +159,34 @@ using TOML
         end
     end
 
+    @testset "matched Riccati run draws the asymptotic coupling and both island sets" begin
+        mktempdir() do dir
+            ret, h5 = _run_fixture(
+                dir,
+                "regression_tj_ideal_example";
+                edit=d -> (d["ForceFreeStates"]["integrator"] = "Riccati"; d["Riccati"] = delete!(pop!(d, "Forward"), "renorm_threshold")),
+                sections=Dict{String,Any}(
+                    "Match" => Dict{String,Any}("eta" => 1e-7, "rho" => 3e-7, "rotation" => 1.0),
+                    "ForcingTerms" => Dict{String,Any}("forcing_data_format" => "coil", "mtheta_coil" => 240, "nzeta_coil" => 32,
+                        "coil_set" => [Dict{String,Any}("name" => "hoop", "source" => "pf_hoop", "radius" => 12.0, "height" => 1.2,
+                            "currents" => [2.0e3], "tiltx" => [3.0])]),
+                    "PerturbedEquilibrium" => Dict{String,Any}("compute_singular_coupling" => true))
+            )
+            @test ret.ffs.closure === :matched
+            for x in (ret.resp, ret.pe)
+                _check_sources(x, h5)
+            end
+            caps = A.capabilities(ret.pe)
+            @test :singular_coupling in caps && :coupling_matrices in caps && :penetrated_field in caps
+            P = A.PerturbedEquilibrium
+            # A matched result has only the asymptotic set, the default; asking for the finite-width one names what is missing.
+            @test_throws "no finite-width resonant coupling" P.plot_resonant_area_weighted_field(ret.pe; asymptotic=false)
+            @test_throws "no finite-width resonant coupling" P.plot_islands(ret.pe; asymptotic=false)
+            @test P.plot_coupling_matrix(ret.pe; matrix=:penetrated_area_weighted_field) isa Figure
+            @test_throws "carries no C_resonant_area_weighted_field" P.plot_coupling_matrix(ret.pe; matrix=:resonant_area_weighted_field)
+        end
+    end
+
     @testset "Riccati run offers Δ′ and solution profiles" begin
         mktempdir() do dir
             ret, h5 = _run_fixture(dir, "regression_solovev_ideal_example";
@@ -152,7 +197,7 @@ using TOML
             @test A.ForceFreeStates.plot_ffs_summary(ret.ffs) isa Figure
             # The Δ′ family draws any part of its complex entries and refuses others.
             @test A.ForceFreeStates.plot_delta_prime(ret.ffs; part=:abs) isa Figure
-            @test A.ForceFreeStates.plot_delta_coil(h5; part=:imag) isa Figure
+            @test A.ForceFreeStates.plot_delta_ef(h5; part=:imag) isa Figure
             @test_throws ArgumentError A.ForceFreeStates.plot_delta_prime(ret.ffs; part=:phase)
         end
     end

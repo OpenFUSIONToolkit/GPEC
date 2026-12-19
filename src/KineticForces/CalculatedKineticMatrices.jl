@@ -92,11 +92,6 @@ function compute_calculated_kinetic_matrices(
     # kw_flat/kt_flat, and the kernel only reads kf_intr, so it is shared across threads.
     nl = kf_ctrl.bounce_harmonic_max
     rtol_pitch = matrix_pitch_rtol(kf_ctrl)
-    nthreads = Threads.maxthreadid()
-    thread_full_w = [zeros(ComplexF64, mpert, mpert, 6) for _ in 1:nthreads]
-    thread_full_t = [zeros(ComplexF64, mpert, mpert, 6) for _ in 1:nthreads]
-    thread_block_w = [zeros(ComplexF64, mpert, mpert, 6) for _ in 1:nthreads]
-    thread_block_t = [zeros(ComplexF64, mpert, mpert, 6) for _ in 1:nthreads]
 
     # Species summed into the matrices (additive over species): the resolved set, else the main ion alone.
     splist = species === nothing ?
@@ -120,16 +115,19 @@ function compute_calculated_kinetic_matrices(
         # Hoisted per-species scalars: the closure then captures concrete values, not a
         # union-typed `sp` (the ternary above mixes the resolved vector with the fallback).
         z_s, m_s, el_s, prof_s = sp.z, sp.m, sp.electron, sp.profiles
-        # :static pins one task per thread so the threadid() buffer indexing below is sound
-        # (dynamic scheduling may migrate tasks at yield points, silently sharing buffers).
-        Threads.@threads :static for ipsi in 1:mpsi
-            tid = Threads.threadid()
-            full_w = thread_full_w[tid]
-            full_t = thread_full_t[tid]
-            block_w = thread_block_w[tid]
-            block_t = thread_block_t[tid]
+        # Each worker task owns private work buffers and pulls surfaces greedily.
+        Utilities.parallel_for_workspace(
+            () -> (
+                zeros(ComplexF64, mpert, mpert, 6),
+                zeros(ComplexF64, mpert, mpert, 6),
+                zeros(ComplexF64, mpert, mpert, 6),
+                zeros(ComplexF64, mpert, mpert, 6)
+            ),
+            1:mpsi;
+            greedy=true
+        ) do ipsi, (full_w, full_t, block_w, block_t)
             psi = xs[ipsi]
-            env[ipsi] == 0.0 && continue   # inside the near-axis validity band: kernel skipped
+            env[ipsi] == 0.0 && return   # inside the near-axis validity band: kernel skipped
             # (n, ℓ)-independent surface setup, built once per ψ.
             state = _setup_surface_state(psi, z_s, m_s, el_s, equil, kf_intr, prof_s)
             for in_idx in 1:npert

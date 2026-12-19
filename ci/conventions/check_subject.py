@@ -225,7 +225,7 @@ def check_body(body: str, title: str | None, touches_src: bool) -> list[str]:
 
     errors: list[str] = []
     values: dict[str, str] = {}
-    for label in ("Audience", "Numerical impact", "Migration"):
+    for label in ("Audience", "Numerical impact", "Migration", "Documentation"):
         value = field_value(body, label)
         if value is None:
             errors.append(f"`## Release note` has no **{label}:** line")
