@@ -328,7 +328,7 @@ using FastInterpolations
             @test abs(sum(Δ .* r.torque_density[2:end]) - r.torque) <= Δ[1] * abs(r.torque_density[end]) * (1 + 1e-12)
             @test sign(r.torque) == -dequil.params.ip_sign
             @test r.pphi_error < 1e-6
-            @test r.torque ≈ -dequil.params.ip_sign * chrg * dc.s * dc.psio * sum((1 - row[3]) * row[4] for row in eachrow(r.strikes)) rtol = 1e-12
+            @test r.torque ≈ -dequil.params.ip_sign * chrg * dc.psio * sum((1 - row[3]) * row[4] for row in eachrow(r.strikes)) rtol = 1e-12
             # A wall placed outside every orbit loses nothing.
             far = KF.cylindrical_orbit_field(dequil, dg; wall=[0.2 -3.0; 4.0 -3.0; 4.0 3.0; 0.2 3.0])
             rfar = KF.first_orbit_loss(far, ψ -> 1.0; energy=80keV, mass, chrg, nR=8, nZ=12, nxi=4)
