@@ -233,7 +233,7 @@ using TOML
                 "regression_solovev_ideal_example";
                 edit=d -> delete!(d, "Wall"),
                 sections=Dict{String,Any}(
-                    "ForcingTerms" => Dict{String,Any}("forcing_data_format" => "coil", "mtheta_coil" => 128, "nzeta_coil" => 32,
+                    "ForcingTerms" => Dict{String,Any}("mtheta_coil" => 128, "nzeta_coil" => 32,
                         "coil_set" => [Dict{String,Any}("name" => "hoop", "source" => "pf_hoop", "radius" => 1.38, "height" => 0.1,
                             "currents" => [1.0e3], "tiltx" => [5.0])]),
                     "PerturbedEquilibrium" => Dict{String,Any}("compute_singular_coupling" => true),
