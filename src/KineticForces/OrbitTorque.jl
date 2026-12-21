@@ -11,10 +11,7 @@ const ORBIT_U_MAX = 6.5
 # Lowest sampled √x; a segment's values are held below its first node.
 const ORBIT_U_MIN = 0.02
 # Uniform time samples per orbit period for δJ_ℓ (the integrand is periodic, so the trapezoid is spectral).
-const ORBIT_NSAMPLE = 256
-# Time samples for an orbit that crosses ψ_lim: its Lagrangian amplitude just inside ψ_lim is rough at the closely spaced
-# rational surfaces, and 2048 samples bring |δJ_ℓ|² to ~1 % where 256 leave tens of per cent.
-const ORBIT_NSAMPLE_EXTERIOR = 2048
+const ORBIT_NSAMPLE = 2048
 # Class-scan points in √x per pitch and sign, the class-edge bisection width as a fraction of umax, and the node cap per segment.
 const ORBIT_NSCAN = 24
 # Class-scan points in √x across a segment lost at ψ_lim, for the orbits that return in (R, Z).
@@ -245,8 +242,8 @@ orbit_energy_nodes(a::Float64, b::Float64, n::Int) = [a + (b - a) * (1 - cos(π 
 Follow the orbits through (`psi`, `theta0`) in energy on each pitch node of `geo` and both signs of v∥. On each
 trapped or passing segment, ω_b, the precession and |δJ_ℓ|² start on `nenergy` nodes (at least 7) and gain midpoints until a spline
 through every other node reproduces the rest to `energy_tol` of each quantity's largest value.
-Below the response's first surface ψ_low (above the axis when it starts at `qlow`), each poloidal harmonic m of δB/B and
-∇·ξ⊥ is its ψ_low value times (ψ/ψ_low)^{|m|/2}, the r^|m| of a field regular on axis.
+Below the response's first surface ψ_low (above the axis when it starts at `qlow`), δB/B and ∇·ξ⊥ are zero, as on the
+surface path, so the stretches of an orbit there carry no drive.
 δJ_ℓ = R₀∮dτ [w²∇·ξ⊥ + (w² − ½λB/B₀)δB/B] e^{−in(2πζ − ⟨φ̇⟩t)} e^{−iℓω_b t}, with w = v∥/v and ζ = (φ − ν)/2π the
 straight-field-line toroidal angle, so the resonance is Ω = ℓω_b − n⟨φ̇⟩. With `potential`, `g` carries Φ and ω_E is
 part of ⟨φ̇⟩, so it is taken out of `wd`. Axis segments carry nothing, and lost ones nothing unless `intr.orbit_exterior` is
@@ -303,7 +300,7 @@ function orbit_surface_table(g::GuidingCenterField, geo::BounceGeometry, intr, p
                     dense=false)
             end
             rzaction!(dj, o, x) = _orbit_action_rz!(dj, o, g, rz, xdrive, intr, lam, x * T_s, mass, chrg, n, lmax, divxfac,
-                o.status == :passing && o.dir_theta > 0, max(nsample, ORBIT_NSAMPLE_EXTERIOR))
+                o.status == :passing && o.dir_theta > 0, nsample)
             function orbit(u; dense=true)
                 o = gco(u; dense)
                 o !== nothing && o.status == :unclosed && (o = gco(u; dense, tau_max=2e4 * ORBIT_TAU_RETRY))
