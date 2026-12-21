@@ -77,7 +77,7 @@ using .InnerLayer: GGJModel, CCCModel, SLAYERModel
 using .Tearing: TearingProblem, TearingConfig, TearingResult, CriticalResonantFieldControl
 using .LocalStability: LocalStabilityProblem, Ballooning, LocalStabilityResult
 using .Equilibrium: PlasmaEquilibrium, KineticProfileData, IonSpecies, attach_kinetic_profiles!
-using .ForcingTerms: RMPField
+using .ForcingTerms: ForcingField
 using .PerturbedEquilibrium: plasma_response, perturbed_equilibrium, PlasmaResponse, PerturbedEquilibriumState, PerturbedField,
     MagneticField, FieldTargets, perturbed_field, resonant_fields, equilibrium_field, harmonics, field_grid, field_points,
     read_perturbed_field
@@ -90,6 +90,9 @@ for name in names(Analysis)
     @eval using .Analysis: $name
     @eval export $name
 end
+
+using .Utilities: threading_enabled, set_threading!, with_threading
+export threading_enabled, set_threading!, with_threading
 
 using .ForceFreeStates: ForceBalanceProblem, kinetic_matrices, _prepare_solve, maybe_reform_equilibrium, ForceFreeStatesControl, kinetic_source
 include("Deck.jl")
@@ -133,6 +136,15 @@ function build_inputs_from_toml(path::String; dd::Union{IMASdd.dd,Nothing}=nothi
     additional_input = eq_config.eq_type == "imas" ? dd : analytic_config(inputs)
 
     return inputs, eq_config, additional_input
+end
+
+# The forcing of a replay whose coil sets come from stored geometry: their leaf skips the source checks, which read the
+# geometry files the deck names and which may be gone, and every other source of the deck is added as usual.
+function _replayed_forcing(ctrl::ForcingTerms.ForcingTermsControl)
+    coils = ForcingTerms.ForcingCoils(ForcingTerms.CoilConfig(ctrl), 1)
+    rest = ForcingTerms.ForcingTermsControl(; (f => getfield(ctrl, f) for f in fieldnames(ForcingTerms.ForcingTermsControl) if f != :coil_sets_raw)...)
+    isempty(rest.forcing_data_file) && isempty(rest.magnetic_materials_raw) && isempty(rest.thincurr_raw) && return coils
+    return coils + ForcingField(rest)
 end
 
 """
@@ -193,7 +205,7 @@ function main_from_inputs(
             end
             match = ffs.match
         end
-        h5open(output_file, "w") do target
+        Utilities.hdf5_open(output_file, "w") do target
             save_to_hdf5(target, ffs; git_version, local_stability)
         end
         @info "Results written to $output_file"
@@ -201,9 +213,8 @@ function main_from_inputs(
 
     if deck.perturbed_equilibrium !== nothing
         pe = _timed_stage(runtimes, "perturbed_equilibrium", "Perturbed Equilibrium") do
-            # A replay from stored coil geometry skips the source checks: the geometry files they read may be gone.
-            rmp = preloaded_coil_sets === nothing ? RMPField(deck.forcing) : ForcingTerms.RMPSource(deck.forcing, 1)
-            perturbed_equilibrium(plasma_response(ffs; verbose, deck.perturbed_equilibrium.response...), rmp;
+            field = preloaded_coil_sets === nothing ? ForcingField(deck.forcing) : _replayed_forcing(deck.forcing)
+            perturbed_equilibrium(plasma_response(ffs; verbose, deck.perturbed_equilibrium.response...), field;
                 coil_sets=preloaded_coil_sets, verbose, deck.perturbed_equilibrium.drive...)
         end
         resp = pe.response
@@ -232,7 +243,7 @@ function main_from_inputs(
         ef = deck.error_fields
         error_fields = _timed_stage(runtimes, "error_fields", "ErrorFields") do
             scenario = ef.scenario === nothing ? nothing : ErrorFields.ScenarioParameters(equil; ef.scenario...)
-            ErrorFields.error_fields(resp, pe.coil_sets, ForcingTerms.CoilConfig(deck.forcing); ef.ctrl, ef.tolerances, ef.monte_carlo,
+            ErrorFields.error_fields(pe; ef.ctrl, ef.tolerances, ef.monte_carlo,
                 scenario, ef.risk, ef.ntv, kinetic=something(deck.kinetic_forces, KineticForcesControl()), pe.regularization_width, verbose)
         end
         save_to_hdf5(output_file, error_fields)
@@ -278,7 +289,7 @@ the `isfile` guard alone would also stamp a stale gpec.h5.
 """
 function _write_runtimes!(h5_path::String, runtimes)
     isfile(h5_path) || return nothing
-    h5open(h5_path, "r+") do out_h5
+    Utilities.hdf5_open(h5_path, "r+") do out_h5
         haskey(out_h5, "Info/Runtimes") && HDF5.delete_object(out_h5, "Info/Runtimes")
         for (stage, dt) in runtimes
             out_h5["Info/Runtimes/$stage"] = dt
@@ -434,7 +445,7 @@ export solve, plasma_response, perturbed_equilibrium, perturbed_field, resonant_
     field_grid, field_points, read_perturbed_field, kinetic_torque, error_fields
 export KineticProfileData, IonSpecies, attach_kinetic_profiles!
 export PlasmaEquilibrium, ForceBalanceProblem, Forward, Riccati, Galerkin, TestKineticMatrices, KineticMatrices, kinetic_matrices,
-    ForceFreeStatesResult, RMPField, PlasmaResponse, PerturbedEquilibriumState, PerturbedField, MagneticField, FieldTargets
+    ForceFreeStatesResult, ForcingField, PlasmaResponse, PerturbedEquilibriumState, PerturbedField, MagneticField, FieldTargets
 export MatchProblem, TearingProblem, TearingConfig, TearingResult, GGJModel, CCCModel, SLAYERModel
 export LocalStabilityProblem, Ballooning, LocalStabilityResult
 export KineticForcesControl, KineticForcesResult, ErrorFieldsResult

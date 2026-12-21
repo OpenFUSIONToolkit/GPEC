@@ -101,14 +101,13 @@ end
 
 function _coil_terms(pe::PerturbedEquilibriumState)
     ffs = pe.response.ffs
-    terms = ForcingTerms._rmp_terms(pe.forcing)
-    coils = Vector{_CoilTerm}(undef, length(terms))
-    for (i, t) in enumerate(terms)
-        cfg = ForcingTerms.CoilConfig(t.ctrl)
-        sets = length(terms) == 1 && !isempty(pe.coil_sets) ? pe.coil_sets : ForcingTerms.load_coil_sets(cfg, ffs.nlow; equil=ffs.equil)
-        coils[i] = _CoilTerm(t.scale, cfg, sets, ForcingTerms._wire_samples(sets))
+    terms = ForcingTerms._field_terms(pe.forcing)
+    # pe.coil_sets lists the coil sets leaf by leaf, as materialized.
+    offsets = cumsum([0; [length(t.config.coil_sets) for t in terms]])
+    return map(enumerate(terms)) do (i, t)
+        sets = length(pe.coil_sets) == offsets[end] ? pe.coil_sets[offsets[i]+1:offsets[i+1]] : ForcingTerms.load_coil_sets(t.config, ffs.nlow; equil=ffs.equil)
+        _CoilTerm(t.scale, t.config, sets, ForcingTerms._wire_samples(sets))
     end
-    return coils
 end
 
 function _coil_harmonics(coils::Vector{_CoilTerm}, equil::Equilibrium.PlasmaEquilibrium, n_modes::Vector{Int}, R, Z)
@@ -178,7 +177,7 @@ function _eval_equilibrium_field(equil::Equilibrium.PlasmaEquilibrium, psilim::F
     # Hold F(ψ) at F(psilim) outside the control surface (continuous across psilim, matching Fortran eqbrzphi).
     sgn, F_lim = -equil.params.ip_sign, equil.profiles.F_spline(psilim)
     B_R, B_ϕ, B_Z = zeros(ComplexF64, length(R)), zeros(ComplexF64, length(R)), zeros(ComplexF64, length(R))
-    Threads.@threads for i in eachindex(R)
+    Utilities.@gpec_threads for i in eachindex(R)
         ri = Float64(R[i])
         val, (ψ_R, ψ_Z) = value_gradient(psi, (ri, Float64(Z[i])))
         Fv = region[i] == 0 ? equil.profiles.F_spline(clamp(1.0 - val / equil.psio, 0.0, psilim)) : F_lim
@@ -255,7 +254,7 @@ function harmonics(f::MagneticField, R::AbstractVector{<:Real}, Z::AbstractVecto
     end
     targets = get!(sub, (f.surface, :targets)) do
         t = Vector{typeof(Vacuum.closest_point(f.surface, f.surface.x[1], f.surface.z[1]))}(undef, length(R))
-        Threads.@threads for i in eachindex(R)
+        Utilities.@gpec_threads for i in eachindex(R)
             t[i] = Vacuum.closest_point(f.surface, R[i], Z[i])
         end
         t
@@ -439,11 +438,11 @@ end
 
 _surface_source(f::MagneticField) = only(src for src in f.sources if src isa _SurfaceSource)
 
-# Exterior B_ext exists off-surface only when every forcing term carries 3D coil geometry (file/spectrum modes live only on psilim).
-_has_coils(rmp::ForcingTerms.RMPField) = all(t -> t isa ForcingTerms.RMPSource && t.ctrl.forcing_data_format == "coil", ForcingTerms._rmp_terms(rmp))
+# Exterior B_ext exists off-surface only when every forcing source is a coil set (other sources are evaluated only on psilim).
+_has_coils(field::ForcingTerms.ForcingField) = all(t -> t isa ForcingTerms.ForcingCoils, ForcingTerms._field_terms(field))
 _has_coils(::Nothing) = false
 
-_is_replayable_coil(f) = f isa ForcingTerms.RMPSource && f.scale == 1 && f.ctrl.forcing_data_format == "coil"
+_is_replayable_coil(f) = f isa ForcingTerms.ForcingCoils && f.scale == 1
 _is_replayable_coil(δB::PerturbedField) = δB.coil !== nothing && any(s -> s isa _CoilSource && s.replayable, δB.coil.sources)
 
 @inline function _rz(equil, psi, theta, hint=(Ref(1), Ref(1)))
@@ -481,7 +480,7 @@ function _flux_coordinates(pe::PerturbedEquilibriumState, R, Z; seeds=_flux_seed
     npts = length(R)
     psi, theta, residual = zeros(npts), zeros(npts), zeros(npts)
     chunks = collect(Iterators.partition(1:npts, max(1, cld(npts, Threads.nthreads()))))
-    Threads.@threads for chunk in chunks
+    Utilities.@gpec_threads for chunk in chunks
         hint = (Ref(1), Ref(1))
         @inbounds for k in chunk
             rk, zk = Float64(R[k]), Float64(Z[k])
@@ -542,7 +541,7 @@ function _interior_fields(pe::PerturbedEquilibriumState, coords, ns; b_spline=_b
     npts, nn, ncols = length(coords.psi), length(ns), size(bm.psi, 2)
     out = [(; B_R=zeros(ComplexF64, npts), B_Z=zeros(ComplexF64, npts), B_φ=zeros(ComplexF64, npts)) for _ in 1:nn]
     chunks = collect(Iterators.partition(1:npts, max(1, cld(npts, Threads.nthreads()))))
-    Threads.@threads for chunk in chunks
+    Utilities.@gpec_threads for chunk in chunks
         h1, h2, buf = Ref(1), (Ref(1), Ref(1)), Vector{ComplexF64}(undef, 3 * ncols)
         @inbounds for k in chunk
             # Clamp ψ to psi_grid so the equilibrium metric stays in its spline domain and matched to b_modes
@@ -675,7 +674,7 @@ end
 Rebuild the exterior `plasma` [`MagneticField`](@ref) from `PerturbedFields/` of `target` (path, open `HDF5.File`, or `HDF5.Group`)
 to evaluate at arbitrary targets without rerunning.
 """
-read_perturbed_field(filename::AbstractString) = h5open(read_perturbed_field, filename, "r")
+read_perturbed_field(filename::AbstractString) = Utilities.hdf5_open(read_perturbed_field, filename, "r")
 
 function read_perturbed_field(parent::Union{HDF5.File,HDF5.Group})
     g, o = parent["PerturbedFields"], parent["PerturbedFields/Operator"]

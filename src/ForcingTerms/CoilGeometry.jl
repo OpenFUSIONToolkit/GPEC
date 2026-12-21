@@ -63,6 +63,7 @@ Shifts/tilts apply to every source (the analytic geometry is built first, then t
 
   - `name`: coil set name; resolves to `{dat_dir}/{machine}_{name}.dat`, or selects a set by name
     from a multi-set `.h5` file
+  - `group`: forcing-source label; coil sets sharing a group are reported as one source, named by it (default: the set's own name)
   - `source`: coil source discriminator (see above); empty/`"file"` reads a geometry file
   - `dat_file`: explicit path to .dat file (overrides `machine`+`name` convention)
   - `h5_file`: explicit path to .h5 file (multi-set; `name` selects which set, else the sole set)
@@ -70,7 +71,7 @@ Shifts/tilts apply to every source (the analytic geometry is built first, then t
   - `shiftx`, `shifty`, `shiftz`: per-conductor translation [m] `[ncoil]`
   - `tiltx`, `tilty`, `tiltz`: per-conductor tilt in degrees (or meters if `tilt_in_meters`)
   - `rotation_center_x`, `rotation_center_y`, `rotation_center_z`: explicit rotation center [m]; defaults to arc-length-weighted center of mass
-  - `n_tilt`: toroidal mode number for tilt/shift modulation; -1 means inherit run's n
+  - `n_tilt`: toroidal mode number for tilt/shift modulation; -1 means inherit run's n (see `apply_transforms` for the n-fold shapes)
   - `tilt_in_meters`: interpret tilt as displacement [m] instead of angle [degrees]
 
 Analytic-source parameters (used only for the matching `source`):
@@ -95,6 +96,7 @@ Window-pane standoff placement (alternative to `rz_corners`; needs an equilibriu
 """
 Base.@kwdef struct CoilSetConfig
     name::String = ""
+    group::String = ""
     source::String = ""
     dat_file::String = ""
     h5_file::String = ""
@@ -137,15 +139,14 @@ end
 """
     CoilConfig
 
-Top-level coil configuration from the `[ForcingTerms]` TOML section when
-`forcing_data_format = "coil"`.
+Top-level coil configuration from the `[ForcingTerms]` TOML section.
 
 ## Fields
 
   - `machine`: machine name prefix for .dat files (e.g. "d3d")
   - `dat_dir`: directory containing .dat files; defaults to bundled `coil_geometries/`
   - `mtheta_coil`: poloidal grid resolution for boundary field evaluation (default: 480)
-  - `nzeta_coil`: toroidal grid resolution; 0 = auto (32 × n)
+  - `nzeta_coil`: toroidal grid resolution; 0 = auto, 32(|n| + 1)
   - `coil_sets`: parsed `[[ForcingTerms.coil_set]]` blocks
 """
 Base.@kwdef struct CoilConfig
@@ -156,15 +157,16 @@ Base.@kwdef struct CoilConfig
     coil_sets::Vector{CoilSetConfig} = CoilSetConfig[]
 end
 
+# The coil geometry files shipped with the package, the default `dat_dir`.
+const BUNDLED_COIL_DIR = joinpath(@__DIR__, "coil_geometries")
+
 """
     CoilConfig(ft_ctrl::ForcingTermsControl)
 
 Construct a `CoilConfig` from a `ForcingTermsControl` populated from TOML.
 """
 function CoilConfig(ft_ctrl::ForcingTermsControl)
-    dat_dir = isempty(ft_ctrl.dat_dir) ?
-              joinpath(@__DIR__, "coil_geometries") :
-              ft_ctrl.dat_dir
+    dat_dir = isempty(ft_ctrl.dat_dir) ? BUNDLED_COIL_DIR : ft_ctrl.dat_dir
 
     coil_sets = CoilSetConfig[_parse_coil_set_config(d) for d in ft_ctrl.coil_sets_raw]
 
@@ -186,6 +188,7 @@ function _parse_coil_set_config(d::Dict{String,Any})
     corners = [Float64.(c) for c in get(d, "rz_corners", Vector{Float64}[])]
     return CoilSetConfig(;
         name=get(d, "name", ""),
+        group=get(d, "group", ""),
         source=get(d, "source", ""),
         dat_file=get(d, "dat_file", ""),
         h5_file=get(d, "h5_file", ""),
@@ -680,7 +683,7 @@ for the layout.
 """
 function read_coil_h5(filepath::String; group::String="coils", set::Union{Nothing,String}=nothing)
     isfile(filepath) || error("Coil geometry file not found: $filepath")
-    return h5open(filepath, "r") do file
+    return Utilities.hdf5_open(filepath, "r") do file
         haskey(file, group) || error("HDF5 file $filepath has no '$group' group")
         coil_sets = CoilSet[]
         load_coils_from_h5_group!(coil_sets, file[group])
@@ -702,7 +705,7 @@ Convenience file-level wrapper around [`save_coils_to_h5`](@ref) for export and 
 `.dat`→`.h5` converter.
 """
 function write_coil_h5(filepath::String, coil_sets::Vector{CoilSet}; group::String="coils")
-    h5open(filepath, "w") do file
+    Utilities.hdf5_open(filepath, "w") do file
         save_coils_to_h5(coil_sets, create_group(file, group))
     end
     return filepath
@@ -819,12 +822,24 @@ end
 
 Apply per-conductor shifts and tilts to a coil set, returning a modified copy.
 
-Port of the Fortran `coil_read` shift/tilt logic (coil.F):
+Follows the Fortran `coil_read` shift/tilt logic (coil.F) except for the in-plane tilts at `n_tilt ≥ 2` and the
+rotation centre of a multi-strand conductor (each strand's own centre here; the first strand's in coil.F):
 
   - Tilts are rotations around the arc-length-weighted center of mass (unless `rotation_center_x/_y/_z` specified)
-  - `n_tilt` controls the toroidal periodicity of tilt/shift modulation
+  - `n_tilt` controls the toroidal periodicity of tilt/shift modulation; φ is the angle about that centre
   - n_tilt = 0: rigid shift only (no tilts applied)
-  - n_tilt ≥ 1: n-fold modulated perturbations
+  - n_tilt ≥ 1: the shift is a radial displacement `δR = Δx cos nφ + Δy sin nφ` (at n = 1 the radial part of a
+    rigid shift). The in-plane tilt vector `(θy, θx)` is rotated by `(n − 1)φ` along the conductor, so a planar
+    coil of radius `R` rises by `δz = R (θy cos nφ + θx sin nφ)`: a pure harmonic n whose amplitude and peak are
+    the rim displacement `Rθ`, with `tilty` and `tiltx` the two orthogonal phases. At n = 1 it is the rigid tilt.
+    In complex form `δR = Re[(Δx + iΔy) e^{−inφ}]` and `δz = R Im[(θx + iθy) e^{+inφ}]`.
+  - `shiftz` and `tiltz` (rotation about the vertical axis through the centre) stay rigid at every n ≥ 1, so every n
+    has the same six inputs as the rigid n = 1 motion: two phases of harmonic n in R and in z, a vertical shift and
+    a clocking.
+
+These shapes are harmonics of the machine toroidal angle only for a coil centred on the machine axis (a PF hoop);
+for an off-axis conductor (a window pane) φ is measured about the conductor's own centre unless
+`rotation_center_x/_y` are set to 0. A pivot out of the coil plane adds a radial displacement `−z_c θ`.
 """
 function apply_transforms(cs::CoilSet, cfg::CoilSetConfig; n_tilt::Int=1)
     ncoil = cs.ncoil
@@ -882,7 +897,9 @@ function apply_transforms(cs::CoilSet, cfg::CoilSetConfig; n_tilt::Int=1)
 
             # Convert tilt to radians
             dtor = π / 180.0
-            tiltx, tilty, tiltz = if cfg.tilt_in_meters
+            tiltx, tilty, tiltz = if !apply_tilt
+                0.0, 0.0, 0.0
+            elseif cfg.tilt_in_meters
                 asin(tx_deg / r_nom), asin(ty_deg / r_nom), asin(tz_deg / r_nom)
             else
                 tx_deg * dtor, ty_deg * dtor, tz_deg * dtor
@@ -901,30 +918,31 @@ function apply_transforms(cs::CoilSet, cfg::CoilSetConfig; n_tilt::Int=1)
                 dz = z0
                 phi = atan(yc, xc)
 
-                # Z-tilt: rotate in xy-plane (toroidal clocking)
+                # Z-tilt: rigid rotation in the xy-plane about the centre at every n (toroidal clocking when the centre is on the axis)
                 if tiltz != 0
                     r = sqrt(xc^2 + yc^2)
-                    ang = atan(yc, xc) + tiltz * cos((n_tilt - 1) * phi)
+                    ang = atan(yc, xc) + tiltz
                     dx += r * cos(ang) - xc
                     dy += r * sin(ang) - yc
                 end
 
+                # In-plane tilt vector rotated by (n-1)φ, so δz = R(θy cos nφ + θx sin nφ) on a planar coil
+                c, s_ = cos((n_tilt - 1) * phi), sin((n_tilt - 1) * phi)
+                gy = tilty * c + tiltx * s_
+                gx = tiltx * c - tilty * s_
+
                 # Y-tilt: rotate in xz-plane
-                if tilty != 0
+                if gy != 0
                     r = sqrt(xc^2 + zc^2)
-                    ang = atan(zc, xc) + tilty * cos((n_tilt - 1) * phi)
+                    ang = atan(zc, xc) + gy
                     dx += r * cos(ang) - xc
                     dz += r * sin(ang) - zc
                 end
 
-                # X-tilt: rotate in yz-plane (n=1 is constant, n>1 is sin-modulated)
-                if tiltx != 0
+                # X-tilt: rotate in yz-plane
+                if gx != 0
                     r = sqrt(zc^2 + yc^2)
-                    ang = if n_tilt == 1
-                        atan(zc, yc) + tiltx
-                    else
-                        atan(zc, yc) + tiltx * sin((n_tilt - 1) * phi)
-                    end
+                    ang = atan(zc, yc) + gx
                     dy += r * cos(ang) - yc
                     dz += r * sin(ang) - zc
                 end

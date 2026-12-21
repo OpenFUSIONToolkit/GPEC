@@ -398,12 +398,11 @@ function compute_3D_kernel_matrices!(
     # One operator row is accumulated per observer, so the field-period fold and the basis change both happen before anything is stored.
     # `store_kernel_row!` needs two rows of scratch: the reconstructed partner and their combination.
     nsym = sym_basis === nothing ? 0 : 2 * num_points_per_fp
-    workspaces = [KernelWorkspace{eltype(phases)}(4 * PATCH_RAD + 1, source.mtheta, source.nzeta ÷ length(phases), num_points_per_fp, nsym)
-                  for _ in 1:Threads.maxthreadid()]
-
-    # :static pins each task to its thread, so the threadid()-indexed scratch below stays private
-    Threads.@threads :static for i_pair in eachindex(observers)
-        ws = workspaces[Threads.threadid()]
+    Utilities.parallel_for_workspace(
+        () -> KernelWorkspace{eltype(phases)}(4 * PATCH_RAD + 1, source.mtheta, source.nzeta ÷ length(phases), num_points_per_fp, nsym),
+        eachindex(observers);
+        greedy=true
+    ) do i_pair, ws
         kernel_row!(ws, quad, observer, observers[i_pair])
         store_kernel_row!(grad_blocks, sym_basis, ws.row_double, ws.sym_work, i_pair, row_index, col_index)
         populate_greenfunction && store_kernel_row!(green_blocks, sym_basis, ws.row_single, ws.sym_work, i_pair, row_index, 1)

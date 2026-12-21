@@ -82,7 +82,7 @@ function first_orbit_loss(c::CylindricalOrbitField, source; energy::Real, mass::
     grazes = falses(length(jobs))
     Lbirth = zeros(length(jobs))
     v = sqrt(2 * energy / mass)
-    Threads.@threads for jj in eachindex(jobs)
+    Utilities.@gpec_threads for jj in eachindex(jobs)
         (b, k) = jobs[jj]
         R, Z, _, _ = births[b]
         f = cylindrical_field(c, R, Z)
