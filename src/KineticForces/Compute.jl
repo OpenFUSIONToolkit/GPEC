@@ -109,13 +109,11 @@ function integrate_psi_quadgk(
 
     # Each batch is threaded in two passes, `chunk` nodes at a time: per-node surface setup, then every
     # (node, ℓ) pitch quadrature. Harmonics are reduced in fixed ℓ order, so the sum is independent of
-    # thread count. `:static` keeps the threadid()-indexed slots sound; never nest it.
+    # thread count, and each worker task owns its own scratch slot.
     nharm = 1 + 2 * nl
     rtol_pitch = torque_pitch_rtol(ctrl)
-    nth = Threads.maxthreadid()
+    nth = Utilities.effective_nthreads()
     chunk = is_matrix_method ? nth : 2 * nth
-    thread_tpsi = [Ref{ComplexF64}(0.0im) for _ in 1:nth]
-    thread_wtw = is_matrix_method ? [zeros(ComplexF64, mpert, mpert, 6) for _ in 1:nth] : nothing
 
     logged_psi = Float64[]
     logged_dtdpsi = ComplexF64[]
@@ -131,27 +129,29 @@ function integrate_psi_quadgk(
             nc = length(idx)
 
             surfaces = Vector{Any}(undef, nc)
-            Threads.@threads :static for j in 1:nc
+            Utilities.@gpec_threads for j in 1:nc
                 surfaces[j] = _torque_surface(Float64(x[idx[j]]), zi, mi, electron, method, equil, intr, kinetic_profiles;
                     need_matrices=is_matrix_method, n, wdfac, divxfac, ebirth)
             end
 
             harm_vals = Matrix{ComplexF64}(undef, nharm, nc)
             harm_elems = is_matrix_method ? [zeros(ComplexF64, mpert, mpert, 6) for _ in 1:nharm, _ in 1:nc] : nothing
-            Threads.@threads :static for item in 1:(nc*nharm)
+            Utilities.parallel_for_workspace(
+                () -> (Ref{ComplexF64}(0.0im), is_matrix_method ? zeros(ComplexF64, mpert, mpert, 6) : nothing),
+                1:(nc*nharm);
+                greedy=true
+            ) do item, (tpsi_ref, w)
                 j, ell_idx = divrem(item - 1, nharm) .+ 1
-                tid = Threads.threadid()
                 l = ell_idx - 1 - nl
-                w = is_matrix_method ? thread_wtw[tid] : nothing
                 is_matrix_method && fill!(w, 0)
-                tpsi!(thread_tpsi[tid], Float64(x[idx[j]]), n, l, zi, mi, wdfac, divxfac,
+                tpsi!(tpsi_ref, Float64(x[idx[j]]), n, l, zi, mi, wdfac, divxfac,
                     electron, method, equil, intr, kinetic_profiles;
                     op_wmats=w, surface=surfaces[j],
                     nutype=ctrl.nutype, f0type, nufac=ctrl.collisionality_factor, ebirth,
                     atol_xlmda=ctrl.atol_pitch, rtol_xlmda=rtol_pitch,
                     atol_x=ctrl.atol_x, rtol_x=ctrl.rtol_x,
                     nested_tolerance_margin=ctrl.nested_tolerance_margin)
-                harm_vals[ell_idx, j] = thread_tpsi[tid][]
+                harm_vals[ell_idx, j] = tpsi_ref[]
                 is_matrix_method && (harm_elems[ell_idx, j] .= w)
             end
 
@@ -522,7 +522,7 @@ function kinetic_torque(pe::PerturbedEquilibrium.PerturbedEquilibriumState, ctrl
     axis_psi_c = axis_validity_boundary(ctrl, species, kinetic_profiles, equil, Float64[sng.psifac for sng in ffs.surfaces])
 
     kf_intr = KineticForcesInternal(equil; verbose)
-    set_perturbation_data!(kf_intr, pe, ffs, equil, ffs.metric)
+    set_perturbation_data!(kf_intr, pe)
     fb = ffs.free_boundary
     ffs.wall_settings === nothing || fb === nothing || (kf_intr.vacuum_wall = fb.wall_pts[:, [1, 3]])
     if ctrl.alpha

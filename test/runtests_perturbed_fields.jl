@@ -50,9 +50,9 @@ include("display_check.jl")
 
 @testset "Perturbed fields" begin
     mktempdir() do dir
-        write(joinpath(dir, "points.txt"), "# R Z\n1.33 0.00\n1.45 0.00\n0.90 0.00\n")
+        h5open(f -> (f["R"] = [1.33, 1.45, 0.90]; f["Z"] = zeros(3)), joinpath(dir, "points.h5"), "w")
         run = perturbed_fields_run(dir,
-            Dict{String,Any}("nR" => 12, "nZ" => 16, "points_file" => "points.txt", "parts" => ["plasma", "equilibrium"], "singular_surfaces" => true))
+            Dict{String,Any}("nR" => 12, "nZ" => 16, "points_file" => "points.h5", "parts" => ["plasma", "total", "equilibrium"], "singular_surfaces" => true))
         pe, ffs, resp, δB, rf = run.pe, run.ffs, run.pe.response, run.perturbed_field, run.perturbed_field.resonant
         ops = PE.perturbed_field_operators(resp)
         op, grid, pts = ops[1], field_grid(δB; nR=12, nZ=16), field_points([1.33, 1.45, 0.90], [0.0, 0.0, 0.0])
@@ -78,6 +78,7 @@ include("display_check.jl")
             deck(pf; extra...) = GPE.perturbed_fields_from_deck(Dict{String,Any}("PerturbedFields" => Dict{String,Any}(pf), (String(k) => v for (k, v) in extra)...), dir)
             @test_throws ArgumentError deck("n_R" => 10)
             @test_throws ErrorException deck("parts" => ["coil"])
+            @test_throws "HDF5 file with vectors R and Z" deck("points_file" => "forcing.dat")
             @test_throws ErrorException deck("singular_surfaces" => true; Match=Dict{String,Any}("inner_model" => "GGJ"))
             @test_throws ErrorException deck("singular_surfaces" => true; PerturbedEquilibrium=Dict{String,Any}("compute_singular_coupling" => false))
         end
@@ -130,8 +131,9 @@ include("display_check.jl")
             check_div_curl(δB.equilibrium, [eq.ro + 0.15], [eq.zo + 0.1]; curl=false, tol=1e-8)
             Hg = harmonics(δB.equilibrium, grid)
             out = findall(==(1), Hg.region)
-            @test real.(Hg.B_ϕ[out, 1]) .* grid.R[out] ≈ fill(-p.ip_sign * eq.profiles.F_spline(ffs.psilim) / 2π, length(out))
+            @test real.(Hg.B_ϕ[out, 1]) .* grid.R[out] ≈ fill(-p.ip_sign * eq.flux_map.F_edge, length(out))
             @test harmonics(δB.equilibrium + δB.total, pts).n_modes == [0, 1]
+            @test all(isfinite, harmonics(δB.equilibrium, [eq.flux_map.R[1] - 0.01], [eq.zo]).B_Z)
 
             # DirectIngest EFIT orientation checks (bt_sign = -1, ip_sign = ±1) without extra PDE solves
             gfile = joinpath(@__DIR__, "..", "examples", "DIIID-like_ideal_example", "TkMkr_D3Dlike_Hmode.geqdsk")
@@ -139,6 +141,8 @@ include("display_check.jl")
                 GPE.Equilibrium.EquilibriumConfig(; eq_filename=gfile, eq_type="efit", grid_type="core_edge_packed", psilow=0.01, psihigh=0.95, mpsi=8, mtheta=32))
             B_d3d = equilibrium_field(eq_d3d; mtheta=32)([eq_d3d.ro + 0.2], [0.0], [eq_d3d.zo])
             @test eq_d3d.params.ip_sign == 1 && eq_d3d.params.bt_sign == -1 && sign(B_d3d.B_φ[1]) == -1 && sign(B_d3d.B_Z[1]) == -1
+            B_off = equilibrium_field(eq_d3d; mtheta=32)([eq_d3d.flux_map.R[end] + 0.01], [0.0], [eq_d3d.zo])
+            @test all(isnan, (B_off.B_R[1], B_off.B_φ[1], B_off.B_Z[1]))
             neg_gfile = joinpath(dir, "neg_ip.geqdsk")
             write(neg_gfile, replace(read(gfile, String), " 1.150000120E+06" => "-1.150000120E+06"; count=1))
             eq_neg = GPE.Equilibrium.PlasmaEquilibrium(
@@ -265,10 +269,11 @@ include("display_check.jl")
                 @test isapprox(read(g["Points/Plasma/B_phi"]), (-δB.plasma.helicity) .* Hf.B_ϕ; rtol=1e-12)
                 @test isapprox(read(g["Singular/Points/B_phi"])[:, 1], (-δB.plasma.helicity) .* harmonics(rf[1], pts).B_ϕ[:, 1]; rtol=1e-12)
             end
-            rm(joinpath(dir, "points.txt"))
+            rm(joinpath(dir, "points.h5"))
             replay = GPE.main([gpec_h5, "--output-dir", joinpath(dir, "replay")])
             @test harmonics(replay.perturbed_field.plasma, pts).B_R ≈ harmonics(δB.plasma, pts).B_R
             @test harmonics(replay.perturbed_field.resonant[2], grid).B_R ≈ harmonics(rf[2], grid).B_R
+            @test h5open(f -> read(f["PerturbedFields/Total/B_R"]), joinpath(dir, "replay", "gpec_rerun.h5")) ≈ h5open(f -> read(f["PerturbedFields/Total/B_R"]), gpec_h5)
 
             save_to_hdf5(gpec_h5, δB; grid, parts=[:plasma])
             h5open(

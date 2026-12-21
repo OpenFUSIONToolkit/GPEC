@@ -33,7 +33,7 @@ _residual_domain_radius(::GGJDispersion, Q::ComplexF64) = 0.9 * max(imag(Q), 0.0
                      gamma_range, omega_range,
                      nre0=40, nim0=40, passes=4, max_cells=2_000_000,
                      polish=true, winding_rfrac=0.5,
-                     parallel=Threads.nthreads() > 1) -> (GrowthRateResult, AMRResult)
+                     parallel=Utilities.threading_enabled() && Threads.nthreads() > 1) -> (GrowthRateResult, AMRResult)
 
 Tearing growth rates of any `ToroidalLayerModel` inner layer matched through the full 4m × 4m determinant `mc`
 (one surface gives the uncoupled 2 × 2 block of its raw Δ'). With s = γ − iω, the box `gamma_range` ×
@@ -58,7 +58,7 @@ function ggj_growth_rates(mc::MultiSurfaceCouplingFull;
     nre0::Integer=40, nim0::Integer=40, passes::Integer=4,
     max_cells::Integer=2_000_000,
     polish::Bool=true, winding_rfrac::Real=0.5,
-    parallel::Bool=Threads.nthreads() > 1)
+    parallel::Bool=Utilities.threading_enabled() && Threads.nthreads() > 1)
     gamma_range[1] > 0 && gamma_range[2] > gamma_range[1] ||
         throw(ArgumentError("ggj_growth_rates: gamma_range must satisfy 0 < γ_min < γ_max; got $(gamma_range). " *
                             "The GGJ layer's branch cut runs along γ ≤ 0."))

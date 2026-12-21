@@ -12,6 +12,8 @@ remove_sections = ["LocalStability", "Ballooning", "ErrorFields", "KineticForces
 [overrides]
 "PerturbedFields.nR" = 32                                           # Grid points in R
 "PerturbedFields.nZ" = 32                                           # Grid points in Z
+"PerturbedFields.R_range" = [0.96, 2.41]                            # Grid extent in R [m], inside the g-file ψ(R, Z) grid
+"PerturbedFields.Z_range" = [-1.25, 1.13]                           # Grid extent in Z [m]
 "PerturbedFields.parts" = ["plasma", "coil", "total", "equilibrium"] # Evaluate all four off-surface field parts
 "PerturbedFields.singular_surfaces" = true                          # Evaluate resonant shielding current sheets
 

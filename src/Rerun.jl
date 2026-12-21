@@ -7,7 +7,7 @@
 """
     read_equilibrium_ingest(in_h5) -> EquilibriumIngest
 
-Reconstruct the [`DirectIngest`](@ref)/[`InverseIngest`](@ref) stored under
+Reconstruct the [`DirectIngest`](@ref)/[`InverseIngest`](@ref)/[`Equilibrium.CombinedIngest`](@ref) stored under
 `Input/RawInputs/Equilibrium/` by `save_equilibrium_ingest!`. Returns `nothing` when the group is absent,
 which marks an analytic equilibrium, replayed from its TOML section.
 """
@@ -16,15 +16,24 @@ function read_equilibrium_ingest(in_h5)
     haskey(in_h5, group_path) || return nothing
     group = in_h5[group_path]
     kind = read(group, "ingest_kind")
-    T =
-        kind == "direct" ? Equilibrium.DirectIngest :
-        kind == "inverse" ? Equilibrium.InverseIngest :
-        error("Unknown equilibrium ingest_kind in gpec.h5: $kind (expected \"direct\" or \"inverse\")")
-    # Positional reconstruction in `fieldnames(T)` order. Older files lack some fields: ip_sign defaults to +1 (a
-    # positive-current run), and the boundary and limiter contours to empty.
-    defaults = Dict(:ip_sign => 1, :boundary_rz => zeros(0, 2), :limiter_rz => zeros(0, 2))
+    if kind == "direct"
+        return _read_ingest_fields(group, Equilibrium.DirectIngest)
+    elseif kind == "inverse"
+        return _read_ingest_fields(group, Equilibrium.InverseIngest)
+    elseif kind == "combined"
+        inverse = _read_ingest_fields(group["Inverse"], Equilibrium.InverseIngest)
+        direct = _read_ingest_fields(group["Direct"], Equilibrium.DirectIngest)
+        return Equilibrium.CombinedIngest(inverse, direct)
+    end
+    return error("Unknown equilibrium ingest_kind in gpec.h5: $kind (expected \"direct\", \"inverse\" or \"combined\")")
+end
+
+# Positional reconstruction in `fieldnames(T)` order. A file without a sign field predates it and was a positive run, and
+# one without the boundary or limiter contour predates those and carries empty ones.
+function _read_ingest_fields(group, T)
     field(f) = haskey(group, String(f)) ? read(group, String(f)) :
-               haskey(defaults, f) ? defaults[f] : error("missing equilibrium ingest field $f in gpec.h5")
+               f in (:bt_sign, :ip_sign) ? 1 :
+               f in (:boundary_rz, :limiter_rz) ? zeros(0, 2) : error("missing equilibrium ingest field $f in gpec.h5")
     return T((field(f) for f in fieldnames(T))...)
 end
 
@@ -168,7 +177,7 @@ function resolve_rerun_output_path(source_h5::String, output_dir::String, output
 end
 
 # Suffixes of the input files a rerun writes next to its output from the source snapshot.
-const _RERUN_SIDE_FILES = (forcing="_forcing.h5", tolerances="_tolerances.toml", kinetic="_kinetic.h5", wall="_wall.dat", points="_points.dat")
+const _RERUN_SIDE_FILES = (forcing="_forcing.h5", tolerances="_tolerances.toml", kinetic="_kinetic.h5", wall="_wall.dat", points="_points.h5")
 
 # The side file a rerun writes next to `output_name` for one of the `_RERUN_SIDE_FILES` suffixes.
 _rerun_side_file(output_name::AbstractString, suffix::AbstractString) = splitext(output_name)[1] * suffix
@@ -237,7 +246,7 @@ function _replay_input_files!(inputs, source_h5, output_dir, output_name, has_ki
     equil = inputs["Equilibrium"]
     if has_kinetic
         kinetic_file = _rerun_side_file(output_name, _RERUN_SIDE_FILES.kinetic)
-        Equilibrium.write_kinetic_h5(joinpath(output_dir, kinetic_file), h5open(f -> Equilibrium._read_kinetic_group(f[_RECORDED_KINETIC], source_h5), source_h5))
+        Equilibrium.write_kinetic_h5(joinpath(output_dir, kinetic_file), Utilities.hdf5_open(f -> Equilibrium._read_kinetic_group(f[_RECORDED_KINETIC], source_h5), source_h5))
         equil["kinetic_file"], equil["kinetic_group"] = kinetic_file, "/"
     elseif !isempty(get(equil, "kinetic_file", ""))
         error("$source_h5 cannot be replayed: its deck names a kinetic_file but the file records no $_RECORDED_KINETIC.$remedy")
@@ -264,7 +273,7 @@ The recorded forcing (`Input/RawInputs/ForcingTerms/`) is written next to the re
 `<stem>_forcing.h5` and `[ForcingTerms]` is pointed at it before overrides apply, so the replay reads
 and normalizes it against its own equilibrium exactly as a deck run reads its file; a recorded
 tolerance file is written as `<stem>_tolerances.toml` and `[ErrorFields] tolerance_file` points at it,
-and a recorded field point set as `<stem>_points.dat` for `[PerturbedFields] points_file`.
+and a recorded field point set as `<stem>_points.h5` for `[PerturbedFields] points_file`.
 The recorded kinetic profiles and file wall are written as `<stem>_kinetic.h5` and `<stem>_wall.dat` the same
 way, so a replay never reads the files the source run named.
 """
@@ -275,7 +284,7 @@ function build_inputs_from_h5(args::Vector{String})
 
     # Stored TOML, equilibrium ingest and the forcing snapshot (present only with [PerturbedEquilibrium]).
     use_coils = cli.coil_source == "coils"
-    toml_raw, ingest, source_git, forcing_snapshot, preloaded_coils, tolerance_raw, has_kinetic, wall_raw = h5open(source_h5, "r") do in_h5
+    toml_raw, ingest, source_git, forcing_snapshot, preloaded_coils, tolerance_raw, has_kinetic, wall_raw = Utilities.hdf5_open(source_h5, "r") do in_h5
         source_git = haskey(in_h5, "Info/git_version") ? read(in_h5, "Info/git_version") : "unknown"
         haskey(in_h5, "Input/gpec_toml_raw") ||
             error("$source_h5 cannot be replayed: it records no deck (Input/gpec_toml_raw)." * _replay_remedy(source_h5, source_git; has_deck=false))
@@ -320,7 +329,7 @@ function build_inputs_from_h5(args::Vector{String})
     if forcing_snapshot !== nothing
         forcing_file = _rerun_side_file(output_name, _RERUN_SIDE_FILES.forcing)
         modes, normalization = forcing_snapshot
-        h5open(f -> ForcingTerms.save_forcing_to_h5(modes, f; normalization), joinpath(output_dir, forcing_file), "w")
+        Utilities.hdf5_open(f -> ForcingTerms.save_forcing_to_h5(modes, f; normalization), joinpath(output_dir, forcing_file), "w")
         ft = get!(inputs, "ForcingTerms", Dict{String,Any}())
         ft["forcing_data_file"] = forcing_file
         ft["forcing_data_format"] = "hdf5"
@@ -328,8 +337,8 @@ function build_inputs_from_h5(args::Vector{String})
     pf = get(inputs, "PerturbedFields", nothing)
     if pf !== nothing && get(pf, "points_file", nothing) == _RECORDED_POINTS
         points_file = _rerun_side_file(output_name, _RERUN_SIDE_FILES.points)
-        R, Z = h5open(f -> (read(f, "$_RECORDED_POINTS/R"), read(f, "$_RECORDED_POINTS/Z")), source_h5) # written by PerturbedEquilibrium.save_to_hdf5
-        open(io -> writedlm(io, [R Z]), joinpath(output_dir, points_file), "w")
+        R, Z = Utilities.hdf5_open(f -> (read(f, "$_RECORDED_POINTS/R"), read(f, "$_RECORDED_POINTS/Z")), source_h5) # written by PerturbedEquilibrium.save_to_hdf5
+        Utilities.hdf5_open(f -> (f["R"] = R; f["Z"] = Z), joinpath(output_dir, points_file), "w")
         pf["points_file"] = points_file
     end
     if tolerance_raw !== nothing && haskey(inputs, "ErrorFields")
@@ -379,10 +388,8 @@ function rebuild_equilibrium_inputs(inputs::Dict{String,Any}, ingest, output_dir
     analytic = analytic_config(inputs)
     additional_input = if analytic !== nothing
         analytic
-    elseif ingest isa Equilibrium.DirectIngest
-        Equilibrium.build_direct_from_ingest(eq_config, ingest)
-    elseif ingest isa Equilibrium.InverseIngest
-        Equilibrium.build_inverse_from_ingest(eq_config, ingest)
+    elseif ingest !== nothing
+        Equilibrium.build_from_ingest(eq_config, ingest)
     else
         error(
             "gpec.h5 has no equilibrium ingest and eq_type=$(eq_config.eq_type) is not analytic — cannot replay. " *
@@ -416,7 +423,7 @@ one consistent frozen equilibrium and the surface described by the stored respon
 """
 function equilibrium_from_h5(h5path::AbstractString)
     isfile(h5path) || error("HDF5 file not found: $h5path")
-    return h5open(h5path, "r") do f
+    return Utilities.hdf5_open(h5path, "r") do f
         haskey(f, "Input/gpec_toml_raw") ||
             error("$h5path cannot be restored: it records no deck (Input/gpec_toml_raw)." * _replay_remedy(h5path, _recorded_version(f); has_deck=false))
         haskey(f, "Info/psilim") || error("$h5path has no Info/psilim")
@@ -448,8 +455,10 @@ function equilibrium_from_h5(h5path::AbstractString)
         end
         eqfun = Equilibrium._eqfun_from_geometry(profiles, rzphi..., params.ro, params.psio, grid2d, opts2d)
         geometry = Equilibrium.compute_geometry_profiles(xs, ys, rzphi[1], rzphi[2], rzphi[4], params.ro)
+        ingest = read_equilibrium_ingest(f)
         equil = Equilibrium.PlasmaEquilibrium(config, params, profiles, geometry, xs, ys, rzphi..., eqfun..., params.ro, params.zo, params.psio,
-            read_equilibrium_ingest(f), analytic_config(inputs), _replay_kinetic_profiles(f, config, h5path))
+            Equilibrium.stored_flux_map(config, ingest, analytic_config(inputs), params.ro, params.zo), ingest, analytic_config(inputs),
+            _replay_kinetic_profiles(f, config, h5path))
         return (; equil, inputs, psilim=Float64(read(f, "Info/psilim")))
     end
 end

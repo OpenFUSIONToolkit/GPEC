@@ -405,6 +405,43 @@ function perturbed_equilibrium_from_deck(inputs::AbstractDict)
     return (; response, drive=filter(p -> p.first == :regularization_width, kwargs))
 end
 
+# The target points of a `[PerturbedFields] points_file`: HDF5 vectors `R`, `Z` [m] at the file root.
+function _read_field_points(file::AbstractString)
+    isfile(file) || error("[PerturbedFields] points_file not found: $file")
+    HDF5.ishdf5(file) || error("[PerturbedFields] points_file must be an HDF5 file with vectors R and Z: $file")
+    return Utilities.hdf5_open(file, "r") do f
+        all(k -> haskey(f, k) && ndims(f[k]) == 1, ("R", "Z")) || error("[PerturbedFields] points_file needs vectors R and Z [m]: $file")
+        field_points(read(f, "R"), read(f, "Z"))
+    end
+end
+
+"""
+    perturbed_fields_from_deck(inputs, path) -> Union{Nothing,NamedTuple}
+
+`(; operators, grid, points, points_file, parts, singular_surfaces)`: the `perturbed_field`, `field_grid`, and
+`save_to_hdf5` inputs of `[PerturbedFields]`. `nothing` without that section.
+"""
+function perturbed_fields_from_deck(inputs::AbstractDict, path::AbstractString,
+    forcing::ForcingTerms.ForcingTermsControl=forcing_terms_control(inputs, path))
+    haskey(inputs, "PerturbedFields") || return nothing
+    fields = Dict{Symbol,Any}(:mtheta => Int, :nR => Int, :nZ => Int, :R_range => Vector{Float64}, :Z_range => Vector{Float64},
+        :points_file => String, :parts => Vector{Symbol}, :singular_surfaces => Bool)
+    kwargs = section_keywords(_deck_paths(inputs["PerturbedFields"], path, ("points_file",)), "PerturbedFields", fields)
+    get(kwargs, :mtheta, 1) > 0 || throw(ArgumentError("[PerturbedFields] mtheta must be > 0"))
+    file, coil = pop!(kwargs, :points_file, nothing), forcing.forcing_data_format == "coil"
+    parts = PerturbedEquilibrium._check_parts(pop!(kwargs, :parts, coil ? [:plasma, :coil, :total] : [:plasma]))
+    singular_surfaces = pop!(kwargs, :singular_surfaces, false)
+    operators, grid = filter(p -> p.first == :mtheta, kwargs), filter(p -> p.first != :mtheta, kwargs)
+    PerturbedEquilibrium._check_grid_kwargs(; prefix="[PerturbedFields] ", grid...)
+    points = file === nothing ? nothing : _read_field_points(file)
+    :coil in parts && !coil && error("[PerturbedFields] part \"coil\" needs [ForcingTerms] forcing_data_format = \"coil\"")
+    singular_surfaces && !get(get(inputs, "PerturbedEquilibrium", Dict{String,Any}()), "compute_singular_coupling", true) &&
+        error("[PerturbedFields] singular_surfaces needs [PerturbedEquilibrium] compute_singular_coupling = true")
+    singular_surfaces && haskey(inputs, "Match") &&
+        error("[PerturbedFields] singular_surfaces requires an unmatched ideal solve (remove [Match] or set singular_surfaces = false)")
+    return (; operators, grid, points, points_file=file, parts, singular_surfaces)
+end
+
 """
     perturbed_fields_from_deck(inputs, path) -> Union{Nothing,NamedTuple}
 

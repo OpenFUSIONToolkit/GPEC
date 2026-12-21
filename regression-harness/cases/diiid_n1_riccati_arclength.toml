@@ -1,0 +1,11 @@
+# Regression case: the diiid_n1_riccati deck traced in physical arc length near the separatrix.
+# Raising psihigh from 0.995 to 0.9999 brings the q = 7 and q = 8 rational surfaces into the
+# Riccati BVP domain and exercises DirectArcLength normal-gradient projection near the X-point.
+[case]
+name = "diiid_n1_riccati_arclength"            # Unique identifier for this regression case
+base = "diiid_n1_riccati"                      # Inherit example_dir and [quantities.*] from this case
+description = "DIII-D-like equilibrium, n=1, arc-length tracer at psihigh = 0.9999" # Human-readable summary
+
+[overrides]
+"Equilibrium.eq_type" = "efit_arclength"       # Trace flux surfaces in physical arc length
+"Equilibrium.psihigh" = 0.9999                 # Approach the separatrix (captures q = 7 and q = 8)

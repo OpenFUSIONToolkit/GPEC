@@ -17,6 +17,7 @@ package, so `plot_qprofile(eq)` needs no module prefix.
   - `PerturbedEquilibriumModes`: Data helpers to convert modal GPEC output to (ψ, θ) and (ψ, θ, φ) grids
   - `PerturbedFields`: R–Z plots of the off-surface perturbed and equilibrium fields
   - `ErrorFields`: Plotting functions for the error-field assessment (coil sensitivities, tolerance Monte Carlo, locking risk, phasing maps)
+  - `EnergyDecomposition`: Decomposition of the plasma energy of free-boundary eigenmodes on the (ψ, θ) grid
 """
 module Analysis
 
@@ -44,6 +45,8 @@ Save a figure with the loaded Makie backend; defined by the GPECMakieExt extensi
 """
 function _save end
 
+import ..Utilities: hdf5_open
+
 include("Registry.jl")
 include("ForceFreeStates.jl")
 include("Equilibrium.jl")
@@ -52,6 +55,7 @@ include("PerturbedEquilibrium.jl")
 include("PerturbedEquilibriumModes.jl")
 include("PerturbedFields.jl")
 include("ErrorFields.jl")
+include("EnergyDecomposition.jl")
 
 # Every public plot of the submodules, callable as `plot_x` without its module; two modules defining one name is an error.
 for m in (ForceFreeStates, Equilibrium, CoilForcing, PerturbedEquilibrium, PerturbedFields, ErrorFields), name in names(m; all=true)

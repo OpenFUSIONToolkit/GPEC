@@ -159,7 +159,7 @@ const _H5_CAPABILITIES = (
 function capabilities(h5path::AbstractString)
     isfile(h5path) || throw(ArgumentError("no such file: $h5path"))
     caps = Set{Symbol}()
-    h5open(h5path, "r") do f
+    hdf5_open(h5path, "r") do f
         # A group counts when present; a dataset when it also holds data.
         has(k) = haskey(f, k) && (f[k] isa HDF5.Group || !isempty(f[k]))
         for (cap, keys) in _H5_CAPABILITIES

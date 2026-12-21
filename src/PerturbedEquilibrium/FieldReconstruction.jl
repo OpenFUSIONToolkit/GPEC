@@ -77,102 +77,93 @@ function reconstruct_physical_fields(
     npsi = size(solution.u_store, 4)
     psi_grid = solution.psi_store[1:npsi]
 
-    # Pin BLAS to one thread: the ψ loops are already threaded and call only small BLAS kernels,
-    # so a threaded BLAS oversubscribes the cores. Restored in `finally`.
-    _blas_nthreads = BLAS.get_num_threads()
-    BLAS.set_num_threads(1)
-    try
-        # Sum weighted eigenmode contributions to get ξ_ψ, dξ_ψ/dψ, and ξ_s in mode space
-        xi_psi_modes, xi_psi1_modes, xi_s_modes = sum_eigenmode_contributions(
-            response_vector,
-            flux_matrix,
-            solution,
-            ffs
-        )
+    # Sum weighted eigenmode contributions to get ξ_ψ, dξ_ψ/dψ, and ξ_s in mode space
+    xi_psi_modes, xi_psi1_modes, xi_s_modes = sum_eigenmode_contributions(
+        response_vector,
+        flux_matrix,
+        solution,
+        ffs
+    )
 
-        # Compute perturbed field in mode space using ideal MHD relations
-        # [Park Phys. Plasmas 14, 052110 (2007) eq. 8-10]
-        b_psi_modes, b_theta_modes, b_zeta_modes = compute_perturbed_field_modes(
-            xi_psi_modes, xi_psi1_modes, xi_s_modes,
-            psi_grid, equil, ffs
-        )
+    # Compute perturbed field in mode space using ideal MHD relations
+    # [Park Phys. Plasmas 14, 052110 (2007) eq. 8-10]
+    b_psi_modes, b_theta_modes, b_zeta_modes = compute_perturbed_field_modes(
+        xi_psi_modes, xi_psi1_modes, xi_s_modes,
+        psi_grid, equil, ffs
+    )
 
-        # Compute Clebsch displacements with regularization (matches Fortran gpeq_sol + gpout_xclebsch)
-        clebsch_psi, clebsch_psi1, clebsch_alpha = compute_clebsch_displacements(
-            xi_psi_modes, xi_psi1_modes, xi_s_modes,
-            psi_grid, equil, ffs, mats, regularization_width
-        )
+    # Compute Clebsch displacements with regularization (matches Fortran gpeq_sol + gpout_xclebsch)
+    clebsch_psi, clebsch_psi1, clebsch_alpha = compute_clebsch_displacements(
+        xi_psi_modes, xi_psi1_modes, xi_s_modes,
+        psi_grid, equil, ffs, mats, regularization_width
+    )
 
-        # Compute regularized (modified) b-field components (matches Fortran gpeq_sol bmt/bmz)
-        b_theta_reg, b_zeta_reg = compute_modified_field_modes(
-            xi_psi_modes, clebsch_psi1, clebsch_alpha,
-            psi_grid, equil, ffs
-        )
+    # Compute regularized (modified) b-field components (matches Fortran gpeq_sol bmt/bmz)
+    b_theta_reg, b_zeta_reg = compute_modified_field_modes(
+        xi_psi_modes, clebsch_psi1, clebsch_alpha,
+        psi_grid, equil, ffs
+    )
 
-        # Compute contravariant displacement via Jacobian convolution (matches Fortran gpeq_contra)
-        xwp_modes, xwt_modes, xwz_modes, xmt_modes, xmz_modes = compute_contra_displacements(
-            xi_psi_modes, clebsch_psi1, clebsch_alpha,
-            psi_grid, equil, ffs, metric, regularization_width
-        )
+    # Compute contravariant displacement via Jacobian convolution (matches Fortran gpeq_contra)
+    xwp_modes, xwt_modes, xwz_modes, xmt_modes, xmz_modes = compute_contra_displacements(
+        xi_psi_modes, clebsch_psi1, clebsch_alpha,
+        psi_grid, equil, ffs, metric, regularization_width
+    )
 
-        # Compute covariant components via metric tensor contraction (matches Fortran gpeq_cova)
-        xvp_modes, xvt_modes, xvz_modes,
-        bvp_modes, bvt_modes, bvz_modes = compute_cova_components(
-            xwp_modes, xmt_modes, xmz_modes,
-            b_psi_modes, b_theta_reg, b_zeta_reg,
-            psi_grid, ffs, metric
-        )
+    # Compute covariant components via metric tensor contraction (matches Fortran gpeq_cova)
+    xvp_modes, xvt_modes, xvz_modes,
+    bvp_modes, bvt_modes, bvz_modes = compute_cova_components(
+        xwp_modes, xmt_modes, xmz_modes,
+        b_psi_modes, b_theta_reg, b_zeta_reg,
+        psi_grid, ffs, metric
+    )
 
-        # J·b^ψ / area for HDF5 output — matches Fortran gpout_xbnormal fast path; area = <J·|∇ψ|>_θ
-        mthsurf = length(equil.rzphi_ys) - 1
-        Jb_psi_modes = similar(b_psi_modes)
-        # Surfaces are independent; :static keeps threadid() stable for any per-thread state.
-        Threads.@threads :static for ipsi in 1:npsi
-            Jb_psi_modes[ipsi, :] = b_psi_modes[ipsi, :] ./ Equilibrium.flux_surface_area(equil, psi_grid[ipsi], mthsurf)
-        end
-
-        # R,Z,φ cylindrical components (Fortran gpeq_rzphi): ξ uses J·ξ^ψ (xwp) and regularized ξ^θ (xmt),
-        # b uses J·b^ψ (bwp, no Jacobian convolution) and regularized b^θ (bmt). The geometry is shared by both.
-        mlow = ffs.mlow
-        mpert_rz = ffs.mpert
-        mtheta_rz = max(2 * (abs(mlow) + mpert_rz), 512)
-        ft_rz = Utilities.FourierTransforms.FourierTransform(mtheta_rz, mpert_rz, mlow)
-        rzphi_geom = _build_rzphi_geometry(equil, psi_grid, mtheta_rz)
-        xi_R, xi_Z, xi_phi = _apply_rzphi_transform(rzphi_geom, ft_rz, mtheta_rz, xwp_modes, xmt_modes, xvz_modes)
-        b_R, b_Z, b_phi = _apply_rzphi_transform(rzphi_geom, ft_rz, mtheta_rz, b_psi_modes, b_theta_reg, bvz_modes)
-
-        xi_modes = (
-            psi=xi_psi_modes,
-            psi_J=xwp_modes,     # J·ξ^ψ (Jacobian-weighted, from gpeq_contra)
-            theta=xwt_modes,     # ξ^θ contravariant (from gpeq_contra)
-            zeta=xwz_modes,     # ξ^ζ contravariant (from gpeq_contra)
-            theta_reg=xmt_modes, # ξ^θ regularized (from gpeq_contra, smoothed by reg_spot)
-            zeta_reg=xmz_modes, # ξ^ζ regularized (from gpeq_contra, smoothed by reg_spot)
-            clebsch_psi=clebsch_psi,    # ξ^ψ for PENTRC
-            clebsch_psi1=clebsch_psi1,   # ∂ξ^ψ/∂ψ regularized for PENTRC
-            clebsch_alpha=clebsch_alpha,  # ξ^α/χ₁ regularized for PENTRC
-            cova_psi=xvp_modes,   # covariant ξ_ψ (from gpeq_cova)
-            cova_theta=xvt_modes,   # covariant ξ_θ (from gpeq_cova)
-            cova_zeta=xvz_modes,   # covariant ξ_ζ (from gpeq_cova)
-            R=xi_R, Z=xi_Z, phi=xi_phi
-        )
-        b_modes = (
-            psi=b_psi_modes,      # J·b^ψ — used for b_n normal projection
-            b_psi_area_weighted=Jb_psi_modes,     # J·b^ψ / ⟨J·|∇ψ|⟩_θ (area-normalized, for b_n)
-            theta=b_theta_modes,    # b^θ unregularized
-            zeta=b_zeta_modes,     # b^ζ unregularized
-            theta_reg=b_theta_reg,      # b^θ regularized (from gpeq_sol with reg_spot)
-            zeta_reg=b_zeta_reg,       # b^ζ regularized
-            cova_psi=bvp_modes,       # covariant b_ψ (from gpeq_cova)
-            cova_theta=bvt_modes,       # covariant b_θ (from gpeq_cova)
-            cova_zeta=bvz_modes,       # covariant b_ζ (from gpeq_cova)
-            R=b_R, Z=b_Z, phi=b_phi
-        )
-
-        return xi_modes, b_modes
-    finally
-        BLAS.set_num_threads(_blas_nthreads)
+    # J·b^ψ / area for HDF5 output — matches Fortran gpout_xbnormal fast path; area = <J·|∇ψ|>_θ
+    mthsurf = length(equil.rzphi_ys) - 1
+    Jb_psi_modes = similar(b_psi_modes)
+    Utilities.@gpec_threads for ipsi in 1:npsi
+        Jb_psi_modes[ipsi, :] = b_psi_modes[ipsi, :] ./ Equilibrium.flux_surface_area(equil, psi_grid[ipsi], mthsurf)
     end
+
+    # R,Z,φ cylindrical components (Fortran gpeq_rzphi): ξ uses J·ξ^ψ (xwp) and regularized ξ^θ (xmt),
+    # b uses J·b^ψ (bwp, no Jacobian convolution) and regularized b^θ (bmt). The geometry is shared by both.
+    mlow = ffs.mlow
+    mpert_rz = ffs.mpert
+    mtheta_rz = max(2 * (abs(mlow) + mpert_rz), 512)
+    ft_rz = Utilities.FourierTransforms.FourierTransform(mtheta_rz, mpert_rz, mlow)
+    rzphi_geom = _build_rzphi_geometry(equil, psi_grid, mtheta_rz)
+    xi_R, xi_Z, xi_phi = _apply_rzphi_transform(rzphi_geom, ft_rz, mtheta_rz, xwp_modes, xmt_modes, xvz_modes)
+    b_R, b_Z, b_phi = _apply_rzphi_transform(rzphi_geom, ft_rz, mtheta_rz, b_psi_modes, b_theta_reg, bvz_modes)
+
+    xi_modes = (
+        psi=xi_psi_modes,
+        psi_J=xwp_modes,     # J·ξ^ψ (Jacobian-weighted, from gpeq_contra)
+        theta=xwt_modes,     # ξ^θ contravariant (from gpeq_contra)
+        zeta=xwz_modes,     # ξ^ζ contravariant (from gpeq_contra)
+        theta_reg=xmt_modes, # ξ^θ regularized (from gpeq_contra, smoothed by reg_spot)
+        zeta_reg=xmz_modes, # ξ^ζ regularized (from gpeq_contra, smoothed by reg_spot)
+        clebsch_psi=clebsch_psi,    # ξ^ψ for PENTRC
+        clebsch_psi1=clebsch_psi1,   # ∂ξ^ψ/∂ψ regularized for PENTRC
+        clebsch_alpha=clebsch_alpha,  # ξ^α/χ₁ regularized for PENTRC
+        cova_psi=xvp_modes,   # covariant ξ_ψ (from gpeq_cova)
+        cova_theta=xvt_modes,   # covariant ξ_θ (from gpeq_cova)
+        cova_zeta=xvz_modes,   # covariant ξ_ζ (from gpeq_cova)
+        R=xi_R, Z=xi_Z, phi=xi_phi
+    )
+    b_modes = (
+        psi=b_psi_modes,      # J·b^ψ — used for b_n normal projection
+        b_psi_area_weighted=Jb_psi_modes,     # J·b^ψ / ⟨J·|∇ψ|⟩_θ (area-normalized, for b_n)
+        theta=b_theta_modes,    # b^θ unregularized
+        zeta=b_zeta_modes,     # b^ζ unregularized
+        theta_reg=b_theta_reg,      # b^θ regularized (from gpeq_sol with reg_spot)
+        zeta_reg=b_zeta_reg,       # b^ζ regularized
+        cova_psi=bvp_modes,       # covariant b_ψ (from gpeq_cova)
+        cova_theta=bvt_modes,       # covariant b_θ (from gpeq_cova)
+        cova_zeta=bvz_modes,       # covariant b_ζ (from gpeq_cova)
+        R=b_R, Z=b_Z, phi=b_phi
+    )
+
+    return xi_modes, b_modes
 end
 
 """
@@ -206,8 +197,8 @@ function sum_eigenmode_contributions(
     xi_psi_modes = zeros(ComplexF64, npsi, numpert_total)
     xi_psi1_modes = zeros(ComplexF64, npsi, numpert_total)
     xi_s_modes = zeros(ComplexF64, npsi, numpert_total)
-    # Surfaces are independent; threaded over ψ (run with `julia -t N` or JULIA_NUM_THREADS).
-    Threads.@threads :static for ipsi in 1:npsi
+    # Surfaces are independent; threaded over ψ.
+    Utilities.@gpec_threads for ipsi in 1:npsi
         # u_store[:,:,1] = Ξ_ψ (radial displacement). @view avoids copying the numpert_total²
         # eigenmode-matrix slice on every surface (mul! takes the view directly).
         mul!(view(xi_psi_modes, ipsi, :),
@@ -255,7 +246,7 @@ function compute_perturbed_field_modes(
 
     chi1 = 2π * equil.psio
 
-    Threads.@threads :static for ipsi in 1:npsi
+    Utilities.@gpec_threads for ipsi in 1:npsi
         psi_norm = psi_grid[ipsi]
         q = equil.profiles.q_spline(psi_norm)
         q1 = equil.profiles.q_deriv(psi_norm)
@@ -338,25 +329,18 @@ function compute_clebsch_displacements(
         return clebsch_psi, clebsch_psi1, clebsch_alpha
     end
 
-    # Per-thread workspaces: matrix ops and spline hints are not safe to share across threads.
-    # Size by maxthreadid() and index by threadid() under :static scheduling (GPEC convention).
-    nt = Threads.maxthreadid()
-    amat_bufs = [Matrix{ComplexF64}(undef, numpert_total, numpert_total) for _ in 1:nt]
-    bmat_bufs = [Matrix{ComplexF64}(undef, numpert_total, numpert_total) for _ in 1:nt]
-    cmat_bufs = [Matrix{ComplexF64}(undef, numpert_total, numpert_total) for _ in 1:nt]
-    xmp1_vecs = [Vector{ComplexF64}(undef, mpert) for _ in 1:nt]
-    xms_vecs = [Vector{ComplexF64}(undef, mpert) for _ in 1:nt]
-    hints = [Ref(1) for _ in 1:nt]
-
-    Threads.@threads :static for ipsi in 1:npsi
-        tid = Threads.threadid()
-        amat = amat_bufs[tid]
-        bmat = bmat_bufs[tid]
-        cmat_buf = cmat_bufs[tid]
-        xmp1_vec = xmp1_vecs[tid]
-        xms_vec = xms_vecs[tid]
-        hint = hints[tid]
-
+    # Per-task workspaces: matrix ops and spline hints are not safe to share across tasks.
+    Utilities.parallel_for_workspace(
+        () -> (
+            Matrix{ComplexF64}(undef, numpert_total, numpert_total),
+            Matrix{ComplexF64}(undef, numpert_total, numpert_total),
+            Matrix{ComplexF64}(undef, numpert_total, numpert_total),
+            Vector{ComplexF64}(undef, mpert),
+            Vector{ComplexF64}(undef, mpert),
+            Ref(1)
+        ),
+        1:npsi
+    ) do ipsi, (amat, bmat, cmat_buf, xmp1_vec, xms_vec, hint)
         psi_norm = psi_grid[ipsi]
         q = equil.profiles.q_spline(psi_norm)
 
@@ -415,7 +399,7 @@ function compute_modified_field_modes(
     b_theta_reg = zeros(ComplexF64, npsi, mpert)
     b_zeta_reg = zeros(ComplexF64, npsi, mpert)
 
-    Threads.@threads :static for ipsi in 1:npsi
+    Utilities.@gpec_threads for ipsi in 1:npsi
         psi_norm = psi_grid[ipsi]
         q = equil.profiles.q_spline(psi_norm)
         q1 = equil.profiles.q_deriv(psi_norm)
@@ -464,26 +448,17 @@ function compute_contra_displacements(
     xwt_modes = zeros(ComplexF64, npsi, numpert_total)
     xwz_modes = zeros(ComplexF64, npsi, numpert_total)
 
-    # Per-thread Fourier coefficient vectors and spline hints (not safe to share across threads).
-    vlen = 2 * mpert - 1
-    nt = Threads.maxthreadid()
-    jmat_bufs = [Vector{ComplexF64}(undef, vlen) for _ in 1:nt]
-    jmat1_bufs = [Vector{ComplexF64}(undef, vlen) for _ in 1:nt]
-    jmat_hints = [Ref(1) for _ in 1:nt]
-    jmat1_hints = [Ref(1) for _ in 1:nt]
-
     # Build cubic spline interpolants for Jacobian Fourier coefficients (quantities 7, 8).
     # Matches Fortran cspline_eval(metric%cs, psi, 0) which interpolates smoothly.
     jmat_interp = _build_metric_interp(fc, 7)
     jmat1_interp = _build_metric_interp(fc, 8)
 
-    Threads.@threads :static for ipsi in 1:npsi
-        tid = Threads.threadid()
-        jmat = jmat_bufs[tid]
-        jmat1 = jmat1_bufs[tid]
-        jmat_hint = jmat_hints[tid]
-        jmat1_hint = jmat1_hints[tid]
-
+    # Per-task Fourier coefficient vectors and spline hints (not safe to share across tasks).
+    vlen = 2 * mpert - 1
+    Utilities.parallel_for_workspace(
+        () -> (Vector{ComplexF64}(undef, vlen), Vector{ComplexF64}(undef, vlen), Ref(1), Ref(1)),
+        1:npsi
+    ) do ipsi, (jmat, jmat1, jmat_hint, jmat1_hint)
         psi_norm = psi_grid[ipsi]
         q = equil.profiles.q_spline(psi_norm)
 
@@ -543,7 +518,7 @@ function compute_contra_displacements(
     xmt_modes = copy(xwt_modes)
     xmz_modes = copy(xwz_modes)
     if reg_spot > 0
-        Threads.@threads :static for ipsi in 1:npsi
+        Utilities.@gpec_threads for ipsi in 1:npsi
             psi_norm = psi_grid[ipsi]
             q = equil.profiles.q_spline(psi_norm)
             for ipert in 1:numpert_total
@@ -596,31 +571,24 @@ function compute_cova_components(
     bvt_modes = zeros(ComplexF64, npsi, numpert_total)
     bvz_modes = zeros(ComplexF64, npsi, numpert_total)
 
-    # Per-thread metric Fourier coefficient vectors and spline hints (not safe to share).
-    vlen = 2 * mpert - 1
-    nt = Threads.maxthreadid()
-    g11_bufs = [Vector{ComplexF64}(undef, vlen) for _ in 1:nt]
-    g22_bufs = [Vector{ComplexF64}(undef, vlen) for _ in 1:nt]
-    g33_bufs = [Vector{ComplexF64}(undef, vlen) for _ in 1:nt]
-    g23_bufs = [Vector{ComplexF64}(undef, vlen) for _ in 1:nt]
-    g31_bufs = [Vector{ComplexF64}(undef, vlen) for _ in 1:nt]
-    g12_bufs = [Vector{ComplexF64}(undef, vlen) for _ in 1:nt]
-    g_hints_bufs = [[Ref(1) for _ in 1:6] for _ in 1:nt]
-
     # Build cubic spline interpolants for metric tensor Fourier coefficients (quantities 1-6).
     # Matches Fortran cspline_eval(metric%cs, psi, 0) which interpolates smoothly.
     g_interps = [_build_metric_interp(fc, qty) for qty in 1:6]
 
-    Threads.@threads :static for ipsi in 1:npsi
-        tid = Threads.threadid()
-        g11 = g11_bufs[tid]
-        g22 = g22_bufs[tid]
-        g33 = g33_bufs[tid]
-        g23 = g23_bufs[tid]
-        g31 = g31_bufs[tid]
-        g12 = g12_bufs[tid]
-        g_hints = g_hints_bufs[tid]
-
+    # Per-task metric Fourier coefficient vectors and spline hints (not safe to share).
+    vlen = 2 * mpert - 1
+    Utilities.parallel_for_workspace(
+        () -> (
+            Vector{ComplexF64}(undef, vlen),
+            Vector{ComplexF64}(undef, vlen),
+            Vector{ComplexF64}(undef, vlen),
+            Vector{ComplexF64}(undef, vlen),
+            Vector{ComplexF64}(undef, vlen),
+            Vector{ComplexF64}(undef, vlen),
+            [Ref(1) for _ in 1:6]
+        ),
+        1:npsi
+    ) do ipsi, (g11, g22, g33, g23, g31, g12, g_hints)
         psi_norm = psi_grid[ipsi]
 
         # Interpolate metric tensor Fourier coefficients at this psi
@@ -738,7 +706,7 @@ function compute_b_n_xi_n_modes(
     phase_fwd = [exp(twopi * im * m_vals[ipert] * thetas[k]) for k in 1:mthsurf, ipert in 1:mpert]
     phase_back = [exp(-twopi * im * m_vals[ipert] * thetas[k]) for k in 1:mthsurf, ipert in 1:mpert]
 
-    Threads.@threads :static for ipsi in 1:npsi
+    Utilities.@gpec_threads for ipsi in 1:npsi
         psi = solution.psi_store[ipsi]
         hint2d_psi = (Ref(1), Ref(1))
 
@@ -802,10 +770,7 @@ function _build_rzphi_geometry(
     nch = 5
     knot_vals = Matrix{Float64}(undef, nknot, nch * mtheta)
 
-    hints = [(Ref(1), Ref(1)) for _ in 1:Threads.maxthreadid()]
-
-    Threads.@threads :static for ik in 1:nknot
-        hint = hints[Threads.threadid()]
+    Utilities.parallel_for_workspace(() -> (Ref(1), Ref(1)), 1:nknot) do ik, hint
         psi = knot_psi[ik]
 
         for itheta in 1:mtheta
@@ -831,10 +796,7 @@ function _build_rzphi_geometry(
     t33 = Matrix{Float64}(undef, mtheta, npsi)
     J_theta = Matrix{Float64}(undef, mtheta, npsi)
 
-    hints1d = [Ref(1) for _ in 1:Threads.maxthreadid()]
-
-    Threads.@threads :static for ipsi in 1:npsi
-        h = hints1d[Threads.threadid()]
+    Utilities.parallel_for_workspace(() -> Ref(1), 1:npsi) do ipsi, h
         psi = psi_grid[ipsi]
         raw = geom_interp(psi; hint=h)                    # values: r2, deta, jac, dr2_dθ, doff_dθ
         draw = geom_interp(psi; deriv=DerivOp(1), hint=h) # ψ-derivatives of those channels
@@ -911,18 +873,15 @@ function _apply_rzphi_transform(
     Z_modes = zeros(ComplexF64, npsi, numpert_total)
     phi_modes = zeros(ComplexF64, npsi, numpert_total)
 
-    # Per-thread scratch (the immutable `ft` functor and `geom` are shared read-only): θ-space
+    # Per-task scratch (the immutable `ft` functor and `geom` are shared read-only): θ-space
     # transform inputs/outputs (length mtheta) and mode-space forward-DFT outputs (length mpert),
     # so the DFTs run in place with no per-surface allocation.
-    bufs = [
-        (R=zeros(ComplexF64, mtheta), Z=zeros(ComplexF64, mtheta), P=zeros(ComplexF64, mtheta),
+    Utilities.parallel_for_workspace(
+        () -> (R=zeros(ComplexF64, mtheta), Z=zeros(ComplexF64, mtheta), P=zeros(ComplexF64, mtheta),
             psi=zeros(ComplexF64, mtheta), th=zeros(ComplexF64, mtheta), ze=zeros(ComplexF64, mtheta),
-            Ro=zeros(ComplexF64, mpert), Zo=zeros(ComplexF64, mpert), Po=zeros(ComplexF64, mpert))
-        for _ in 1:Threads.maxthreadid()
-    ]
-
-    Threads.@threads :static for ipsi in 1:npsi
-        buf = bufs[Threads.threadid()]
+            Ro=zeros(ComplexF64, mpert), Zo=zeros(ComplexF64, mpert), Po=zeros(ComplexF64, mpert)),
+        1:npsi
+    ) do ipsi, buf
         R_fun = buf.R
         Z_fun = buf.Z
         phi_fun = buf.P
@@ -965,4 +924,75 @@ function _apply_rzphi_transform(
     end
 
     return R_modes, Z_modes, phi_modes
+end
+
+"""
+    compute_field_strength_modes(xi_modes, psi_grid, ffs, geometric_matrices) -> (dB_over_B, div_xi_perp)
+
+Lagrangian δ|B|/B and ∇·ξ⊥ in mode space, `[npsi, numpert_total]` on `psi_grid`, the perturbation a
+neoclassical-transport (NTV) calculation is driven by. The transformation is purely geometric: the Clebsch displacements
+`xi_modes` go through the S, T, X, Y, Z geometric matrices `geometric_matrices`
+([`ForceFreeStates.build_kinetic_metric_matrices`](@ref GeneralizedPerturbedEquilibrium.ForceFreeStates.build_kinetic_metric_matrices))
+into the J·B²-weighted κ·ξ and ∇·ξ⊥, which an inverse DFT, a division by J·B² and a forward DFT de-weight on each
+surface. Then δ|B|/B = −(∇·ξ⊥ + κ·ξ), so the curvature term is not stored.
+Each n block uses its own geometric-matrix block. Matches the perturbation built in Fortran PENTRC `set_peq`.
+
+The spectra inherit the `regularization_width` of `xi_modes` (through `clebsch_psi1` and `clebsch_alpha`). With a width of 0
+they diverge at the rational surfaces of an ideal solve, and a radial integral over them is set by those layers.
+"""
+function compute_field_strength_modes(xi_modes::NamedTuple, psi_grid::Vector{Float64}, ffs::ForceFreeStatesResult, geometric_matrices::NamedTuple)
+    equil = ffs.equil
+    npsi = length(psi_grid)
+    (; mpert, npert) = ffs
+    mthsurf = length(equil.rzphi_ys) - 1
+    ft = Utilities.FourierTransforms.FourierTransform(mthsurf, mpert, ffs.mlow)
+
+    dB_over_B = zeros(ComplexF64, npsi, ffs.numpert_total)
+    div_xi_perp = zeros(ComplexF64, npsi, ffs.numpert_total)
+    names = (:smats, :tmats, :xmats, :ymats, :zmats)
+    flat = Dict(name => Vector{ComplexF64}(undef, mpert^2 * npert) for name in names)
+    hints = Dict(name => Ref(1) for name in names)
+    kapx = Vector{ComplexF64}(undef, mpert)
+    divx = Vector{ComplexF64}(undef, mpert)
+    dbob = Vector{ComplexF64}(undef, mpert)
+    jbb = Vector{Float64}(undef, mthsurf)
+    theta_buf = Vector{ComplexF64}(undef, mthsurf)
+
+    # Serial over ψ: the bracket hints are shared mutable state.
+    for (ipsi, psi) in enumerate(psi_grid)
+        for name in names
+            geometric_matrices[name](flat[name], psi; hint=hints[name])
+        end
+        for j in 1:mthsurf
+            pt = (psi, (j - 1) / mthsurf)
+            jbb[j] = equil.rzphi_jac(pt) * equil.eqfun_B(pt)^2
+        end
+        for k in 1:npert
+            blk = ((k-1)*mpert^2+1):(k*mpert^2)
+            S, T, X, Y, Z = (reshape(view(flat[name], blk), mpert, mpert) for name in names)
+            cols = ((k-1)*mpert+1):(k*mpert)
+            xsp = view(xi_modes.clebsch_psi, ipsi, cols)
+            xsp1 = view(xi_modes.clebsch_psi1, ipsi, cols)
+            xms = view(xi_modes.clebsch_alpha, ipsi, cols)
+            # J·B²·κ·ξ = S·ξ^ψ + T·ξ^α;  J·B²·∇·ξ⊥ = X·∂ξ^ψ/∂ψ + Y·ξ^ψ + Z·ξ^α
+            mul!(kapx, S, xsp)
+            mul!(kapx, T, xms, true, true)
+            mul!(divx, X, xsp1)
+            mul!(divx, Y, xsp, true, true)
+            mul!(divx, Z, xms, true, true)
+            @. dbob = -(divx + kapx)
+            _deweight_jbb!(view(dB_over_B, ipsi, cols), dbob, ft, jbb, theta_buf)
+            _deweight_jbb!(view(div_xi_perp, ipsi, cols), divx, ft, jbb, theta_buf)
+        end
+    end
+    return dB_over_B, div_xi_perp
+end
+
+# Remove the J·B² weight from m-space modes: inverse DFT, divide by J·B² on the θ grid, forward DFT into `out`.
+function _deweight_jbb!(out::AbstractVector{ComplexF64}, modes::Vector{ComplexF64}, ft::Utilities.FourierTransforms.FourierTransform,
+    jbb::Vector{Float64}, theta_buf::Vector{ComplexF64})
+    Utilities.FourierTransforms.inverse_transform!(theta_buf, ft, modes)
+    theta_buf ./= jbb
+    Utilities.FourierTransforms.transform!(out, ft, theta_buf)
+    return nothing
 end

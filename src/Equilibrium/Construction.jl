@@ -33,7 +33,8 @@ end
 
 function run_input(eq_config::EquilibriumConfig, dd::IMASdd.dd)
     eq_config.eq_type == "imas" || error("an IMASdd.dd source needs eq_type=\"imas\", not \"$(eq_config.eq_type)\"")
-    return read_imas(eq_config, dd)
+    input = read_imas(eq_config, dd)
+    return input isa InverseRunInput ? resolve_psihigh!(input) : input
 end
 
 """
@@ -93,9 +94,17 @@ function PlasmaEquilibrium(eq_config::EquilibriumConfig, source=nothing; overrid
 
     # Forward the captured ingest so the gpec.h5 writer can snapshot it (nothing for analytic).
     plasma_equilibrium.ingest = eq_input.ingest
-    # Analytic configs are still mutable; copy so later edits by the caller cannot change a re-form.
-    source isa AnalyticEquilibriumConfig && (plasma_equilibrium.analytic = source)
-    plasma_equilibrium.kinetic = kinetic === nothing ? configured_kinetic_profiles(eq_config) : kinetic
+    plasma_equilibrium.flux_map = flux_map(eq_input)   # after the solver, so a direct input is rescaled at the axis
+    # Snapshot analytic configs so caller mutations cannot affect a later re-form.
+    source isa AnalyticEquilibriumConfig && (plasma_equilibrium.analytic = deepcopy(source))
+    # Kinetic profiles: as passed, else the config's kinetic_file, else an IMAS dd's core_profiles
+    plasma_equilibrium.kinetic = if kinetic !== nothing
+        kinetic
+    elseif !isempty(eq_config.kinetic_file) || !(source isa IMASdd.dd)
+        configured_kinetic_profiles(eq_config)
+    else
+        read_imas_kinetic(eq_config, source, plasma_equilibrium.params.bt_sign * plasma_equilibrium.params.ip_sign)
+    end
 
     equilibrium_global_parameters!(plasma_equilibrium)
     equilibrium_qfind!(plasma_equilibrium)
@@ -114,10 +123,8 @@ Re-form `equil` on the ψ_N nodes `psi_nodes` from the source it remembers: the 
 function reform(equil::PlasmaEquilibrium, psi_nodes::Vector{Float64})
     source = if equil.analytic !== nothing
         equil.analytic
-    elseif equil.ingest isa DirectIngest
-        build_direct_from_ingest(equil.config, equil.ingest)
-    elseif equil.ingest isa InverseIngest
-        build_inverse_from_ingest(equil.config, equil.ingest)
+    elseif equil.ingest !== nothing
+        build_from_ingest(equil.config, equil.ingest)
     else
         nothing
     end
@@ -169,7 +176,10 @@ end
     PlasmaEquilibrium(dd::IMASdd.dd; kwargs...) -> PlasmaEquilibrium
 
 Read the active equilibrium time slice of the IMAS data dictionary `dd` and return the processed
-equilibrium. `kwargs` are [`EquilibriumConfig`](@ref) fields; `imas_cocos` sets the ψ convention.
+equilibrium (see [`read_imas`](@ref)): from its inverse flux-surface grid when it has one, keeping its
+rectangular flux map for the field outside the plasma, else from the rectangular map. `kwargs` are
+[`EquilibriumConfig`](@ref) fields; `imas_cocos` sets the ψ convention and `imas_use_inverse=false`
+forms the equilibrium from the rectangular map.
 
 ```julia
 eq = PlasmaEquilibrium(dd; imas_cocos=11, jac_type="hamada")

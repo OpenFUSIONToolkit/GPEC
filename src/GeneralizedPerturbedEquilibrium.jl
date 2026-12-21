@@ -81,7 +81,6 @@ using .ForcingTerms: RMPField
 using .PerturbedEquilibrium: plasma_response, perturbed_equilibrium, PlasmaResponse, PerturbedEquilibriumState, PerturbedField,
     MagneticField, FieldTargets, perturbed_field, resonant_fields, equilibrium_field, harmonics, field_grid, field_points,
     read_perturbed_field
-import DelimitedFiles: readdlm, writedlm
 using .KineticForces: kinetic_torque, KineticForcesControl, KineticForcesResult
 using .ErrorFields: error_fields, ErrorFieldsResult
 # The plots and `available_plots`, so one `using` reaches every figure.
@@ -90,6 +89,9 @@ for name in names(Analysis)
     @eval using .Analysis: $name
     @eval export $name
 end
+
+using .Utilities: threading_enabled, set_threading!, with_threading
+export threading_enabled, set_threading!, with_threading
 
 using .ForceFreeStates: ForceBalanceProblem, kinetic_matrices, _prepare_solve, maybe_reform_equilibrium, ForceFreeStatesControl, kinetic_source
 include("Deck.jl")
@@ -193,7 +195,7 @@ function main_from_inputs(
             end
             match = ffs.match
         end
-        h5open(output_file, "w") do target
+        Utilities.hdf5_open(output_file, "w") do target
             save_to_hdf5(target, ffs; git_version, local_stability)
         end
         @info "Results written to $output_file"
@@ -214,8 +216,7 @@ function main_from_inputs(
         pf = deck.perturbed_fields
         perturbed_field = _timed_stage(runtimes, "perturbed_fields", "Perturbed Fields") do
             δB = PerturbedEquilibrium.perturbed_field(pe; singular_surfaces=pf.singular_surfaces, pf.operators...)
-            points = pf.points === nothing ? nothing : field_points(pf.points...)
-            save_to_hdf5(output_file, δB; grid=field_grid(δB; pf.grid...), points, pf.parts, singular_surfaces=pf.singular_surfaces)
+            save_to_hdf5(output_file, δB; grid=field_grid(δB; pf.grid...), pf.points, pf.parts, singular_surfaces=pf.singular_surfaces)
             δB
         end
     end
@@ -278,7 +279,7 @@ the `isfile` guard alone would also stamp a stale gpec.h5.
 """
 function _write_runtimes!(h5_path::String, runtimes)
     isfile(h5_path) || return nothing
-    h5open(h5_path, "r+") do out_h5
+    Utilities.hdf5_open(h5_path, "r+") do out_h5
         haskey(out_h5, "Info/Runtimes") && HDF5.delete_object(out_h5, "Info/Runtimes")
         for (stage, dt) in runtimes
             out_h5["Info/Runtimes/$stage"] = dt

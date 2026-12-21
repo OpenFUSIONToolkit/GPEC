@@ -299,6 +299,37 @@ include("display_check.jl")
         f["n"], f["m"], f["amplitude_real"], f["amplitude_imag"] = [1, 1], [2, 3], [1e-4, 5e-5], [0.0, 0.0]
     end
 
+    @testset "δ|B|/B and ∇·ξ⊥ spectra carry one block per n" begin
+        # Each n block of a two-n run must match the single-n run of that n (the geometric matrices Y and Z carry n).
+        # The two runs have different poloidal mode ranges, which matter toward the edge, so they are compared to 1e-3 in the core.
+        drive(ffs, ns) = RMPField([GPEC.ForcingTerms.ForcingMode(; n, m, amplitude=1e-4 * cis(0.3m + n)) for n in ns for m in ffs.mlow:ffs.mhigh])
+        function pe_of(ns)
+            ffs = solve(equil, forward; nn=ns, wall=wall, ffs_kwargs...)
+            return ffs, perturbed_equilibrium(plasma_response(ffs; verbose=false), drive(ffs, ns))
+        end
+        ffs12, pe12 = pe_of(1:2)
+        @test size(pe12.delta_B_over_B_lagrangian_modes) == size(pe12.div_xi_perp_modes) == (length(pe12.psi_grid), ffs12.numpert_total)
+        for n in 1:2
+            ffs1, pe1 = pe_of(n)
+            ms = intersect(ffs1.mlow:ffs1.mhigh, ffs12.mlow:ffs12.mhigh)
+            cols12 = (n - 1) * ffs12.mpert .+ (ms .- ffs12.mlow .+ 1)
+            for (two_n, one_n) in ((pe12.delta_B_over_B_lagrangian_modes, pe1.delta_B_over_B_lagrangian_modes), (pe12.div_xi_perp_modes, pe1.div_xi_perp_modes))
+                at12 = cubic_interp(pe12.psi_grid, Series(two_n[:, cols12]))
+                at1 = cubic_interp(pe1.psi_grid, Series(one_n[:, ms.-ffs1.mlow.+1]))
+                for psi in (0.2, 0.45)
+                    @test at12(psi) ≈ at1(psi) rtol = 1e-3
+                end
+            end
+        end
+        mktempdir() do dir
+            save_to_hdf5(joinpath(dir, "gpec.h5"), pe12)
+            h5open(joinpath(dir, "gpec.h5"), "r") do h5
+                @test read(h5["PerturbedEquilibrium/Response/delta_B_over_B_lagrangian"]) == pe12.delta_B_over_B_lagrangian_modes
+                @test read(h5["PerturbedEquilibrium/Response/div_xi_perp"]) == pe12.div_xi_perp_modes
+            end
+        end
+    end
+
     @testset "RMPField algebra is lazy and flattens" begin
         a = RMPField(table)
         b = RMPField(table; scale=0.5)
@@ -663,6 +694,8 @@ include("display_check.jl")
                 @test pe.response.permeability ≈ reference.pe.response.permeability rtol = 1e-10
                 # The deck reads and normalizes its forcing file exactly as a fresh RMPField does.
                 @test pe.forcing_b ≈ reference.pe.forcing_b rtol = 1e-10
+                @test pe.delta_B_over_B_lagrangian_modes ≈ reference.pe.delta_B_over_B_lagrangian_modes rtol = 1e-10
+                @test pe.div_xi_perp_modes ≈ reference.pe.div_xi_perp_modes rtol = 1e-10
             end
         end
 
@@ -971,6 +1004,53 @@ include("display_check.jl")
                     "Points/R", "Points/Total/B_R", "Singular/rational_m", "Singular/B_R", "Singular/Points/B_phi")
                     @test h5read(api_file, "PerturbedFields/$p") ≈ h5read(joinpath(dir, "gpec.h5"), "PerturbedFields/$p") rtol = 1e-12
                 end
+            end
+        end
+
+        @testset "perturbed fields" begin
+            # Single run exercising [PerturbedFields] deck-vs-API parity across mtheta, R_range, Z_range, points_file, all parts, and singular_surfaces.
+            mktempdir() do dir
+                hoop = Dict{String,Any}("name" => "hoop", "source" => "pf_hoop", "radius" => 12.0, "height" => 1.2,
+                    "currents" => [2.0e3], "tiltx" => [3.0])
+                _stage_deck(dir;
+                    extra_sections=Dict{String,Any}(
+                        "TJAnalytic" => Dict{String,Any}("solver" => "direct"),
+                        "ForcingTerms" => Dict{String,Any}("forcing_data_format" => "coil", "mtheta_coil" => 128, "nzeta_coil" => 32,
+                            "coil_set" => [hoop]),
+                        "PerturbedEquilibrium" => Dict{String,Any}("compute_singular_coupling" => true),
+                        "PerturbedFields" => Dict{String,Any}("mtheta" => 72, "nR" => 8, "nZ" => 10, "R_range" => [7.5, 12.5],
+                            "Z_range" => [-1.8, 1.8], "points_file" => "points.h5",
+                            "parts" => ["plasma", "coil", "total", "equilibrium"], "singular_surfaces" => true)))
+                h5open(f -> (f["R"] = [11.5, 10.0]; f["Z"] = [0.0, 0.0]), joinpath(dir, "points.h5"), "w")
+                reference = GPEC.main([dir])
+                δB = perturbed_field(reference.pe; mtheta=72, singular_surfaces=true)
+                rf = resonant_fields(reference.pe; mtheta=72)
+                eq_f = equilibrium_field(reference.equil; psilim=reference.ffs.psilim, mtheta=72)
+                grid = field_grid(δB; nR=8, nZ=10, R_range=[7.5, 12.5], Z_range=[-1.8, 1.8])
+                pts = field_points([11.5, 10.0], [0.0, 0.0])
+                api_file = joinpath(dir, "api.h5")
+                save_to_hdf5(api_file, δB; grid, points=pts, parts=[:plasma, :coil, :total, :equilibrium])
+                @test !isempty(rf) && [f.label.m for f in rf] == [f.label.m for f in reference.perturbed_field.resonant]
+                # The tabulated ψ(R, Z) of the direct solve does not cover the whole grid: B₀ is NaN off it, on both paths alike.
+                B0_R = harmonics(eq_f, grid).B_R
+                @test any(isnan, B0_R) && count(isfinite, B0_R) > 20 && isapprox(B0_R, harmonics(δB.equilibrium, grid).B_R; rtol=1e-12, nans=true)
+                for p in ("R", "Z", "region", "Plasma/B_R", "Coil/B_phi", "Total/B_Z", "Equilibrium/B_phi",
+                    "Points/R", "Points/Total/B_R", "Singular/rational_m", "Singular/B_R", "Singular/Points/B_phi")
+                    @test isapprox(h5read(api_file, "PerturbedFields/$p"), h5read(joinpath(dir, "gpec.h5"), "PerturbedFields/$p"); rtol=1e-12, nans=true)
+                end
+            end
+        end
+
+        @testset "IMAS equilibrium" begin
+            # A deck cannot load an IMAS dd yet (eq_type = "imas" takes one only through the API), so
+            # imas_use_inverse and the kinetic profiles read from core_profiles are API-only for now.
+            mktempdir() do dir
+                _stage_deck(dir; eq_overrides=Dict{String,Any}("eq_type" => "imas", "eq_filename" => "equilibrium.h5"))
+                imas_deck = TOML.parsefile(joinpath(dir, "gpec.toml"))
+                delete!(imas_deck, "TJAnalytic")
+                open(io -> TOML.print(io, imas_deck), joinpath(dir, "gpec.toml"), "w")
+                @test_throws "needs an IMASdd.dd" GPEC.main([dir])   # the gap below, not a malformed deck
+                @test_broken GPEC.main([dir]) !== nothing
             end
         end
     end

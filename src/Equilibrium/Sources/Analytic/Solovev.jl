@@ -30,6 +30,51 @@ A struct holding parameters for the Solov'ev (SOL) plasma equilibrium model.
 end
 
 """
+    SolovevPsiMap
+
+Exact analytic Solov'ev flux map `ψ(R, Z) = psio - psifac * (efac * R²Z² + (R² - r0²)² / 4)`
+implementing the callable `psi_in((r, z); deriv=DerivOp(0, 0))` protocol for `DirectRunInput`.
+
+## Fields
+
+  - `psio::Float64` — flux at magnetic axis, in Wb/rad
+  - `psifac::Float64` — flux scale `psio / (a·r0)²`
+  - `efac::Float64` — inverse squared elongation `1 / e²`
+  - `r0::Float64` — magnetic axis major radius, in m
+  - `grids::Tuple{Vector{Float64},Vector{Float64}}` — reference `(R, Z)` grid for contour/bbox queries
+"""
+struct SolovevPsiMap
+    psio::Float64
+    psifac::Float64
+    efac::Float64
+    r0::Float64
+    grids::Tuple{Vector{Float64},Vector{Float64}}
+end
+
+@inline function (m::SolovevPsiMap)(pt::Tuple{Real,Real}; deriv=DerivOp(0, 0), hint=nothing)
+    r = Float64(pt[1])
+    z = Float64(pt[2])
+    r2 = r * r
+    z2 = z * z
+    dr2 = r2 - m.r0 * m.r0
+    if deriv == DerivOp(0, 0)
+        return m.psio - m.psifac * (m.efac * r2 * z2 + 0.25 * dr2 * dr2)
+    elseif deriv == DerivOp(1, 0)
+        return -m.psifac * (2.0 * m.efac * r * z2 + r * dr2)
+    elseif deriv == DerivOp(0, 1)
+        return -m.psifac * (2.0 * m.efac * r2 * z)
+    elseif deriv == DerivOp(2, 0)
+        return -m.psifac * (2.0 * m.efac * z2 + 3.0 * r2 - m.r0 * m.r0)
+    elseif deriv == DerivOp(1, 1)
+        return -m.psifac * (4.0 * m.efac * r * z)
+    elseif deriv == DerivOp(0, 2)
+        return -m.psifac * (2.0 * m.efac * r2)
+    else
+        error("SolovevPsiMap: unsupported derivative operator $deriv")
+    end
+end
+
+"""
     sol_run(equil_inputs, sol_inputs) -> DirectRunInput
 
 Build the Solov'ev analytic ψ(R, Z) and 1D profiles from `sol_inputs` as direct-solver input.
@@ -73,18 +118,10 @@ function sol_run(equil_inputs::EquilibriumConfig, sol_inputs::SolovevConfig)
     sqfs[:, 3] .= 0.0
     sq_in = cubic_interp(psis, Series(sqfs); extrap=ExtendExtrap())
 
-    # Compute 2D data and spline
-    r = [rmin + i * (rmax - rmin) / mr for i in 0:mr]
-    z = [zmin + j * (zmax - zmin) / mz for j in 0:mz]
-    psifs = Array{Float64}(undef, mr + 1, mz + 1)
-    for iz in 1:(mz+1)
-        for ir in 1:(mr+1)
-            psifs[ir, iz] = psio - psifac * (efac * (r[ir] * z[iz])^2 + (r[ir]^2 - r0^2)^2 / 4)
-        end
-    end
-    psi_in_xs = r
-    psi_in_ys = z
-    psi_in = cubic_interp((psi_in_xs, psi_in_ys), psifs; extrap=ExtendExtrap())
+    # Exact degree-4 analytic flux map; (r, z) reference grid is retained for contour/bbox helpers
+    psi_in_xs = [rmin + i * (rmax - rmin) / mr for i in 0:mr]
+    psi_in_ys = [zmin + j * (zmax - zmin) / mz for j in 0:mz]
+    psi_in = SolovevPsiMap(psio, psifac, efac, r0, (psi_in_xs, psi_in_ys))
 
     # Print out equilibrium info
     @info "Generating Solovev equilibrium: mr=$mr, mz=$mz, ma=$ma, e=$(@sprintf("%.3f", e)), a=$(@sprintf("%.3f", a)), r0=$(@sprintf("%.3f", r0)), q0=$(@sprintf("%.3f", q0))"
