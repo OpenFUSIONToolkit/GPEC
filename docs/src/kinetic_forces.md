@@ -51,7 +51,17 @@ As the orbit width goes to zero it reproduces `fgar`.
 It returns the torque and its ψ profile by launch surface, and its resolution is set by `orbit_nlambda` (pitch nodes, 128), `orbit_nenergy` (starting energy nodes per orbit class, 12), `orbit_energy_tol` (energy refinement tolerance, 1e-2) and `orbit_umax` (top of the energy range in ``\sqrt{E/T}``, 6.5).
 
 An orbit that reaches the last surface of the ideal response ψ_lim is followed again in cylindrical coordinates in the equilibrium field to the wall, taken as the g-file limiter when it encloses the plasma and otherwise the `[Wall]` contour of the vacuum calculation (see [`orbit_wall`](@ref GeneralizedPerturbedEquilibrium.KineticForces.orbit_wall)).
-An orbit that reaches the last surface of the ideal response ψ_lim is lost and carries no torque; its share of the launch phase space is written as `lost_fraction`.
+The wall and the exterior path need no deck key.
+Without a wall the orbit is lost at ψ_lim and carries no torque.
+With a wall but a fixed-boundary response, an orbit that returns is kept with no drive outside ψ_lim.
+With a wall and a free-boundary response, an orbit that returns is kept and driven outside ψ_lim by the perturbed field of the response and the coils (see [`exterior_drive`](@ref GeneralizedPerturbedEquilibrium.KineticForces.exterior_drive)), with these limits:
+
+- the drive switches from the Lagrangian to the Eulerian form ``\mu\,\mathbf{b}\cdot\delta\mathbf{B} - Ze\,\mathbf{v}_{gc}\cdot\delta\mathbf{A} + Ze\,\delta\Phi`` on a switch surface just inside ψ_lim (`orbit_switch_surface`): ``2\times10^{-3}`` in ψ_N inside it (`ORBIT_SWITCH_MARGIN`), or, when a rational surface lies in that band, half way between the outermost such surface and ψ_lim, because the gauge function below has no single value across a regularized rational layer; the perturbed potential ``\delta\Phi`` is zero beyond the switch;
+- the two forms differ by a total time derivative, which does not change the action at a resonance; outside the plasma its gauge function is blended between its values where the orbit leaves and returns, which changes the action away from a resonance;
+- past ψ_N = 1 the density and temperature decay with a width equal to their edge gradient length, and ``\omega_E`` is held at its edge value;
+- a single toroidal mode number.
+
+Orbits that strike the wall are dropped from the torque and counted in `exterior_fraction`.
 
 ## Running it
 
