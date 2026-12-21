@@ -27,7 +27,8 @@ Equilibrium field for guiding-center orbits in (R, Z), from ψ(R, Z) of a direct
 
 ## Fields
 
-  - `psi`: ψ(R, Z) = ψ_axis − ψ in Wb/rad (`Equilibrium.psi_rz`), ψ_N = 1 − ψ/psio
+  - `psi`: ψ(R, Z) in Wb/rad, `psio` at the axis and zero on the boundary, so ψ_N = 1 − ψ/psio (the interpolant of
+    the equilibrium's `flux_map`)
   - `F`, `dFdpsi`: R B_φ in T·m and its ψ_N derivative, used inside the last closed flux surface
   - `F_edge`: F on the last closed flux surface, the vacuum value outside it
   - `zlcfs`: Z extent of the last closed flux surface; a point is inside it when ψ_N ≤ 1 within this extent, which
@@ -65,8 +66,9 @@ The (R, Z) field of `equil` with the sign, axis field and potential of the flux-
 pushers integrate the same orbit. `wall` is an (R, Z) contour, one point per row, or `nothing`.
 """
 function cylindrical_orbit_field(equil, g::GuidingCenterField; wall=nothing)
-    psi = Equilibrium.psi_rz(equil)
-    xs, ys = psi.grids
+    fmap = equil.flux_map
+    fmap === nothing && throw(ArgumentError("orbits in (R, Z) need the equilibrium's flux map, which an inverse source alone lacks"))
+    psi, xs, ys = fmap.interp, fmap.R, fmap.Z
     ing = equil.ingest
     zlcfs = ing isa Equilibrium.DirectIngest && size(ing.boundary_rz, 1) > 2 ? extrema(ing.boundary_rz[:, 2]) : (-Inf, Inf)
     psi_phi = Float64(last(equil.rzphi_xs))
