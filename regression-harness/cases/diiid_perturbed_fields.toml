@@ -1,0 +1,100 @@
+# Regression case: DIII-D-like n=1 off-surface perturbed, coil, equilibrium, and resonant-sheet fields.
+# Reuses examples/DIIID-like_ideal_example via [overrides] with a 32×32 [PerturbedFields] grid and
+# singular_surfaces enabled, dropping the unrelated stability/torque stages to stay fast. Tracks B_R, B_Z,
+# and B_phi field norms across PerturbedFields/ subgroups to guard poloidal and toroidal off-surface paths.
+[case]
+name = "diiid_perturbed_fields"
+description = "DIII-D-like equilibrium, n=1, off-surface perturbed, coil, total, equilibrium, and resonant fields"
+example_dir = "examples/DIIID-like_ideal_example"
+remove_sections = ["LocalStability", "Ballooning", "ErrorFields", "KineticForces"]
+
+# Deck overrides enabling a compact 32×32 [PerturbedFields] stage on the DIII-D-like C-coil fixture
+[overrides]
+"PerturbedFields.nR" = 32                                           # Grid points in R
+"PerturbedFields.nZ" = 32                                           # Grid points in Z
+"PerturbedFields.R_range" = [0.96, 2.41]                            # Grid extent in R [m], inside the g-file ψ(R, Z) grid
+"PerturbedFields.Z_range" = [-1.25, 1.13]                           # Grid extent in Z [m]
+"PerturbedFields.parts" = ["plasma", "coil", "total", "equilibrium"] # Evaluate all four off-surface field parts
+"PerturbedFields.singular_surfaces" = true                          # Evaluate resonant shielding current sheets
+
+# Off-surface field harmonic norms — poloidal (B_R, B_Z) and laboratory toroidal (B_phi) components across all subgroups
+[quantities.plasma_BR_norm]
+h5path = "PerturbedFields/Plasma/B_R"
+type = "complex_vector"
+extract = "norm"
+label = "||PerturbedFields/Plasma/B_R|| [T]"
+noise_threshold = 1e-9
+order = 10
+
+[quantities.coil_BR_norm]
+h5path = "PerturbedFields/Coil/B_R"
+type = "complex_vector"
+extract = "norm"
+label = "||PerturbedFields/Coil/B_R|| [T]"
+noise_threshold = 1e-9
+order = 11
+
+[quantities.total_BR_norm]
+h5path = "PerturbedFields/Total/B_R"
+type = "complex_vector"
+extract = "norm"
+label = "||PerturbedFields/Total/B_R|| [T]"
+noise_threshold = 1e-9
+order = 12
+
+[quantities.total_BZ_norm]
+h5path = "PerturbedFields/Total/B_Z"
+type = "complex_vector"
+extract = "norm"
+label = "||PerturbedFields/Total/B_Z|| [T]"
+noise_threshold = 1e-9
+order = 13
+
+[quantities.total_Bphi_norm]
+h5path = "PerturbedFields/Total/B_phi"
+type = "complex_vector"
+extract = "norm"
+label = "||PerturbedFields/Total/B_phi|| [T]"
+noise_threshold = 1e-9
+order = 14
+
+[quantities.equilibrium_BR_norm]
+h5path = "PerturbedFields/Equilibrium/B_R"
+type = "real_vector"
+extract = "norm"
+label = "||PerturbedFields/Equilibrium/B_R|| [T]"
+noise_threshold = 1e-9
+order = 15
+
+[quantities.equilibrium_Bphi_norm]
+h5path = "PerturbedFields/Equilibrium/B_phi"
+type = "real_vector"
+extract = "norm"
+label = "||PerturbedFields/Equilibrium/B_phi|| [T]"
+noise_threshold = 1e-9
+order = 16
+
+[quantities.singular_BR_norm]
+h5path = "PerturbedFields/Singular/B_R"
+type = "complex_vector"
+extract = "norm"
+label = "||PerturbedFields/Singular/B_R|| [T]"
+noise_threshold = 1e-9
+order = 17
+
+[quantities.singular_Bphi_norm]
+h5path = "PerturbedFields/Singular/B_phi"
+type = "complex_vector"
+extract = "norm"
+label = "||PerturbedFields/Singular/B_phi|| [T]"
+noise_threshold = 1e-9
+order = 18
+
+# Runtime — informational wall-clock elapsed time
+[quantities.runtime]
+h5path = ""
+type = "runtime"
+extract = "value"
+label = "Runtime (s)"
+noise_threshold = 1e10
+order = 99

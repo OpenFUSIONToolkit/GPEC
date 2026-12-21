@@ -104,6 +104,7 @@ Splines are provided by the external `FastInterpolations` package rather than by
        - Green's functions at interior flux surfaces
        - Surface inductance for singular surfaces
      - `ResonantCoupling.jl` - `ResonantCoupling` (in-memory or from gpec.h5): windowed SVD for the dominant applied-field mode, and the normalization/overlap helpers that project coil spectra onto it
+     - `PerturbedFields.jl` - Off-surface perturbed, coil, equilibrium, and resonant current-sheet magnetic fields (`PerturbedField`, `MagneticField`, `FieldTargets`, `PerturbedFields/` HDF5 output)
      - `Utils.jl` - Helper functions
    - Status: Core plasma response and singular coupling calculations implemented; active area of development
 
@@ -149,6 +150,7 @@ All GPEC modules are configured via a single TOML file with the following sectio
 - `[Wall]` - Wall geometry and vacuum region
 - `[ForceFreeStates]` - Stability analysis parameters
 - `[PerturbedEquilibrium]` - Perturbed equilibrium settings
+- `[PerturbedFields]` - Off-surface magnetic field evaluation grid, points, and field parts
 - `[ForcingTerms]` - External field specification
 
 The `[Run]` section holds the run-wide settings: `output_file` (default `gpec.h5`), the one file every
@@ -199,7 +201,7 @@ The complete GPEC analysis pipeline:
 
 5. **Output**:
    - All results saved to single HDF5 file (default: `gpec.h5`)
-   - Top-level HDF5 groups: `Info/`, `Input/`, `Equilibrium/`, `ForceFreeStates/`, `LocalStability/`, `SingularSurfaces/`, `PerturbedEquilibrium/`, `KineticForces/`, `ErrorFields/`, `Tearing/`, `SurfaceGeometries/` (see `docs/development/hdf5-conventions.md`)
+   - Top-level HDF5 groups: `Info/`, `Input/`, `Equilibrium/`, `ForceFreeStates/`, `LocalStability/`, `SingularSurfaces/`, `PerturbedEquilibrium/`, `PerturbedFields/`, `KineticForces/`, `ErrorFields/`, `Tearing/`, `SurfaceGeometries/` (see `docs/development/hdf5-conventions.md`)
 
 ## Key Data Structures
 

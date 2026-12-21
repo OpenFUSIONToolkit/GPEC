@@ -496,7 +496,7 @@ function kinetic_torque(pe::PerturbedEquilibrium.PerturbedEquilibriumState, ctrl
     axis_psi_c = axis_validity_boundary(ctrl, species, kinetic_profiles, equil, Float64[sng.psifac for sng in ffs.surfaces])
 
     kf_intr = KineticForcesInternal(equil; verbose)
-    set_perturbation_data!(kf_intr, pe, ffs, equil, ffs.metric)
+    set_perturbation_data!(kf_intr, pe)
     if ctrl.alpha
         species === nothing && error("alpha = true needs D and T entries in ion_species")
         alpha = alpha_species(species, kinetic_profiles; ebirth=ctrl.alpha_birth_energy * eV)

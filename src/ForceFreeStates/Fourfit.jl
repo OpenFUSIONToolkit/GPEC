@@ -221,8 +221,9 @@ end
 """
     build_kinetic_metric_matrices(equil, intr, metric) → NamedTuple
 
-Compute the 5 kinetic geometric matrices (s, t, x, y, z) needed by
-`KineticForces.BounceAveraging` for kinetic W vector outer products, for every toroidal mode n in
+Compute the 5 geometric matrices (s, t, x, y, z) that turn a displacement into J·B²·κ·ξ and J·B²·∇·ξ⊥, used by
+`KineticForces.BounceAveraging` for kinetic W vector outer products and by
+`PerturbedEquilibrium.compute_field_strength_modes`, for every toroidal mode n in
 `intr.nlow:intr.nhigh`. Only Y (through m - nq) and Z (through n) depend on n; S, T and X are
 repeated in each block so all five share one layout.
 

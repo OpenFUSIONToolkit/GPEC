@@ -11,17 +11,18 @@ ffs  = solve(eq, Riccati(); nn=1, delta_mlow=8, delta_mhigh=8, vac_flag=true)   
 ls   = solve(LocalStabilityProblem(eq; alpha_boundary_scan=true), Ballooning())          # [LocalStability]
 resp = plasma_response(ffs; compute_singular_coupling=true)                               # [PerturbedEquilibrium]
 pe   = perturbed_equilibrium(resp, RMPField("coils.dat"))                                 #   with the [ForcingTerms] drive
+δB   = perturbed_field(pe; singular_surfaces=true)                                        # [PerturbedFields]
 kf   = kinetic_torque(pe, KineticForcesControl())                                         # [KineticForces]
 ef   = error_fields(resp, pe.coil_sets, ForcingTerms.CoilConfig(ft_ctrl);                  # [ErrorFields]; ft_ctrl: the [ForcingTerms] control
                     tolerances=ErrorFields.read_tolerance_toml("tolerances.toml"))
 tear = solve(TearingProblem(ffs), SLAYERModel(); config=TearingConfig())                  # [Tearing]
 
 save_to_hdf5("gpec.h5", ffs; local_stability=ls)
-foreach(r -> save_to_hdf5("gpec.h5", r), (pe, kf, ef, tear))
+foreach(r -> save_to_hdf5("gpec.h5", r), (pe, δB, kf, ef, tear))
 ```
 
 `solve(eq, alg; kwargs...)` is sugar for the problem form `solve(ForceBalanceProblem(eq; kwargs...), alg)`: the problem names what is solved (the force-balance equation on this equilibrium, with this mode range, wall and closure) and the algorithm names how.
-`main` translates each deck section into the problem, algorithm or control it names, calls these functions for every section present, saves each result into `[Run] output_file`, and returns `(; equil, local_stability, ffs, match, resp, pe, kinetic, error_fields, tearing)`, each `nothing` when its section is absent.
+`main` translates each deck section into the problem, algorithm or control it names, calls these functions for every section present, saves each result into `[Run] output_file`, and returns `(; equil, local_stability, ffs, match, resp, pe, perturbed_field, kinetic, error_fields, tearing)`, each `nothing` when its section is absent.
 
 | Stage | Deck section | Call | Result |
 |---|---|---|---|
@@ -31,6 +32,7 @@ foreach(r -> save_to_hdf5("gpec.h5", r), (pe, kf, ef, tear))
 | Match | `[Match]` + `[GGJ]` or `[CCC]` | `solve(MatchProblem(ffs; ...), GGJModel() \| CCCModel())` | `ForceFreeStatesResult` with `closure == :matched` |
 | Drive | `[ForcingTerms]` | `RMPField(ft_ctrl)` (a `ForcingTermsControl`), `RMPField(file)`, `RMPField(modes)` | `RMPField` |
 | PerturbedEquilibrium | `[PerturbedEquilibrium]` | `plasma_response(ffs; ...)`, then `perturbed_equilibrium(resp, rmp; ...)` | `PlasmaResponse`, `PerturbedEquilibriumState` |
+| PerturbedFields | `[PerturbedFields]` | `perturbed_field(pe; ...)` | `PerturbedField` |
 | KineticForces | `[KineticForces]` | `kinetic_torque(pe, KineticForcesControl(; ...))` | `KineticForcesResult` |
 | ErrorFields | `[ErrorFields]` | `error_fields(resp, pe.coil_sets, CoilConfig(...); ...)` | `ErrorFieldsResult` |
 | Tearing | `[Tearing]` + `[SLAYER]`, `[GGJ]` or `[CCC]` | `solve(TearingProblem(ffs; ...), SLAYERModel() \| GGJModel() \| CCCModel(); config=TearingConfig(...))` | `TearingResult` |
@@ -210,7 +212,10 @@ GeneralizedPerturbedEquilibrium.perturbed_equilibrium
 
 [`plasma_response`](@ref GeneralizedPerturbedEquilibrium.PerturbedEquilibrium.plasma_response), which builds the
 [`PlasmaResponse`](@ref GeneralizedPerturbedEquilibrium.PerturbedEquilibrium.PlasmaResponse) that `perturbed_equilibrium`
-applies, is documented with the [Perturbed Equilibrium](perturbed_equilibrium.md) module.
+applies, and [`perturbed_field`](@ref GeneralizedPerturbedEquilibrium.PerturbedEquilibrium.perturbed_field),
+[`resonant_fields`](@ref GeneralizedPerturbedEquilibrium.PerturbedEquilibrium.resonant_fields) and
+[`equilibrium_field`](@ref GeneralizedPerturbedEquilibrium.PerturbedEquilibrium.equilibrium_field), which evaluate
+off-surface magnetic fields, are documented with the [Perturbed Equilibrium](perturbed_equilibrium.md) module.
 
 ## Integrator selectors
 

@@ -28,7 +28,7 @@ end
 
 Constant parameters of the field-line ODE, read by `direct_fieldline_der!` and `arclength_fieldline_der!`.
 """
-struct FieldLineDerivParams{I2D<:FastInterpolations.CubicInterpolantND,S<:FastInterpolations.CubicSeriesInterpolant,D}
+struct FieldLineDerivParams{I2D,S<:FastInterpolations.CubicSeriesInterpolant,D}
     ro::Float64
     zo::Float64
     psi_in::I2D
@@ -50,7 +50,7 @@ Port of Fortran `direct_get_bfield`.
 
 ## Arguments
 
-  - `psi_in`: 2D cubic interpolant of the poloidal flux `ψ(R,Z)`
+  - `psi_in`: poloidal flux `ψ(R,Z)`, callable as `psi_in((R, Z); deriv)` (2D cubic interpolant or exact analytic map)
   - `sq_in`, `sq_in_deriv`: profile series `F(ψ_norm)`, `P(ψ_norm)` and its derivative
   - `psio`: ψ at the magnetic axis; ψ_norm = 1 - ψ/psio
   - `derivs`: number of ψ derivatives to evaluate (0, 1, or 2)
@@ -59,7 +59,7 @@ Port of Fortran `direct_get_bfield`.
     bf_out::DirectBField,
     r::Float64,
     z::Float64,
-    psi_in::FastInterpolations.CubicInterpolantND,
+    psi_in,
     sq_in::FastInterpolations.CubicSeriesInterpolant,
     sq_in_deriv,
     psio::Float64;
@@ -296,6 +296,9 @@ function _separatrix_crossing(rp::DirectRunInput, bfield::DirectBField, sq_in_de
     error("Took too many steps to find $label separatrix.")
 end
 
+_psi_nodal_grid(psi_in::FastInterpolations.CubicInterpolantND, _xs, _ys) = psi_in.nodal_derivs.partials[1, :, :]
+_psi_nodal_grid(psi_in, xs, ys) = [Float64(psi_in((r, z))) for r in xs, z in ys]
+
 """
     direct_position!(raw_profile)
 
@@ -453,7 +456,8 @@ function direct_fieldline_int(psifac::Float64, raw_profile::DirectRunInput, ro::
     sol_matrix = reduce(hcat, sol.u::Vector{Vector{Float64}})'
     y_out = hcat(sol.t::Vector{Float64}, sol_matrix)
     # State is [∫dl/Bp, rfac, ∫dl/(R²Bp), ∫jac·dl/Bp] and the integration variable is η itself.
-    return sample_trace_at_sfl_angles(sol, y_out, 4, theta_nodes, (u, eta, _) -> (eta, u[1], u[2], u[3], u[4])), bfield
+    # Dense output is slightly off the surface between steps, so each sample is refined back onto ψ = psi0.
+    return sample_trace_at_sfl_angles(sol, y_out, 4, theta_nodes, (u, eta, _) -> (eta, u[1], direct_refine(u[2], eta, psi0, params), u[3], u[4])), bfield
 end
 
 """
@@ -557,7 +561,7 @@ Direct equilibrium driver: locates the axis, traces each flux surface with `fiel
     ff_val = zeros!(pool, Float64, 4)
     ff_deriv_val = zeros!(pool, Float64, 4)
 
-    is_pest = equil_params.power_bp == 0 && equil_params.power_b == 0 && equil_params.power_r == 2 && equil_params.power_rc == 0
+    is_pest = equil_params.jac_type == "pest"
 
     for ipsi in (mpsi+1):-1:1  # outermost to innermost
         # Every tracer returns the surface sampled at theta_nodes, so all surfaces share SFL abscissae.

@@ -54,6 +54,8 @@ spectra.
   - `flux_matrix::Matrix{ComplexF64}` - Control-surface flux of the free-boundary eigenmodes [mode × eigenmode].
   - `plasma_inductance_flux`, `surface_inductance_flux`, `permeability_flux` - Λ, L and P = Λ·L⁻¹ acting
     on the physical control-surface flux Φ_x; the applied quantities and energies are evaluated with these.
+  - `geometric_matrices` - The S, T, X, Y, Z interpolants of `ForceFreeStates.build_kinetic_metric_matrices`, which turn a
+    displacement into δ|B|/B and ∇·ξ⊥ (`compute_field_strength_modes`); `nothing` without a ξ solution.
 
 Control surface matrices [numpert_total × numpert_total], stored in the coordinate-invariant
 root-area-weighted field (b̃) space (Pharr 2026). Writing `S ≡ rootarea_to_area_weight`
@@ -67,6 +69,7 @@ with `Φ = A·b̄`.
   - `reluctance` - ϱ̃ = R†·ϱ·R (ϱ = L⁻¹·(Λ†−L)·L⁻¹, congruence)
   - `rootarea_to_area_weight` - S = Σ/√A at psilim (b̃→b̄ recovery operator)
   - `surface_area` - scalar A = ∫J|∇ψ|dθ at psilim (flux recovery Φ = A·b̄)
+  - `field_operators` - control-surface field operators per `mtheta`, filled by [`perturbed_field_operators`](@ref)
 
 Coupling matrices [n_rational × numpert_total] — one row per resonant (surface, n) pair, mapping the
 applied root-area-weighted field b̃_x to the resonant response at that surface. Matches Fortran
@@ -117,6 +120,7 @@ on a `ResonantCoupling`):
     plasma_inductance_flux::Matrix{ComplexF64} = zeros(ComplexF64, 0, 0)
     surface_inductance_flux::Matrix{ComplexF64} = zeros(ComplexF64, 0, 0)
     permeability_flux::Matrix{ComplexF64} = zeros(ComplexF64, 0, 0)
+    geometric_matrices::Union{Nothing,NamedTuple} = nothing
 
     # Control surface matrices, root-area-weighted field (b̃) space
     plasma_inductance::Matrix{ComplexF64} = zeros(ComplexF64, 0, 0)
@@ -125,6 +129,8 @@ on a `ResonantCoupling`):
     reluctance::Matrix{ComplexF64} = zeros(ComplexF64, 0, 0)
     rootarea_to_area_weight::Matrix{ComplexF64} = zeros(ComplexF64, 0, 0)
     surface_area::Float64 = 0.0
+
+    field_operators::Dict{Int,Vector{Vacuum.VacuumFieldOperator}} = Dict{Int,Vector{Vacuum.VacuumFieldOperator}}()
 
     # Coupling matrices [n_rational × numpert_total], b̃ input basis and flux input basis
     C_resonant_area_weighted_field::Matrix{ComplexF64} = zeros(ComplexF64, 0, 0)
@@ -182,6 +188,8 @@ Response fields (mode space):
     theta/zeta=unregularized, theta_reg/zeta_reg=regularized [npsi, numpert_total]
   - `b_n_modes::Union{Nothing, Matrix{ComplexF64}}` - Physical normal field b_n [npsi, numpert_total]
   - `xi_n_modes::Union{Nothing, Matrix{ComplexF64}}` - Physical normal displacement xi_n [npsi, numpert_total]
+  - `delta_B_over_B_lagrangian_modes`, `div_xi_perp_modes` - Lagrangian δ|B|/B and ∇·ξ⊥ [npsi, numpert_total], the perturbation a
+    neoclassical-transport calculation is driven by (see `compute_field_strength_modes`). They carry `regularization_width`.
 
 Applied resonant vectors [n_rational] = C · forcing, on the rows of `response`.
 Matches Fortran `Phi_res` (with the opposite sign, as for its coupling matrix), `w_isl`, `K_isl`, `Delta`.
@@ -238,6 +246,8 @@ Torque response (kinetic forward solves with `compute_torque_response`):
     b_modes::Union{Nothing,NamedTuple} = nothing
     b_n_modes::Union{Nothing,Matrix{ComplexF64}} = nothing  # physical normal field b_n [npsi, numpert_total]
     xi_n_modes::Union{Nothing,Matrix{ComplexF64}} = nothing  # physical normal displacement xi_n [npsi, numpert_total]
+    delta_B_over_B_lagrangian_modes::Union{Nothing,Matrix{ComplexF64}} = nothing  # Lagrangian δ|B|/B [npsi, numpert_total]
+    div_xi_perp_modes::Union{Nothing,Matrix{ComplexF64}} = nothing  # ∇·ξ⊥ [npsi, numpert_total]
 
     # Applied resonant vectors [n_rational] = C · amp_vec
     resonant_area_weighted_field::Vector{ComplexF64} = ComplexF64[]
