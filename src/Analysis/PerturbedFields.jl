@@ -6,9 +6,7 @@ R–Z plots of the off-surface magnetic fields in the `PerturbedFields` group of
 """
 module PerturbedFields
 
-using HDF5
-
-using ..Analysis: register!, _require, REASONS, _draw
+using ..Analysis: register!, _require, REASONS, _draw, hdf5_open
 import ...PerturbedEquilibrium: PerturbedField, FieldTargets, harmonics, field_grid, _FIELD_PARTS, _check_parts
 
 const Source = Union{AbstractString,PerturbedField}

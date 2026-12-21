@@ -73,7 +73,7 @@ anywhere in the poloidal plane (`R > 0`) at any machine toroidal angle:
 | `plasma` | vacuum field of the response minus the forcing (outside `psilim`, zero inside) | `pbrzphi` |
 | `coil` | free-space Biot–Savart field of the forcing's coils (`NaN` within `R/256` of a wire; coil forcing only) | `cbrzphi` |
 | `total` | `plasma + coil` outside (`plasma` alone without coil geometry); the response's `b` inside `psilim` | `brzphi` |
-| `equilibrium` | axisymmetric B₀ from direct ψ(R, Z) and F(ψ) (`F(psilim)` outside; g-file, IMAS, or direct analytic) | `eqbrzphi` |
+| `equilibrium` | axisymmetric B₀ from direct ψ(R, Z) and F(ψ) (`F` at the plasma boundary outside; g-file, IMAS, or direct analytic; `NaN` outside the grid of a tabulated ψ(R, Z)) | `eqbrzphi` |
 
 ```julia
 resp = plasma_response(ffs)
@@ -170,7 +170,7 @@ nZ = 128                                           # Grid points in Z (default 1
 singular_surfaces = true                           # Also evaluate resonant shielding current sheets under PerturbedFields/Singular
 ```
 
-`[PerturbedFields]` also accepts `R_range = [min, max]` and `Z_range = [min, max]` in metres (default: the control-surface box padded by 30% of the minor radius), `points_file = "probes.txt"` (`R Z` rows in metres relative to the deck directory), and `mtheta` (default `mtheta_vacuum`); `main` returns the [`PerturbedField`](@ref GeneralizedPerturbedEquilibrium.PerturbedEquilibrium.PerturbedField) as `perturbed_field`.
+`[PerturbedFields]` also accepts `R_range = [min, max]` and `Z_range = [min, max]` in metres (default: the control-surface box padded by 30% of the minor radius), `points_file = "probes.h5"` (an HDF5 file with equal-length vectors `R` and `Z` in metres at its root; path relative to the deck directory), and `mtheta` (default `mtheta_vacuum`); `main` returns the [`PerturbedField`](@ref GeneralizedPerturbedEquilibrium.PerturbedEquilibrium.PerturbedField) as `perturbed_field`.
 `regularization_width` is for the NTV torque of an ideal solve only; see [Kinetic Forces](kinetic_forces.md).
 `compute_torque_response = true` adds the torque response matrices of a kinetic forward solve.
 In a script the same steps are
@@ -207,6 +207,7 @@ f([2.3, 2.4], [0.0, 0.5], [0.0, 0.1])          # (; B_R, B_φ, B_Z, region)
 | `PerturbedEquilibrium/Response/xi_psi`, `Jxi_*`, `xi_cov_*`, `xi_clebsch_*` | its contravariant, Jacobian-weighted, covariant and Clebsch components | |
 | `PerturbedEquilibrium/Response/b_n`, `b_R`, `b_Z`, `b_phi`, `b_psi_area_weighted` | the perturbed field in mode space: normal, cylindrical and area-weighted normal components | T |
 | `PerturbedEquilibrium/Response/Jb_*`, `b_cov_*` | its Jacobian-weighted and covariant components | |
+| `PerturbedEquilibrium/Response/delta_B_over_B_lagrangian`, `div_xi_perp` | the Lagrangian perturbation of the field strength ``\delta\lvert B\rvert/B`` and ``\nabla\cdot\xi_\perp`` in mode space, the input of a neoclassical toroidal viscosity (NTV) calculation; `KineticForces` reads them, and another NTV code can too (the curvature term is ``\kappa\cdot\xi = -(\delta\lvert B\rvert/B + \nabla\cdot\xi_\perp)``). They carry `regularization_width`: with the default 0 they diverge at the rational surfaces of an ideal solve, so a radial integral over them is set by those layers | |
 | `PerturbedEquilibrium/SingularCoupling/rational_psi`, `rational_q`, `rational_m`, `rational_n`, `rational_area` | the resonant (surface, n) rows and their surface areas | m² (`rational_area`) |
 | `PerturbedEquilibrium/SingularCoupling/resonant_area_weighted_field` | ``\bar b^r`` at each rational surface | T |
 | `PerturbedEquilibrium/SingularCoupling/penetrated_area_weighted_field` | the penetrated area-weighted field | T |
@@ -259,6 +260,7 @@ GeneralizedPerturbedEquilibrium.PerturbedEquilibrium.PerturbedEquilibriumState
 ```@docs
 GeneralizedPerturbedEquilibrium.PerturbedEquilibrium.plasma_response
 GeneralizedPerturbedEquilibrium.PerturbedEquilibrium.compute_perturbed_equilibrium
+GeneralizedPerturbedEquilibrium.PerturbedEquilibrium.compute_field_strength_modes
 ```
 
 ```@docs

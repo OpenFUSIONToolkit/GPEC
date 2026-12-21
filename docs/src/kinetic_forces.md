@@ -48,7 +48,7 @@ Each `method` is one evaluation of the same integral under a different model, sw
 `forb` replaces the bounce average on a flux surface with a time average along guiding-center orbits labelled by their constants of motion ``(E, \mu, P_\phi)``, launched on the outboard midplane of each ψ node.
 The orbits are integrated with the electrostatic potential built from ``\omega_E`` (`orbit_potential`, on by default), the distribution is a function of the energy and the orbit-averaged flux ``\bar\psi``, and the resonance operator and energy integral are those of `fgar`.
 As the orbit width goes to zero it reproduces `fgar`.
-It returns the scalar torque and its ψ profile by launch surface, and its resolution is set by `orbit_nlambda`, `orbit_nenergy`, `orbit_energy_tol` and `orbit_umax`.
+It returns the torque and its ψ profile by launch surface, and its resolution is set by `orbit_nlambda` (pitch nodes, 128), `orbit_nenergy` (starting energy nodes per orbit class, 12), `orbit_energy_tol` (energy refinement tolerance, 1e-2) and `orbit_umax` (top of the energy range in ``\sqrt{E/T}``, 6.5).
 
 An orbit that reaches the last surface of the ideal response ψ_lim is followed again in cylindrical coordinates in the equilibrium field to the wall, taken as the g-file limiter when it encloses the plasma and otherwise the `[Wall]` contour of the vacuum calculation (see [`orbit_wall`](@ref GeneralizedPerturbedEquilibrium.KineticForces.orbit_wall)).
 The wall and the exterior path need no deck key.
@@ -76,6 +76,13 @@ nutype = "harmonic"              # collision operator: "zero", "small", "krook",
 f0type = "maxwellian"            # distribution function: "maxwellian", "park", "cgl"
 atol_pitch = 1e-9                # absolute tolerance of the pitch integration
 axis_validity_suppression = true # suppress the near-axis terms where the model is not valid
+```
+
+To add the orbit path and the fusion alphas, set in the same section (the alphas need D and T entries in `ion_species`):
+
+```toml
+forb_flag = true                 # torque along guiding-center orbits
+alpha = true                     # add the D-T fusion alphas
 ```
 
 In a script the stage is one call on the perturbed equilibrium:
@@ -117,9 +124,10 @@ The default is 0; set it, typically to 0.05, only for the torque of an ideal sol
 | `KineticForces/<method>/n`, `psi_nsteps` | the toroidal mode number and the ψ quadrature count | |
 | `KineticForces/<method>/dTdpsi`, `T` | the complex torque density and its cumulative integral in ψ, ``T = T_\phi + 2in\,\delta W_k`` | N·m |
 | `KineticForces/<method>/dTdpsi_ell` | the torque density resolved by bounce harmonic on the `ell` scale | N·m |
-| `KineticForces/forb/lost_fraction` | share of the launch phase space on orbits that reach ψ_lim | |
+| `KineticForces/forb/lost_fraction`, `core_fraction` | shares of the launch phase space on orbits that reach ψ_lim and on orbits that enter the axis region | |
 | `KineticForces/forb/exterior_fraction` | of those, the shares that return, strike the wall or leave the ψ grid (with a wall), in columns (return, wall, box) | |
 | `KineticForces/forb/exterior_psi_max`, `wall_strikes` | the farthest ψ_N a returning orbit reaches, and sampled strike points in columns (ψ_N of launch, R, Z, share of that surface's launch phase space) | m (R, Z) |
+| `KineticForces/Orbits/` | the `orbit_diagnostic` orbits: class, bounce frequency, toroidal rate and orbit-averaged ψ | |
 | `KineticForces/<method>/KineticMatrices/` | the kinetic energy and torque matrices of the matrix methods | |
 | `KineticForces/PerSpecies/<label>/<method>/` | the same layout per species in a multi-ion run | |
 

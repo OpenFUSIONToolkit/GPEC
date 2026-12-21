@@ -3,6 +3,7 @@
 # Each test verifies one specific piece of the data pipeline.
 using Test
 using IMASdd
+using HDF5
 using GeneralizedPerturbedEquilibrium
 using GeneralizedPerturbedEquilibrium.Equilibrium
 
@@ -126,6 +127,182 @@ using GeneralizedPerturbedEquilibrium.Equilibrium
             @test reformed.rzphi_rsquared(pt) == fresh.rzphi_rsquared(pt)
             @test reformed.rzphi_jac(pt) == fresh.rzphi_jac(pt)
         end
+    end
+
+    # An IMAS equilibrium with an inverse grid (TokaMaker's i-file content as a grid_type 23 profiles_2d entry) is
+    # formed from it, as the same i-file: the angle reversed from the Data Dictionary orientation, ψ_N normalized to
+    # the LCFS from profiles_1d.psi_norm (not boundary.psi_norm, which is normalized to the separatrix). A rectangular
+    # map next to it is kept, normalized to the same flux.
+    @testset "IMAS inverse grid matches the i-file, keeping the rectangular map" begin
+        tk_dir = joinpath(@__DIR__, "test_data", "TokaMaker_ifile")
+        # The fixture's last surface becomes a padded boundary at ψ_N = 0.99 through an appended ψ-bounds record
+        raw = read(joinpath(tk_dir, "i33x65.ifile"))
+        mx = Int(reinterpret(Int32, raw[5:8])[1])
+        psi_file = reinterpret(Float64, raw[21:(20+8mx)])
+        psi_lcfs = psi_file[1] + (psi_file[end] - psi_file[1]) / 0.99
+        bounded = joinpath(mktempdir(), "padded.ifile")
+        write(bounded, vcat(raw, reinterpret(UInt8, Int32[16]), reinterpret(UInt8, [psi_file[1], psi_lcfs]), reinterpret(UInt8, Int32[16])))
+        kw = (; jac_type="hamada", grid_type="core_edge_packed", mpsi=64, psilow=0.01, psihigh=0.98)
+        eq_i = PlasmaEquilibrium(EquilibriumConfig(; eq_type="ifile", eq_filename=bounded, kw...))
+        ing = eq_i.ingest
+        @test ing.sq_xs[end] ≈ 0.99
+
+        # The rectangular map of the g-file of the same solve, as internal flux rising from 0 at the axis
+        gin = Equilibrium.read_efit(EquilibriumConfig(; eq_type="efit", eq_filename=joinpath(tk_dir, "g65.geqdsk"))).ingest
+        psi_map = gin.psio .- gin.psi_rz
+
+        function imas_dd(; sign=1, inverse=true, rectangular=true)
+            dd = IMASdd.dd()
+            dd.global_time = 1.0
+            resize!(dd.equilibrium.time_slice, 1.0; wipe=true)
+            eqt = dd.equilibrium.time_slice[1]
+            eqt.time = 1.0
+            xs = ing.sq_xs
+            eqt.global_quantities.psi_axis = 0.0
+            eqt.global_quantities.psi_boundary = 2π * ing.psio * xs[end]
+            eqt.global_quantities.ip = sign * 1e6
+            eqt.global_quantities.magnetic_axis.r = ing.ro
+            eqt.global_quantities.magnetic_axis.z = ing.zo
+            eqt.boundary.psi_norm = 0.9   # normalized to a separatrix outside the LCFS: must not be used
+            eqt.profiles_1d.psi = 2π * ing.psio .* xs
+            eqt.profiles_1d.psi_norm = xs
+            eqt.profiles_1d.f = sign .* ing.sq_fs[:, 1]
+            eqt.profiles_1d.pressure = ing.sq_fs[:, 2] ./ (4π * 1e-7)
+            eqt.profiles_1d.q = ing.sq_fs[:, 3]
+            resize!(eqt.profiles_2d, inverse + rectangular; wipe=true)
+            if rectangular
+                p2 = eqt.profiles_2d[1]
+                p2.grid_type.index = 1
+                p2.grid.dim1 = gin.psi_xs
+                p2.grid.dim2 = gin.psi_ys
+                p2.psi = 2π .* psi_map
+            end
+            if inverse
+                # Data Dictionary angle: clockwise from +R without the repeated periodic point (column k is i-file point -k)
+                n = length(ing.rz_ys) - 1
+                order = [mod(-k, n) + 1 for k in 0:(n-1)]
+                p2 = eqt.profiles_2d[end]
+                p2.grid_type.index = 23
+                p2.grid.dim1 = sqrt.(xs)
+                p2.grid.dim2 = collect(range(0, 2π; length=n + 1))[1:n]
+                p2.r = ing.R_nodes[:, order]
+                p2.z = ing.Z_nodes[:, order]
+            end
+            return dd
+        end
+
+        eq_d = PlasmaEquilibrium(imas_dd(); kw...)
+        @test eq_d.ingest isa Equilibrium.CombinedIngest
+        @test eq_d.psio ≈ eq_i.psio rtol = 1e-12
+        @test eq_d.ro == eq_i.ro && eq_d.zo == eq_i.zo
+        @test eq_d.rzphi_xs == eq_i.rzphi_xs
+        @test all(isapprox(eq_d.profiles.q_spline(x), eq_i.profiles.q_spline(x); rtol=1e-10) for x in (0.1, 0.5, 0.9))
+        @test all(
+            isapprox(eq_d.rzphi_rsquared(pt), eq_i.rzphi_rsquared(pt); rtol=1e-10) &&
+            isapprox(eq_d.rzphi_jac(pt), eq_i.rzphi_jac(pt); rtol=1e-10) for pt in ((0.1, 0.0), (0.5, 0.3), (0.9, 0.7))
+        )
+
+        # The kept flux map is normalized to the equilibrium's LCFS flux: 0 there and psio at the axis
+        fmap = eq_d.flux_map
+        @test fmap.R == gin.psi_xs && fmap.Z == gin.psi_ys
+        @test fmap.psio ≈ eq_d.psio rtol = 1e-12
+        @test fmap.psi ≈ ing.psio .- psi_map atol = 1e-12 * eq_d.psio   # the test dd has ψ = 0 at the axis, psio at the LCFS
+        @test fmap.F_edge == abs(ing.sq_fs[end, 1])
+        @test eq_i.flux_map === nothing
+
+        # Field and current signs are kept (the i-file states neither)
+        @test (eq_d.params.bt_sign, eq_d.params.ip_sign) == (1, 1)
+        eq_neg = PlasmaEquilibrium(imas_dd(; sign=-1); kw...)
+        @test (eq_neg.params.bt_sign, eq_neg.params.ip_sign) == (-1, -1)
+        @test eq_neg.profiles.q_spline(0.5) == eq_d.profiles.q_spline(0.5)
+
+        # The inverse grid alone; imas_use_inverse=false forms the equilibrium from the map, normalized to psi_boundary
+        @test PlasmaEquilibrium(imas_dd(; rectangular=false); kw...).ingest isa Equilibrium.InverseIngest
+        eq_r = PlasmaEquilibrium(imas_dd(); kw..., imas_use_inverse=false, psihigh=0.9)
+        @test eq_r.ingest isa Equilibrium.DirectIngest && eq_r.flux_map !== nothing
+        @test eq_r.psio ≈ ing.psio * ing.sq_xs[end] rtol = 1e-12
+        @test_throws "imas_use_inverse = false" PlasmaEquilibrium(imas_dd(; rectangular=false); kw..., imas_use_inverse=false)
+
+        # Both parts survive a re-form and the gpec.h5 snapshot
+        nodes = collect(range(0.01, 0.98; length=33))
+        reformed = Equilibrium.reform(eq_d, nodes)
+        @test reformed.ingest === eq_d.ingest && reformed.rzphi_xs == nodes && reformed.flux_map.psi == fmap.psi
+        mktempdir() do dir
+            h5path = joinpath(dir, "snapshot.h5")
+            h5open(f -> GeneralizedPerturbedEquilibrium.ForceFreeStates.save_equilibrium_ingest!(f, eq_d), h5path, "w")
+            restored = h5open(GeneralizedPerturbedEquilibrium.read_equilibrium_ingest, h5path, "r")
+            @test restored isa Equilibrium.CombinedIngest
+            @test all(getfield(restored.inverse, f) == getfield(eq_d.ingest.inverse, f) for f in fieldnames(Equilibrium.InverseIngest))
+            @test all(getfield(restored.direct, f) == getfield(eq_d.ingest.direct, f) for f in fieldnames(Equilibrium.DirectIngest))
+        end
+
+        # Deck and API reach the same equilibrium
+        mktempdir() do dir
+            write(
+                joinpath(dir, "gpec.toml"),
+                "[Equilibrium]\neq_type = \"imas\"\njac_type = \"hamada\"\n" *
+                "grid_type = \"core_edge_packed\"\nmpsi = 64\npsilow = 0.01\npsihigh = 0.98\n"
+            )
+            dd = imas_dd()
+            _, eq_config, additional_input = GeneralizedPerturbedEquilibrium.build_inputs_from_toml(dir; dd=dd)
+            @test additional_input === dd
+            eq_deck = PlasmaEquilibrium(eq_config, additional_input)
+            @test eq_deck.rzphi_xs == eq_d.rzphi_xs
+            @test map(eq_deck.profiles.q_spline, eq_d.rzphi_xs) == map(eq_d.profiles.q_spline, eq_d.rzphi_xs)
+        end
+
+        # Kinetic profiles from core_profiles: thermal densities, the hydrogenic main ion, the densest other ion as the
+        # impurity, and the E × B rotation per radian of ψ along ζ
+        function with_core_profiles!(dd; ip=1.0)
+            dd.equilibrium.time_slice[1].global_quantities.ip = ip
+            resize!(dd.core_profiles.profiles_1d, 1.0; wipe=true)
+            cp = dd.core_profiles.profiles_1d[1]
+            cp.time = 1.0
+            x = collect(range(0, 0.99; length=21))
+            cp.grid.rho_tor_norm = sqrt.(x ./ 0.99)   # IMASdd needs the coordinate first
+            cp.grid.psi = 2π * ing.psio .* x
+            cp.electrons.density_thermal = 1e20 .* (1 .- 0.5 .* x)
+            cp.electrons.temperature = 2e3 .* (1 .- x)
+            cp.zeff = fill(1.8, 21)
+            cp.rotation_frequency_tor_sonic = 1e3 .* (1 .- x)
+            resize!(cp.ion, 2)
+            d, c = cp.ion[1], cp.ion[2]
+            resize!(d.element, 1)
+            d.element[1].z_n, d.element[1].a, d.label = 1.0, 2.0, "D"
+            d.density = 0.9e20 .* (1 .- 0.5 .* x)
+            d.density_fast = fill(0.1e20, 21)   # no density_thermal: thermal is density - density_fast
+            d.temperature = 1.5e3 .* (1 .- x)
+            d.rotation_frequency_tor = 2e3 .* (1 .- x)
+            resize!(c.element, 1)
+            c.element[1].z_n, c.element[1].a, c.z_ion, c.label = 6.0, 12.0, 6.0, "C"
+            c.density_thermal = fill(1e18, 21)
+            return dd, x
+        end
+        dd, x = with_core_profiles!(imas_dd())
+        kin = PlasmaEquilibrium(dd; kw...).kinetic
+        @test kin.psi ≈ x atol = 1e-12                       # the equilibrium's ψ_N (normalized to the LCFS)
+        @test kin.n_i ≈ 0.9e20 .* (1 .- 0.5 .* x) .- 0.1e20
+        @test kin.T_i ≈ 1.5e3 .* (1 .- x) && kin.T_e ≈ 2e3 .* (1 .- x) && kin.zeff == fill(1.8, 21)
+        @test kin.ion_species == [Equilibrium.IonSpecies(; z=1, m=2, fraction=1.0)]
+        @test (kin.impurity_charge, kin.impurity_mass) == (6, 12)
+        @test kin.omega_E ≈ -1e3 .* (1 .- x)              # helicity +1: ζ against the machine φ
+        @test kin.omega_tor ≈ -2e3 .* (1 .- x)
+        # The opposite plasma current reverses the helicity, so the rotation along ζ
+        @test PlasmaEquilibrium(first(with_core_profiles!(imas_dd(); ip=-1.0)); kw...).kinetic.omega_E ≈ 1e3 .* (1 .- x)
+        # The deck's composition overrides the dd's
+        deck_species = [Equilibrium.IonSpecies(; z=1, m=1, fraction=1.0)]
+        @test PlasmaEquilibrium(dd; kw..., ion_species=deck_species).kinetic.ion_species == deck_species
+        # A lumped main ion (eg. FUSE's DT, a ≈ 2.515) is rounded, with a warning
+        dd_dt, _ = with_core_profiles!(imas_dd())
+        dd_dt.core_profiles.profiles_1d[1].ion[1].element[1].a = 2.515
+        kin_dt = @test_logs (:warn, r"non-integer mass") match_mode = :any PlasmaEquilibrium(dd_dt; kw...).kinetic
+        @test kin_dt.ion_species[1].m == 3
+        @test PlasmaEquilibrium(imas_dd(); kw...).kinetic === nothing   # no core_profiles
+
+        # psi_norm is required with an inverse grid, and must match it
+        dd = imas_dd()
+        dd.equilibrium.time_slice[1].profiles_1d.psi_norm = 0.5 .* ing.sq_xs
+        @test_throws ErrorException PlasmaEquilibrium(dd; kw...)
     end
 
     # Test 4: write_imas — single n, correct metadata and energy_perturbed

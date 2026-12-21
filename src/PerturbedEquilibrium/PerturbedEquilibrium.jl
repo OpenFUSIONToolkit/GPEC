@@ -86,6 +86,7 @@ function plasma_response(ffs::ForceFreeStatesResult; compute_singular_coupling::
 
     if ForceFreeStates.require_solution(ffs, "plasma response calculation")
         build_response_operators!(resp; verbose)
+        resp.geometric_matrices = ForceFreeStates.build_kinetic_metric_matrices(ffs.equil, ffs, ffs.metric)
         if compute_singular_coupling
             build_coupling_operators!(resp; verbose)
             build_dominant_coupling!(resp; verbose)

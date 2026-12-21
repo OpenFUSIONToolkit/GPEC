@@ -522,7 +522,7 @@ function kinetic_torque(pe::PerturbedEquilibrium.PerturbedEquilibriumState, ctrl
     axis_psi_c = axis_validity_boundary(ctrl, species, kinetic_profiles, equil, Float64[sng.psifac for sng in ffs.surfaces])
 
     kf_intr = KineticForcesInternal(equil; verbose)
-    set_perturbation_data!(kf_intr, pe, ffs, equil, ffs.metric)
+    set_perturbation_data!(kf_intr, pe)
     fb = ffs.free_boundary
     ffs.wall_settings === nothing || fb === nothing || (kf_intr.vacuum_wall = fb.wall_pts[:, [1, 3]])
     if ctrl.alpha

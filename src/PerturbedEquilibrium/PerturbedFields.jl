@@ -148,39 +148,21 @@ end
 struct _EquilibriumSource <: _FieldSource
     equil::Equilibrium.PlasmaEquilibrium
     psilim::Float64
-    psi::Base.RefValue{Any}
-end
-_EquilibriumSource(equil::Equilibrium.PlasmaEquilibrium, psilim::Float64) =
-    _EquilibriumSource(equil, psilim, Ref{Any}(missing))
-
-# Direct-equilibrium ψ(R, Z) interpolant (ψ_axis − ψ positive inside, Wb/rad), renormalized to equil.psio at (ro, zo)
-function _try_psi_rz(equil::Equilibrium.PlasmaEquilibrium)
-    ing = equil.ingest
-    input =
-        ing isa Equilibrium.DirectIngest ? Equilibrium.build_direct_from_ingest(equil.config, ing) :
-        equil.analytic !== nothing ? Base.CoreLogging.with_logger(() -> Equilibrium.run_input(equil.config, equil.analytic), Base.CoreLogging.NullLogger()) : nothing
-    input isa Equilibrium.DirectRunInput || return nothing
-    scaled = input.psi_in.nodal_derivs.partials[1, :, :] .* (equil.psio / input.psi_in((equil.ro, equil.zo)))
-    spl = cubic_interp((input.psi_in_xs, input.psi_in_ys), scaled; extrap=ExtendExtrap())
-    value_gradient(spl, (equil.ro, equil.zo))
-    return spl
 end
 
 # Equilibrium field B₀ = −ip_sign·B_map so machine toroidal field is bt_sign·|F|/R (ϕ = −helicity·φ)
 function _evaluate_source(s::_EquilibriumSource, R, Z, region, targets)
-    psi = lock(() -> s.psi[] === missing ? (s.psi[] = _try_psi_rz(s.equil)) : s.psi[], _FIELD_OPS_LOCK)
+    equil, psi = s.equil, s.equil.flux_map
     psi === nothing && throw(ArgumentError("the equilibrium field needs ψ(R, Z): a g-file, IMAS or direct analytic equilibrium"))
-    return _eval_equilibrium_field(s.equil, s.psilim, psi, R, Z, region)
-end
-
-function _eval_equilibrium_field(equil::Equilibrium.PlasmaEquilibrium, psilim::Float64, psi, R, Z, region)
-    # Hold F(ψ) at F(psilim) outside the control surface (continuous across psilim, matching Fortran eqbrzphi).
-    sgn, F_lim = -equil.params.ip_sign, equil.profiles.F_spline(psilim)
+    # Outside the control surface F takes its vacuum value R·|B_φ| at the plasma boundary.
+    sgn, F_out = -equil.params.ip_sign, 2π * psi.F_edge
     B_R, B_ϕ, B_Z = zeros(ComplexF64, length(R)), zeros(ComplexF64, length(R)), zeros(ComplexF64, length(R))
     Utilities.@gpec_threads for i in eachindex(R)
-        ri = Float64(R[i])
-        val, (ψ_R, ψ_Z) = value_gradient(psi, (ri, Float64(Z[i])))
-        Fv = region[i] == 0 ? equil.profiles.F_spline(clamp(1.0 - val / equil.psio, 0.0, psilim)) : F_lim
+        ri, zi = Float64(R[i]), Float64(Z[i])
+        # No extrapolation of a tabulated ψ(R, Z): B₀ is undefined off its grid.
+        Equilibrium.covers(psi, ri, zi) || (B_R[i] = B_Z[i] = B_ϕ[i] = NaN; continue)
+        val, (ψ_R, ψ_Z) = value_gradient(psi, (ri, zi))
+        Fv = region[i] == 0 ? equil.profiles.F_spline(clamp(1.0 - val / psi.psio, 0.0, s.psilim)) : F_out
         B_R[i], B_Z[i], B_ϕ[i] = sgn * ψ_Z / ri, -sgn * ψ_R / ri, (sgn * Fv) / (2π * ri)
     end
     return [0 => (B_R, B_ϕ, B_Z)]
@@ -389,7 +371,8 @@ end
     equilibrium_field(equil; psilim=equil.rzphi_xs[end], mtheta=512) -> MagneticField
     equilibrium_field(ffs; mtheta=mtheta_vacuum) -> MagneticField
 
-Axisymmetric equilibrium field `B₀` from direct `ψ(R, Z)` and `F(ψ)` (`F(psilim)` outside the control surface).
+Axisymmetric equilibrium field `B₀` from direct `ψ(R, Z)` and `F(ψ)` (its boundary value outside the control surface).
+A tabulated `ψ(R, Z)` (g-file, IMAS) is not extrapolated: points outside its grid return `NaN`.
 """
 function equilibrium_field(equil::Equilibrium.PlasmaEquilibrium; psilim::Float64=equil.rzphi_xs[end], mtheta::Int=512)
     mtheta > 0 || throw(ArgumentError("mtheta must be > 0"))
@@ -652,7 +635,9 @@ function save_to_hdf5(parent::Union{HDF5.File,HDF5.Group}, δB::PerturbedField; 
     end
 
     Utilities.HDF5Annotations.annotate!(parent, PERTURBED_FIELDS_H5_ANNOTATIONS)
-    recorded_parts = _is_replayable_coil(δB) ? parts : filter(p -> p in (:plasma, :equilibrium), parts)
+    # Without a coil part the total is the plasma part outside, so the deck reproduces it; a coil sum built in a script is not in the deck.
+    replayed = δB.coil === nothing ? (:plasma, :total, :equilibrium) : (:plasma, :equilibrium)
+    recorded_parts = _is_replayable_coil(δB) ? parts : filter(in(replayed), parts)
     isempty(recorded_parts) && (recorded_parts = [:plasma])
     section = Dict{String,Any}("mtheta" => δB.plasma.mtheta, "parts" => String.(recorded_parts), "nR" => nR, "nZ" => nZ,
         "R_range" => [first(grid.axes[1]), last(grid.axes[1])], "Z_range" => [first(grid.axes[2]), last(grid.axes[2])],

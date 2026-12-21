@@ -60,6 +60,7 @@ const TEST_SUITES = [
     "runtests_multiion.jl" => "core",
     "runtests_fullruns.jl" => "api",
     "runtests_torque_response.jl" => "api",
+    "runtests_energy_decomposition.jl" => "api",
     "runtests_coils.jl" => "api",
     "runtests_magnetic_material.jl" => "api",
     "runtests_thincurr.jl" => "api",

@@ -81,7 +81,6 @@ using .ForcingTerms: ForcingField
 using .PerturbedEquilibrium: plasma_response, perturbed_equilibrium, PlasmaResponse, PerturbedEquilibriumState, PerturbedField,
     MagneticField, FieldTargets, perturbed_field, resonant_fields, equilibrium_field, harmonics, field_grid, field_points,
     read_perturbed_field
-import DelimitedFiles: readdlm, writedlm
 using .KineticForces: kinetic_torque, KineticForcesControl, KineticForcesResult
 using .ErrorFields: error_fields, ErrorFieldsResult
 # The plots and `available_plots`, so one `using` reaches every figure.
@@ -225,8 +224,7 @@ function main_from_inputs(
         pf = deck.perturbed_fields
         perturbed_field = _timed_stage(runtimes, "perturbed_fields", "Perturbed Fields") do
             δB = PerturbedEquilibrium.perturbed_field(pe; singular_surfaces=pf.singular_surfaces, pf.operators...)
-            points = pf.points === nothing ? nothing : field_points(pf.points...)
-            save_to_hdf5(output_file, δB; grid=field_grid(δB; pf.grid...), points, pf.parts, singular_surfaces=pf.singular_surfaces)
+            save_to_hdf5(output_file, δB; grid=field_grid(δB; pf.grid...), pf.points, pf.parts, singular_surfaces=pf.singular_surfaces)
             δB
         end
     end

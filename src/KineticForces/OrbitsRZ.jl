@@ -6,15 +6,15 @@ equilibrium instead of the flux-coordinate tables, which are singular on the sep
 and φ the geometric toroidal angle of `Orbits.jl`, B = s psio ∇φ×∇ψ_N + F∇φ, so P_φ = m v∥ F/B − Z e s psio ψ_N is
 the same constant. F is the vacuum F(1) outside the last closed flux surface.
 
-This field has F > 0 and the poloidal sign that makes q > 0, so it is the machine field with B_φ flipped when
-bt_sign < 0 and with the poloidal field flipped when ip_sign < 0. Flipping the poloidal field alone is a
-mirror image of the machine (φ → −φ), whose orbits trace the same (R, Z) paths in the same direction. Flipping B_φ
-alone is that mirror image with time reversed (B → −B), whose orbits trace the same paths backwards. So when
-bt_sign < 0 the machine's particle runs each orbit in the opposite direction: closed orbits, and so the torque, are
-unchanged, but a lost orbit leaves through its other end, which [`machine_orbit_end`](@ref) follows. The pitch sign σ
-is v∥ along this field's B, which is the machine's σ times bt_sign·ip_sign, so totals over both signs of σ are the
-machine's for any f₀ even in σ (Maxwellian, isotropic slowing-down). The potential Φ(ψ_N) comes from ω_E as given,
-in the same frame as the ω_E of the surface-local resonance.
+This field has F > 0 and the poloidal sign s of the internal coordinates, so it is the machine field with B_φ multiplied
+by bt_sign and the poloidal field by ip_sign·s (the machine's I_p is along +φ when ip_sign > 0, this field's along s).
+Flipping the poloidal field alone is a mirror image of the machine (φ → −φ), whose orbits trace the same (R, Z) paths in
+the same direction. Flipping B_φ alone is that mirror image with time reversed (B → −B), whose orbits trace the same
+paths backwards. So when bt_sign < 0 the machine's particle runs each orbit in the opposite direction: closed orbits,
+and so the torque, are unchanged, but a lost orbit leaves through its other end, which [`machine_orbit_end`](@ref)
+follows. The pitch sign σ is v∥ along this field's B, which is the machine's σ times bt_sign·ip_sign·s, so totals over
+both signs of σ are the machine's for any f₀ even in σ (Maxwellian, isotropic slowing-down). The potential Φ(ψ_N) comes
+from ω_E as given, in the same frame as the ω_E of the surface-local resonance.
 """
 
 # Points per integration step at which the wall, box and section events are checked.
@@ -27,7 +27,8 @@ Equilibrium field for guiding-center orbits in (R, Z), from ψ(R, Z) of a direct
 
 ## Fields
 
-  - `psi`: ψ(R, Z) = ψ_axis − ψ in Wb/rad (`Equilibrium.psi_rz`), ψ_N = 1 − ψ/psio
+  - `psi`: ψ(R, Z) in Wb/rad, `psio` at the axis and zero on the boundary, so ψ_N = 1 − ψ/psio (the interpolant of
+    the equilibrium's `flux_map`)
   - `F`, `dFdpsi`: R B_φ in T·m and its ψ_N derivative, used inside the last closed flux surface
   - `F_edge`: F on the last closed flux surface, the vacuum value outside it
   - `zlcfs`: Z extent of the last closed flux surface; a point is inside it when ψ_N ≤ 1 within this extent, which
@@ -68,8 +69,9 @@ The (R, Z) field of `equil` with the sign, axis field and potential of the flux-
 pushers integrate the same orbit. `wall` is an (R, Z) contour, one point per row, or `nothing`.
 """
 function cylindrical_orbit_field(equil, g::GuidingCenterField; wall=nothing)
-    psi = Equilibrium.psi_rz(equil)
-    xs, ys = psi.grids
+    fmap = equil.flux_map
+    fmap === nothing && throw(ArgumentError("orbits in (R, Z) need the equilibrium's flux map, which an inverse source alone lacks"))
+    psi, xs, ys = fmap.interp, fmap.R, fmap.Z
     ing = equil.ingest
     zlcfs = ing isa Equilibrium.DirectIngest && size(ing.boundary_rz, 1) > 2 ? extrema(ing.boundary_rz[:, 2]) : (-Inf, Inf)
     psi_phi = Float64(last(equil.rzphi_xs))
