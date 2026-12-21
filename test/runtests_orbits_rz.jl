@@ -1,4 +1,5 @@
 using TOML
+using Printf
 using Roots
 using FastInterpolations
 
@@ -321,19 +322,38 @@ using FastInterpolations
             @test isfinite(r.net_torque) && r.net_torque != r.torque
             @test sum(r.strikes[:, 4]) ≈ c.wall rtol = 1e-12
             @test all(abs(wall(row[1:2])) < 1e-8 for row in eachrow(r.strikes))
-            # The torque is the integral of its density, counter to the plasma current (I_p along +φ when s > 0),
-            # and P_φ conservation, the error of the identity, holds along every lost orbit.
+            # The torque is the integral of its density, counter to the plasma current in the laboratory, and P_φ
+            # conservation, the error of the identity, holds along every lost orbit.
             Δ = diff(r.psi)
             @test abs(sum(Δ .* r.torque_density[2:end]) - r.torque) <= Δ[1] * abs(r.torque_density[end]) * (1 + 1e-12)
-            @test sign(r.torque) == -sign(dc.s)
+            @test sign(r.torque) == -dequil.params.ip_sign
             @test r.pphi_error < 1e-6
-            @test r.torque ≈ -chrg * dc.s * dc.psio * sum((1 - row[3]) * row[4] for row in eachrow(r.strikes)) rtol = 1e-12
+            @test r.torque ≈ -dequil.params.ip_sign * chrg * dc.s * dc.psio * sum((1 - row[3]) * row[4] for row in eachrow(r.strikes)) rtol = 1e-12
             # A wall placed outside every orbit loses nothing.
             far = KF.cylindrical_orbit_field(dequil, dg; wall=[0.2 -3.0; 4.0 -3.0; 4.0 3.0; 0.2 3.0])
             rfar = KF.first_orbit_loss(far, ψ -> 1.0; energy=80keV, mass, chrg, nR=8, nZ=12, nxi=4)
             @test rfar.counts.wall == 0
             @test rfar.torque == 0
             @test rfar.flr.loss == 0
+            # Reversing I_p alone mirrors the machine (φ → −φ): the same births strike at the same points, and every
+            # toroidal torque and angular momentum reverses.
+            gfile = joinpath(dir, ddeck["Equilibrium"]["eq_filename"])
+            flipped = tempname() * ".geqdsk"
+            lines = readlines(gfile)
+            lines[4] = @sprintf("%16.9E", -parse(Float64, strip(lines[4][1:16]))) * lines[4][17:end]
+            write(flipped, join(lines, "\n") * "\n")
+            fdeck = deepcopy(ddeck)
+            fdeck["Equilibrium"]["eq_filename"] = flipped
+            nequil = GPEC.Equilibrium.PlasmaEquilibrium(GPEC.equilibrium_config(fdeck, dir), GPEC.analytic_config(fdeck))
+            @test nequil.params.ip_sign == -dequil.params.ip_sign && nequil.params.bt_sign == dequil.params.bt_sign
+            nc = KF.cylindrical_orbit_field(nequil, KF.guiding_center_field(nequil); wall=lim)
+            rp = KF.first_orbit_loss(dc, ψ -> 1.0; energy=80keV, mass, chrg, nR=8, nZ=12, nxi=4)
+            rn = KF.first_orbit_loss(nc, ψ -> 1.0; energy=80keV, mass, chrg, nR=8, nZ=12, nxi=4)
+            @test rp.counts.wall > 0
+            @test rn.counts == rp.counts && rn.strikes ≈ rp.strikes
+            @test rn.torque ≈ -rp.torque && rn.net_torque ≈ -rp.net_torque && rn.flr.net_torque ≈ -rp.flr.net_torque
+            @test rn.torque_density ≈ -rp.torque_density
+            rm(flipped)
         end
     end
     @testset "switch surface keeps rational surfaces out of the Eulerian zone" begin

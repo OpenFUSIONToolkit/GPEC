@@ -38,6 +38,8 @@ Equilibrium field for guiding-center orbits in (R, Z), from ψ(R, Z) of a direct
   - `s`, `psio`, `bo`, `ro`, `zo`: sign in B^θ = s psio/𝒥, flux per radian, axis field, magnetic axis
   - `q`: safety factor q(ψ_N), for the field-line advance of a passing orbit
   - `time_reversed`: whether the machine's particles run the orbits of this field backwards (bt_sign < 0)
+  - `ip_sign`: sign of the machine's plasma current; this field's poloidal field is the machine's times `ip_sign`, so a
+    toroidal component in this field times `ip_sign` is the laboratory component along +φ
 """
 struct CylindricalOrbitField{P,S,D,Q,W,QS}
     psi::P
@@ -56,6 +58,7 @@ struct CylindricalOrbitField{P,S,D,Q,W,QS}
     zo::Float64
     q::QS
     time_reversed::Bool
+    ip_sign::Int
 end
 
 """
@@ -72,7 +75,8 @@ function cylindrical_orbit_field(equil, g::GuidingCenterField; wall=nothing)
     psi_phi = Float64(last(equil.rzphi_xs))
     q = equil.profiles.q_spline
     return CylindricalOrbitField(psi, g.F, g.dFdpsi, g.F(1.0), zlcfs, g.phi, psi_phi, wall === nothing ? nothing : WallPolygon(wall),
-        (first(xs), last(xs), first(ys), last(ys)), g.s, g.psio, g.bo, g.ro, equil.zo, q, equil.params.bt_sign < 0)
+        (first(xs), last(xs), first(ys), last(ys)), g.s, g.psio, g.bo, g.ro, equil.zo, q, equil.params.bt_sign < 0,
+        equil.params.ip_sign)
 end
 
 """

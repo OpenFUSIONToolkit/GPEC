@@ -11,6 +11,11 @@ current inside the last closed flux surface acts on the plasma (Helander, Akers 
 ions. An isotropic source injects no net angular momentum, but the lost ions are selected by pitch, so the net torque of
 the source on the plasma, minus the angular momentum the lost ions carry across the LCFS, differs from it by the birth
 angular momentum of the lost ions; both are reported.
+
+These relations hold in the orbit field, whose poloidal field is the machine's times ip_sign (see
+[`CylindricalOrbitField`](@ref)). The torques and angular momenta are reported in the laboratory, along +φ counter-clockwise
+viewed from above, so each is multiplied by ip_sign: the poloidal field enters the return-current torque, and the
+angular momentum m v∥ R B_φ/B takes bt_sign from B_φ and bt_sign·ip_sign from the pitch sign.
 """
 
 """
@@ -23,8 +28,8 @@ Prompt loss of a source of ions born isotropically at one energy, and its torque
   - `psi`: ψ_N nodes of the profiles
   - `birth_rate`: births per second inside each node, cumulative from the axis
   - `loss_rate`: births per second inside each node on orbits that strike the wall, cumulative (Γ above)
-  - `torque_density`: dT/dψ_N in N·m along +φ, the toroidal angle of right-handed (R, φ, Z)
-  - `torque`: total return-current torque in N·m on the plasma, along +φ
+  - `torque_density`: dT/dψ_N in N·m along the laboratory +φ (counter-clockwise viewed from above)
+  - `torque`: total return-current torque in N·m on the plasma, along the laboratory +φ
   - `net_torque`: `torque` minus the birth angular momentum per second of the lost ions, the torque of the whole source
   - `counts`: births per second by orbit outcome, `(; confined, wall, box, unclosed)`; `box` leaves the ψ grid and
     `unclosed` neither closes nor strikes within the time limit, so both are counted and carry no torque
@@ -88,7 +93,7 @@ function first_orbit_loss(c::CylindricalOrbitField, source; energy::Real, mass::
         f = cylindrical_field(c, R, Z)
         ξ = ξs[k]
         lam = (1 - ξ^2) * c.bo / f.B
-        Lbirth[jj] = mass * v * ξ * f.F / f.B
+        Lbirth[jj] = c.ip_sign * mass * v * ξ * f.F / f.B
         o = guiding_center_orbit_rz(c, R, Z, lam, energy, sign(ξ); mass, chrg, rtol, tau_max)
         if o === nothing
             outcome[jj] = :unclosed
@@ -113,7 +118,7 @@ function first_orbit_loss(c::CylindricalOrbitField, source; energy::Real, mass::
     counts = Dict(:confined => 0.0, :wall => 0.0, :box => 0.0, :unclosed => 0.0)
     rows = NTuple{4,Float64}[]
     crossing, lost_L = 0.0, 0.0
-    qs = -chrg * c.s * c.psio
+    qs = -c.ip_sign * chrg * c.s * c.psio
     flr_loss, flr_torque, flr_L = 0.0, 0.0, 0.0
     for (jj, (b, k)) in enumerate(jobs)
         _, _, ψb, wb = births[b]
