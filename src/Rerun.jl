@@ -31,9 +31,10 @@ end
 # Positional reconstruction in `fieldnames(T)` order. A file without a sign field predates it and was a positive run, and
 # one without the boundary or limiter contour predates those and carries empty ones.
 function _read_ingest_fields(group, T)
-    field(f) = haskey(group, String(f)) ? read(group, String(f)) :
-               f in (:bt_sign, :ip_sign) ? 1 :
-               f in (:boundary_rz, :limiter_rz) ? zeros(0, 2) : error("missing equilibrium ingest field $f in gpec.h5")
+    field(f) =
+        haskey(group, String(f)) ? read(group, String(f)) :
+        f in (:bt_sign, :ip_sign) ? 1 :
+        f in (:boundary_rz, :limiter_rz) ? zeros(0, 2) : error("missing equilibrium ingest field $f in gpec.h5")
     return T((field(f) for f in fieldnames(T))...)
 end
 
