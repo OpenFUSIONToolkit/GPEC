@@ -44,7 +44,7 @@ A `[Match]` section matches the inner layer to its Δ′ and replaces them with 
 
 ## Numerical notes
 
-- The radial grid is packed toward the rational surfaces and the edge, and the banded system is factorized by a Hermitian Cholesky decomposition, falling back to a Jacobi-scaled LU when the band is not Hermitian positive definite; the factorization used is recorded as `solver`.
+- The radial grid is packed toward the rational surfaces and the edge, and the banded system is factorized by a Hermitian Cholesky decomposition, falling back to a Jacobi-scaled LU when the band is not Hermitian positive definite; the factorization used is recorded as `solver`. With `axis_init = "variational"` (the default), the regular core-cap stiffness ``W_\mathrm{cap}`` replaces the fixed Dirichlet pin at the innermost node while preserving the Hermitian Cholesky factorization.
 - The singular cells make the solution insensitive to the resolution at the rational surfaces, so convergence is set by the smooth part of the grid (`nx`).
 
 ## API reference

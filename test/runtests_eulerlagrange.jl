@@ -547,50 +547,159 @@ end
         @test length(odet.unorm0) == numpert_total
     end
 
-    @testset "axis start defaults to the fixed initialization" begin
+    @testset "variational axis core cap and P = 0 fallback" begin
         FFS = GeneralizedPerturbedEquilibrium.ForceFreeStates
         ex = joinpath(@__DIR__, "test_data", "regression_solovev_ideal_example")
         inputs = TOML.parsefile(joinpath(ex, "gpec.toml"))
-        function axis_state(psilow; kwargs...)
-            eq_inputs = copy(inputs["Equilibrium"])
-            eq_inputs["psilow"] = psilow
-            eq_config = GeneralizedPerturbedEquilibrium.equilibrium_config(merge(inputs, Dict{String,Any}("Equilibrium" => eq_inputs)), ex)
-            equil = GeneralizedPerturbedEquilibrium.Equilibrium.PlasmaEquilibrium(eq_config, GeneralizedPerturbedEquilibrium.analytic_config(inputs))
+        eq_cache = Dict{Tuple{Float64,Float64},GeneralizedPerturbedEquilibrium.Equilibrium.PlasmaEquilibrium}()
+        function get_equil(psilow; q0=inputs["Solovev"]["q0"])
+            key = (Float64(psilow), Float64(q0))
+            return get!(eq_cache, key) do
+                eq_inputs = copy(inputs["Equilibrium"])
+                eq_inputs["psilow"] = key[1]
+                sol_inputs = copy(inputs["Solovev"])
+                sol_inputs["q0"] = key[2]
+                merged = merge(inputs, Dict{String,Any}("Equilibrium" => eq_inputs, "Solovev" => sol_inputs))
+                eq_config = GeneralizedPerturbedEquilibrium.equilibrium_config(merged, ex)
+                GeneralizedPerturbedEquilibrium.Equilibrium.PlasmaEquilibrium(eq_config, GeneralizedPerturbedEquilibrium.analytic_config(merged))
+            end
+        end
+        function axis_state(psilow; q0=inputs["Solovev"]["q0"], kwargs...)
+            eq_loc = get_equil(psilow; q0=q0)
             deck = deepcopy(inputs)
             merge!(deck["ForceFreeStates"], Dict{String,Any}(String(k) => v for (k, v) in kwargs))
-            ctrl = GeneralizedPerturbedEquilibrium.force_balance_control(deck, ex)
-            intr = FFS.ForceFreeStatesInternal()
-            intr.nlow = ctrl.nn_low
-            intr.nhigh = ctrl.nn_high
-            intr.npert = 1
-            FFS.sing_lim!(intr, ctrl, equil)
-            FFS.sing_find!(intr, equil)
-            intr.mlow = min(intr.nlow * equil.params.qmin, 0) - 4 - ctrl.delta_mlow
-            intr.mhigh = trunc(Int, intr.nhigh * equil.params.qmax) + ctrl.delta_mhigh
-            intr.mpert = intr.mhigh - intr.mlow + 1
-            intr.numpert_total = intr.mpert * intr.npert
-            mats = FFS.build_matrix_splines(equil, intr, FFS.make_metric(equil, intr.mpert))
-            odet = FFS.OdeState(intr.numpert_total, ctrl.algorithm.numsteps_init, ctrl.algorithm.numunorms_init, intr.msing)
-            return odet, ctrl, mats, equil, intr
+            ctrl_loc = GeneralizedPerturbedEquilibrium.force_balance_control(deck, ex)
+            intr_loc = FFS.resolve_mode_space!(FFS.ForceFreeStatesInternal(), ctrl_loc)
+            _, mats_loc, _, _ = FFS.prepare_force_free_states!(intr_loc, ctrl_loc, eq_loc)
+            odet_loc = FFS.OdeState(intr_loc.numpert_total, ctrl_loc.algorithm.numsteps_init, ctrl_loc.algorithm.numunorms_init, intr_loc.msing)
+            return odet_loc, ctrl_loc, mats_loc, eq_loc, intr_loc
         end
-        # The default threshold is 0: near the axis the fixed start is used, with no warning.
+
+        # Default uses integrated P = 1 variational cap at axis_cap_psi = 3e-3 silently with Hermitian W_cap.
         odet, ctrl, mats, equil, intr = axis_state(1e-4)
-        @test ctrl.frobenius_psi_max == 0
+        @test ctrl.axis_init == "variational" && ctrl.axis_cap_psi == 3e-3
         @test_logs FFS.initialize_el_at_axis!(odet, ctrl, mats, equil.profiles, intr)
-        @test iszero(odet.u[:, :, 1]) && odet.u[:, :, 2] ≈ I
-        # A start above a positive threshold uses the fixed start, still with no warning.
-        odet, ctrl, mats, equil, intr = axis_state(0.3; frobenius_psi_max=0.01)
-        @test_logs FFS.initialize_el_at_axis!(odet, ctrl, mats, equil.profiles, intr)
-        @test iszero(odet.u[:, :, 1]) && odet.u[:, :, 2] ≈ I
-        # Raising the threshold to cover the start opts into the Frobenius start and warns.
-        odet, ctrl, mats, equil, intr = axis_state(0.3; frobenius_psi_max=0.5)
-        @test_logs (:warn, r"Frobenius axis start") FFS.initialize_el_at_axis!(odet, ctrl, mats, equil.profiles, intr)
-        @test odet.u[:, :, 2] ≈ I
-        @test any(!iszero, odet.u[:, :, 1])
-        # An explicit zero selects the fixed start silently even near the axis.
-        odet, ctrl, mats, equil, intr = axis_state(1e-4; frobenius_psi_max=0.0)
-        @test_logs FFS.initialize_el_at_axis!(odet, ctrl, mats, equil.profiles, intr)
-        @test iszero(odet.u[:, :, 1]) && odet.u[:, :, 2] ≈ I
+        @test odet.psifac == 3e-3 && any(!iszero, odet.u[:, :, 1])
+        W_cap = odet.u[:, :, 2] / odet.u[:, :, 1]
+        @test norm(W_cap - W_cap') / norm(W_cap) < 1e-12
+        @test norm(odet.u[:, :, 1]' * odet.u[:, :, 2] - odet.u[:, :, 2]' * odet.u[:, :, 1]) < 1e-13
+
+        # Closed-form sub-cap integral (including m = 0 scaling e_0 = 2, s_0 = -1) matches 64-pt Gauss-Legendre quadrature.
+        let psi_eq = equil.profiles.xs[1], mpert = intr.mpert, N = intr.numpert_total
+            L_buf, K_buf, G_buf = zeros(ComplexF64, N, N), zeros(ComplexF64, N, N), zeros(ComplexF64, N, N)
+            mats.ideal.F_spline_lower(vec(L_buf), psi_eq)
+            mats.ideal.K_spline(vec(K_buf), psi_eq)
+            mats.ideal.G_spline(vec(G_buf), psi_eq)
+            Fb, Kb, Kb_adj, Gb = (zeros(ComplexF64, mpert, mpert) for _ in 1:4)
+            FFS._extract_fkg_block!(Fb, Kb, Kb_adj, Gb, L_buf, K_buf, G_buf, intr.mlow, intr.nlow, equil.profiles.q_spline(psi_eq), 1:mpert)
+            e = [m == 0 ? 2 : abs(m) for m in intr.mlow:intr.mhigh]
+            s = [m == 0 ? -1 : 0 for m in intr.mlow:intr.mhigh]
+            gl_t, gl_w = FFS.gausslegendre(64)
+            alpha_eq = 2.0 * psi_eq
+            for P in (0, 1)
+                cap_sub = FFS.compute_axis_cap(mats, equil.profiles, intr, psi_eq; P=P)
+                K_bb, K_bi, K_ii = (zeros(ComplexF64, mpert, mpert) for _ in 1:3)
+                for iq in eachindex(gl_t)
+                    x, wx = 0.5 * (gl_t[iq] + 1.0), 0.5 * gl_w[iq]
+                    φ0, dφ0 = [x^ej for ej in e], [ej * x^(ej - 1) for ej in e]
+                    φ1, dφ1 = [φ0[j] * (1.0 - x^2) for j in 1:mpert], [(e[j] - (e[j] + 2) * x^2) * x^(e[j] - 1) for j in 1:mpert]
+                    for j in 1:mpert, i in 1:mpert
+                        cross = Int(s[i] != s[j])
+                        f_ij = Fb[i, j] * x^(1 + s[i] + s[j]) / alpha_eq
+                        k_ij, ka_ij = Kb[i, j] * x^(-cross), Kb_adj[i, j] * x^(-cross)
+                        g_ij = Gb[i, j] * alpha_eq * x^(-1 + cross)
+                        K_bb[i, j] += wx * (dφ0[i] * f_ij * dφ0[j] + dφ0[i] * k_ij * φ0[j] + φ0[i] * ka_ij * dφ0[j] + φ0[i] * g_ij * φ0[j])
+                        if P == 1
+                            K_bi[i, j] += wx * (dφ0[i] * f_ij * dφ1[j] + dφ0[i] * k_ij * φ1[j] + φ0[i] * ka_ij * dφ1[j] + φ0[i] * g_ij * φ1[j])
+                            K_ii[i, j] += wx * (dφ1[i] * f_ij * dφ1[j] + dφ1[i] * k_ij * φ1[j] + φ1[i] * ka_ij * dφ1[j] + φ1[i] * g_ij * φ1[j])
+                        end
+                    end
+                end
+                W_gl, _, _, _, _ = FFS._condense_block_cap!(K_bb, K_bi, K_ii, P, 1e-12)
+                @test cap_sub.W_cap ≈ W_gl rtol = 1e-13
+            end
+        end
+
+        # Coarse equilibrium grid (psilow >= axis_cap_psi) uses P = 0 regular cap without falling back to unit; warns past 0.05.
+        odet_c, ctrl_c, mats_c, equil_c, intr_c = axis_state(0.01)
+        @test_logs FFS.initialize_el_at_axis!(odet_c, ctrl_c, mats_c, equil_c.profiles, intr_c)
+        @test odet_c.psifac == 0.01 && any(!iszero, odet_c.u[:, :, 1])
+        odet_vc, ctrl_vc, mats_vc, equil_vc, intr_vc = axis_state(0.06)
+        @test_logs (:warn, r"using P = 0 regular power-law axis cap") FFS.initialize_el_at_axis!(odet_vc, ctrl_vc, mats_vc, equil_vc.profiles, intr_vc)
+        @test odet_vc.psifac == 0.06 && any(!iszero, odet_vc.u[:, :, 1])
+
+        # Indefinite or singular interior bubble block K_ii drops cleanly to P = 0 (W_cap = K_bb) and warns without pinning U₁.
+        let m = 4
+            K_bb = Matrix{ComplexF64}(Diagonal(ComplexF64[2.0, 3.0, 4.0, 5.0]))
+            K_bi = ComplexF64[0.2 * (i == j) for i in 1:m, j in 1:m]
+            for (K_ii, expected_nneg) in (
+                (Matrix{ComplexF64}(Diagonal(ComplexF64[-1.5, 2.0, 3.0, 4.0])), 1),
+                (Matrix{ComplexF64}(Diagonal(ComplexF64[0.0, 2.0, 3.0, 4.0])), 0)
+            )
+                W_fb, cneg, U1_fb, U2_fb, p0_fb = FFS._condense_block_cap!(copy(K_bb), copy(K_bi), copy(K_ii), 1, 1e-12)
+                @test p0_fb && cneg == expected_nneg && W_fb ≈ K_bb && U2_fb / U1_fb ≈ K_bb
+                @test norm(U1_fb' * U2_fb - U2_fb' * U1_fb) < 1e-14
+                cap_fb = FFS.AxisCapResult(W_fb, cneg, U1_fb, U2_fb, p0_fb, :none)
+                @test_logs (:warn, r"dropping to P = 0 regular power-law cap") FFS._warn_axis_cap(cap_fb, equil.profiles, 3e-3)
+            end
+        end
+
+        # Unexcised near-axis rational (q0 = 1.998 => q = 2 inside default axis_cap_psi = 3e-3) clamps ψ₀ silently;
+        # near-integer q0 = 2.0002 above 2 stays free-axis without false linear-extrapolation guards.
+        odet_r, ctrl_r, mats_r, equil_r, intr_r = axis_state(1e-4; q0=1.998)
+        first_standoff = intr_r.sing[1].psifac - ctrl_r.singfac_min / abs(intr_r.sing[1].n[1] * intr_r.sing[1].q1)
+        @test first_standoff < ctrl_r.axis_cap_psi
+        @test_logs FFS.initialize_el_at_axis!(odet_r, ctrl_r, mats_r, equil_r.profiles, intr_r)
+        @test 1e-4 < odet_r.psifac < first_standoff && any(!iszero, odet_r.u[:, :, 1])
+        @test length(FFS.chunk_el_integration_bounds(odet_r, ctrl_r, intr_r)) >= 2
+
+        odet_ni, ctrl_ni, mats_ni, equil_ni, intr_ni = axis_state(1e-4; q0=2.0002)
+        @test_logs FFS.initialize_el_at_axis!(odet_ni, ctrl_ni, mats_ni, equil_ni.profiles, intr_ni)
+        @test odet_ni.psifac == 3e-3 && any(!iszero, odet_ni.u[:, :, 1])
+
+        # Core excision via qlow > q_min warns and pins at intr.psilow whether or not an active rational lies below qlow.
+        for qlow_exc in (2.2, 1.98)
+            q0_exc = qlow_exc == 1.98 ? 1.95 : inputs["Solovev"]["q0"]
+            odet_q, ctrl_q, mats_q, equil_q, intr_q = axis_state(1e-4; q0=q0_exc, qlow=qlow_exc)
+            @test intr_q.psilow > equil_q.profiles.xs[1]
+            @test_logs (:warn, r"Variational axis start disabled") FFS.initialize_el_at_axis!(odet_q, ctrl_q, mats_q, equil_q.profiles, intr_q)
+            @test odet_q.psifac == intr_q.psilow && iszero(odet_q.u[:, :, 1]) && odet_q.u[:, :, 2] ≈ I
+        end
+
+        # axis_cap_psi exceeding psilim clamps cleanly inside the domain without invalid chunk bounds.
+        odet_lim, ctrl_lim, mats_lim, equil_lim, intr_lim = axis_state(1e-4; axis_cap_psi=0.5, truncate_at_rational_offset=false, qhigh=2.05)
+        @test intr_lim.psilim < ctrl_lim.axis_cap_psi
+        @test_logs (:warn, r"dropping to P = 0") FFS.initialize_el_at_axis!(odet_lim, ctrl_lim, mats_lim, equil_lim.profiles, intr_lim)
+        @test 1e-4 < odet_lim.psifac < intr_lim.psilim
+        @test !isempty(FFS.chunk_el_integration_bounds(odet_lim, ctrl_lim, intr_lim))
+
+        # Kinetic validity cutoff: clamps ψ₀ to axis_psi_c when 0 < ψ_low <= axis_psi_c < axis_cap_psi; warns and pins when axis_psi_c == 0.
+        let metric = FFS.make_metric(equil, intr.mpert)
+            ctrl_k = FFS.ForceFreeStatesControl(; algorithm=ctrl.algorithm, nn_low=1, nn_high=1, kinetic=FFS.TestKineticMatrices(; scale=1e-4))
+            intr_k = deepcopy(intr)
+            km_suppressed = FFS.evaluate_kinetic_matrices(ctrl_k, equil, mats, intr_k, metric; axis_validity_psi_c=1e-3)
+            mats_ksup = FFS.build_kinetic_matrix_splines(mats, equil, intr_k, metric, km_suppressed, 1.0)
+            odet_ksup = FFS.OdeState(intr_k.numpert_total, ctrl_k.algorithm.numsteps_init, ctrl_k.algorithm.numunorms_init, intr_k.msing)
+            @test_logs FFS.initialize_el_at_axis!(odet_ksup, ctrl_k, mats_ksup, equil.profiles, intr_k)
+            @test odet_ksup.psifac == 1e-3 && any(!iszero, odet_ksup.u[:, :, 1])
+
+            km_unsup = FFS.evaluate_kinetic_matrices(ctrl_k, equil, mats, intr_k, metric; axis_validity_psi_c=0.0)
+            mats_kunsup = FFS.build_kinetic_matrix_splines(mats, equil, intr_k, metric, km_unsup, 1.0)
+            odet_kunsup = FFS.OdeState(intr_k.numpert_total, ctrl_k.algorithm.numsteps_init, ctrl_k.algorithm.numunorms_init, intr_k.msing)
+            @test_logs (:warn, r"kinetic forces are not suppressed") FFS.initialize_el_at_axis!(odet_kunsup, ctrl_k, mats_kunsup, equil.profiles, intr_k)
+            @test odet_kunsup.psifac == 1e-4 && iszero(odet_kunsup.u[:, :, 1]) && odet_kunsup.u[:, :, 2] ≈ I
+        end
+
+        # Multi-n variational cap is strictly block-diagonal in n, and explicit unit start pins at ψ_low silently.
+        odet_mn, ctrl_mn, mats_mn, equil_mn, intr_mn = axis_state(1e-4; nn=[1, 2], truncate_at_rational_offset=false)
+        cap_mn = FFS.compute_axis_cap(mats_mn, equil_mn.profiles, intr_mn, 3e-3)
+        mp = intr_mn.mpert
+        @test iszero(cap_mn.W_cap[1:mp, (mp+1):(2*mp)]) && iszero(cap_mn.W_cap[(mp+1):(2*mp), 1:mp])
+        @test iszero(cap_mn.U1[1:mp, (mp+1):(2*mp)]) && iszero(cap_mn.U2[1:mp, (mp+1):(2*mp)])
+
+        odet, ctrl, mats_u, equil_u, intr_u = axis_state(1e-4; axis_init="unit")
+        @test_logs FFS.initialize_el_at_axis!(odet, ctrl, mats_u, equil_u.profiles, intr_u)
+        @test odet.psifac == 1e-4 && iszero(odet.u[:, :, 1]) && odet.u[:, :, 2] ≈ I
     end
 
     @testset "chunk_el_integration_bounds tests" begin

@@ -386,9 +386,13 @@ include("display_check.jl")
         @test_throws ArgumentError solve(equil, forward; nn=1, ffs_kwargs..., integrator="riccati")
         @test_throws ArgumentError solve(equil, riccati; nn=1, ffs_kwargs..., nchunks=8)
         @test_throws ErrorException solve(equil, forward; nn=1, ffs_kwargs..., nn_low=2)
-        for (key, value) in ((:frobenius_psi_max, 0.1), (:truncate_at_dW_peak, true), (:dW_edge_scan_start, 0.9))
+        for (key, value) in ((:truncate_at_dW_peak, true), (:dW_edge_scan_start, 0.9))
             @test_throws ArgumentError solve(equil, Galerkin(); nn=1, ffs_kwargs..., (key => value,)...)
         end
+        @test_throws ArgumentError solve(equil, forward; nn=1, ffs_kwargs..., axis_init="bogus")
+        @test_throws ArgumentError solve(equil, forward; nn=1, ffs_kwargs..., axis_cap_psi=-1.0)
+        @test_throws ArgumentError solve(equil, forward; nn=1, ffs_kwargs..., axis_cap_psi=1.0)
+        @test_throws "replaced by axis_init" GPEC._stop_on_deprecated_deck_keys(Dict("ForceFreeStates" => Dict("frobenius_psi_max" => 0.0)))
     end
 
     # Path of the first field where `a` and `b` differ (recursing into structs, arrays and
@@ -657,6 +661,7 @@ include("display_check.jl")
         mktempdir() do dir
             fwd = solve(equil, forward; nn=1, ffs_kwargs...)
             gal = solve(equil, Galerkin(; nx=32); nn=1, ffs_kwargs...)
+            @test gal.galerkin.solver == "cholesky"
             @test gal.psilim == fwd.psilim
             @test gal.wp ≈ fwd.wp rtol = 1e-5
             @test gal.free_boundary.wt0 ≈ gal.wp + gal.free_boundary.wv rtol = 1e-12
@@ -734,6 +739,21 @@ include("display_check.jl")
                 end
                 bare = solve(equil, forward; nn=1, wall=wall, merge(kwargs, Dict{Symbol,Any}(:crossing_fill_points => 0))...)
                 @test all(s -> minimum(distance(bare.solution, s)) ≈ 5e-4, bare.surfaces)
+            end
+        end
+
+        @testset "axis_init and axis_cap_psi deck and API parity" begin
+            for ffs_overrides in (
+                Dict{String,Any}("axis_init" => "variational", "axis_cap_psi" => 5e-3, "vac_flag" => false),
+                Dict{String,Any}("axis_init" => "unit", "vac_flag" => false)
+            )
+                mktempdir() do dir
+                    reference = GPEC.main([_stage_deck(dir; ffs_overrides=ffs_overrides)]).ffs
+                    kwargs = merge(ffs_kwargs, Dict(Symbol(k) => v for (k, v) in ffs_overrides))
+                    api = solve(equil, forward; nn=1, wall=wall, kwargs...)
+                    @test api.solution.psi_store == reference.solution.psi_store
+                    @test api.wp ≈ reference.wp rtol = 1e-12
+                end
             end
         end
 
