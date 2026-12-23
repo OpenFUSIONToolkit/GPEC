@@ -26,7 +26,7 @@ end
 """
     FieldLineDerivParams
 
-Constant parameters of the field-line ODE, read by `direct_fieldline_der!` and `arclength_fieldline_der!`.
+Constant parameters of the field-line ODE, read by `direct_fieldline_der!`.
 """
 struct FieldLineDerivParams{I2D,S<:FastInterpolations.CubicSeriesInterpolant,D}
     ro::Float64
@@ -358,8 +358,7 @@ Sample a traced flux surface at the straight-fieldline angles `theta_nodes` (0 t
 `state_row(sol(t), t, lo)` at the time `t` where the normalised SFL angle reaches `theta_nodes[i]`
 (see `sfl_sample_time`), in the 5-column `y_out` layout. The last row is the saved closed endpoint,
 so the surface totals `y_out[end, :]` are exact. Every surface sharing the same abscissae keeps the
-resample error from varying between neighbouring surfaces. Every field-line tracer must return its
-surface through this function.
+resample error from varying between neighbouring surfaces.
 """
 function sample_trace_at_sfl_angles(sol, y_out::Matrix{Float64}, sfl_index::Int, theta_nodes, state_row::F) where {F}
     ts = sol.t::Vector{Float64}
@@ -526,19 +525,16 @@ function direct_refine(rfac::Float64, eta::Float64, psi0::Float64, params::Field
 end
 
 """
-    equilibrium_solver(raw_profile, fieldline_int=direct_fieldline_int; override_psi_nodes=nothing) -> PlasmaEquilibrium
+    equilibrium_solver(raw_profile; override_psi_nodes=nothing) -> PlasmaEquilibrium
 
-Direct equilibrium driver: locates the axis, traces each flux surface with `fieldline_int`, and builds the profile,
+Direct equilibrium driver: locates the axis, traces each flux surface with [`direct_fieldline_int`](@ref), and builds the profile,
 `rzphi` coordinate and `eqfun` splines in straight-fieldline coordinates.
 
 ## Arguments
 
-  - `fieldline_int`: flux-surface tracer, called as `fieldline_int(psifac, raw_profile, ro, zo, rs2, theta_nodes) -> (y_out, bfield)`
-    with `y_out` sampled at `theta_nodes` through `sample_trace_at_sfl_angles`
   - `override_psi_nodes`: explicit ψ grid used instead of the configured one
 """
-@with_pool pool function equilibrium_solver(raw_profile::DirectRunInput, fieldline_int=direct_fieldline_int;
-    override_psi_nodes::Union{Nothing,Vector{Float64}}=nothing)
+@with_pool pool function equilibrium_solver(raw_profile::DirectRunInput; override_psi_nodes::Union{Nothing,Vector{Float64}}=nothing)
 
     equil_params = raw_profile.config
     psio = raw_profile.psio
@@ -564,8 +560,8 @@ Direct equilibrium driver: locates the axis, traces each flux surface with `fiel
     is_pest = equil_params.jac_type == "pest"
 
     for ipsi in (mpsi+1):-1:1  # outermost to innermost
-        # Every tracer returns the surface sampled at theta_nodes, so all surfaces share SFL abscissae.
-        y_out, bfield = fieldline_int(psi_nodes[ipsi], raw_profile, ro, zo, rs2, theta_nodes)
+        # Each surface is sampled at theta_nodes, so all surfaces share SFL abscissae.
+        y_out, bfield = direct_fieldline_int(psi_nodes[ipsi], raw_profile, ro, zo, rs2, theta_nodes)
         checkpoint!(pool, Float64)
 
         ff_fs_nodes = acquire!(pool, Float64, mtheta + 1, 4)

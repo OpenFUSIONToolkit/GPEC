@@ -361,12 +361,12 @@ const _TD = GeneralizedPerturbedEquilibrium.Tearing.Dispersion
                 @test isapprox(par_match[i].penetrated_area_weighted_field, seq_match[i].penetrated_area_weighted_field; rtol=1e-12, atol=1e-14)
             end
 
-            # Concurrent efit_by_inversion solves.
+            # Concurrent efit equilibrium solves.
             gfile_path = joinpath(@__DIR__, "test_data", "CHEASE_test_data", "EQDSK_COCOS_02")
-            seq_inv = PlasmaEquilibrium(gfile_path; eq_type="efit_by_inversion", jac_type="boozer", psilow=0.01, psihigh=0.994, mpsi=32, mtheta=64)
+            seq_inv = PlasmaEquilibrium(gfile_path; eq_type="efit", jac_type="boozer", psilow=0.01, psihigh=0.994, mpsi=32, mtheta=64)
             par_inv = Vector{Any}(undef, 4)
             Threads.@threads for i in 1:4
-                par_inv[i] = PlasmaEquilibrium(gfile_path; eq_type="efit_by_inversion", jac_type="boozer", psilow=0.01, psihigh=0.994, mpsi=32, mtheta=64)
+                par_inv[i] = PlasmaEquilibrium(gfile_path; eq_type="efit", jac_type="boozer", psilow=0.01, psihigh=0.994, mpsi=32, mtheta=64)
             end
             for i in 1:4
                 @test isapprox(par_inv[i].profiles.q_spline.(seq_inv.profiles.xs), seq_inv.profiles.q_spline.(seq_inv.profiles.xs); rtol=1e-12, atol=1e-14)

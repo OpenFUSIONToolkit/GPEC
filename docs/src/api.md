@@ -8,7 +8,7 @@ using GeneralizedPerturbedEquilibrium
 
 eq   = PlasmaEquilibrium("input.geqdsk"; jac_type="hamada", kinetic_file="kinetic.h5")
 ffs  = solve(eq, Riccati(); nn=1, delta_mlow=8, delta_mhigh=8, vac_flag=true)           # [ForceFreeStates]: Riccati, no wall, for the response below
-ls   = solve(LocalStabilityProblem(eq; alpha_boundary_scan=true), Ballooning())          # [LocalStability]
+ls   = solve(LocalStabilityProblem(ffs.equil; alpha_boundary_scan=true), Ballooning())   # [LocalStability], on the equilibrium the stability step formed
 resp = plasma_response(ffs; compute_singular_coupling=true)                               # [PerturbedEquilibrium]
 pe   = perturbed_equilibrium(resp, RMPField("coils.dat"))                                 #   with the [ForcingTerms] drive
 δB   = perturbed_field(pe; singular_surfaces=true)                                        # [PerturbedFields]

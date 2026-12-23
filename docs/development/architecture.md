@@ -39,7 +39,7 @@ Splines are provided by the external `FastInterpolations` package rather than by
      - `Sources/` - One file per input format (`GFile.jl`, `Chease.jl`, `IFile.jl`, `IMAS.jl`), the ingest and
        run-input types (`Ingest.jl`), and `Analytic/` (the analytic registry plus one file per model with its config and solver)
      - `Grid/` - First-pass ψ grids (`PsiGrid.jl`) and the two-pass refinement (`GridRefinement.jl`)
-     - `Axisymmetric/` - The 2D solvers (`Direct.jl`, `DirectArcLength.jl`, `DirectByInversion.jl`, `Inverse.jl`),
+     - `Axisymmetric/` - The 2D solvers (`Direct.jl`, `Inverse.jl`),
        the Grad-Shafranov residual, and separatrix finding
      - `Derived/` - Global parameters and q extrema, flux-surface metrics, geometry profiles, coordinate-invariant weights
    - Status: Stable and feature-complete

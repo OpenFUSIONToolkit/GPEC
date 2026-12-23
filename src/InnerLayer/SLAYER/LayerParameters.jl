@@ -121,6 +121,9 @@ function surface_resistivity(; n_e::Real, t_e::Real, zeff::Real, qval::Real, rs:
     return eta_neoclassical(resistivity_model, n_e, t_e, zeff, ft_here, nue_here; lnLamb=lnLamb)
 end
 
+# Smallest pressure log-gradient the :D_perp closure accepts; below it the gradient ratio it forms is rounding noise.
+const PRESSURE_GRADIENT_FLOOR = 1e-8
+
 # Allowed P_perp_model values selecting how P_perp is built.
 const ALLOWED_P_PERP_MODELS = (:chi_perp_e, :chi_perp_i, :P_phi, :D_perp, :c_beta, :tau_E)
 
@@ -365,7 +368,7 @@ function slayer_parameters(;
         all(x -> x !== nothing && isfinite(x), (dlnn, dlnTe, dlnTi)) ||
             throw(ArgumentError("slayer_parameters: P_perp_model=:D_perp needs finite dlnn, dlnTe and dlnTi; got $dlnn, $dlnTe, $dlnTi"))
         dp = t_e * (dlnn + dlnTe) + t_i * (dlnn + dlnTi)
-        dp != 0 || throw(
+        abs(dp) > PRESSURE_GRADIENT_FLOOR * (abs(t_e) + abs(t_i)) || throw(
             ArgumentError(
                 "slayer_parameters: P_perp_model=:D_perp is undefined where the pressure gradient vanishes " *
                 "(t_e(dlnn+dlnTe) + t_i(dlnn+dlnTi) = 0); choose another P_perp_model for this surface"
