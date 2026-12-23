@@ -125,6 +125,8 @@ Splines are provided by the external `FastInterpolations` package rather than by
 
 10. **KineticForces** (`src/KineticForces/`) - Kinetic contributions to the force balance
     - Neoclassical toroidal viscosity (NTV) torque and kinetic energy contributions
+    - `Orbits.jl` - guiding-center orbits in the constants of motion; `OrbitTorque.jl` - the `forb` orbit tables and their energy integral
+    - `SlowingDown.jl` - the D–T fusion-alpha species
     - Reads kinetic profiles configured under `[KineticForces]`
 
 11. **ErrorFields** (`src/ErrorFields/`) - Error-field sensitivity to coil misalignment
