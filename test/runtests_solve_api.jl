@@ -570,7 +570,7 @@ include("display_check.jl")
             @test matched.match !== nothing && matched.penetrated_area_weighted_field == matched.match.penetrated_area_weighted_field
             # The matched ξ is built from the Riccati solve's own outer solutions, on its stored grid.
             @test ric.basis !== nothing && size(ric.basis.xi, 3) == 2 * length(ric.surfaces) + ric.numpert_total
-            @test size(matched.solution.u_store, 3) == 1 && matched.solution.psi_store == ric.basis.psi
+            @test matched.solution.psi_store == ric.basis.psi
             @test matched.solution.u_store[:, :, 1, :] == permutedims(matched.match.xi, (1, 3, 2))
             # A Riccati basis always carries its cut solution, so the composite inner profiles need no option.
             @test length(solve(MatchProblem(ric; eta=1e-7, rho=1e-7, rotation=1.0), GGJModel(; real_profiles=true)).match.inner_xi) == length(ric.surfaces)
@@ -629,7 +629,7 @@ include("display_check.jl")
             @test_throws MethodError TearingProblem(gal; inner_model=:ggj_ray)
             # The Galerkin solve is itself ideal-closed: its EF columns, identity at the edge, with their δW.
             @test gal.closure === :ideal
-            @test gal.solution !== nothing && size(gal.solution.u_store, 3) == 1
+            @test gal.solution !== nothing
             N = gal.numpert_total
             @test gal.solution.u_store[:, :, 1, end] ≈ Matrix{ComplexF64}(I, N, N) atol = 1e-10
             @test size(gal.wp) == (N, N) && norm(gal.wp - gal.wp') <= 1e-8 * norm(gal.wp)

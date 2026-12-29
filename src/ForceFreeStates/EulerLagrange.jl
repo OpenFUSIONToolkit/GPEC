@@ -1169,3 +1169,27 @@ With `kinetic=true` the non-Hermitian kinetic A is used.
     xi_s .-= tmp_mat
     return xi_s
 end
+
+"""
+    compute_node_momentum!(u2, du1, u1, mats, modes, q, psieval; hint=Ref(1))
+
+Evaluate the conjugate momentum u₂ = Q·(F̄·Q·Ξ′_ψ + K̄·Ξ_ψ), Q = diag(m − nq) [Glasser Phys. Plasmas 2016 112506
+Eqs. 22-24], of an ideal solution at `psieval` into `u2`. `du1` and `u1` are the Ξ′_ψ and Ξ_ψ blocks at that ψ, and `q`
+is the safety factor there.
+"""
+@with_pool pool function compute_node_momentum!(u2::AbstractMatrix{ComplexF64}, du1::AbstractMatrix{ComplexF64}, u1::AbstractMatrix{ComplexF64},
+    mats::MatrixSplines, modes::ModeSpace, q::Float64, psieval::Float64; hint::Base.RefValue{Int}=Ref(1))
+
+    fmat_lower = acquire!(pool, ComplexF64, modes.numpert_total, modes.numpert_total)
+    kmat = similar!(pool, fmat_lower)
+    mats.ideal.F_spline_lower(vec(fmat_lower), psieval; hint=hint)
+    mats.ideal.K_spline(vec(kmat), psieval; hint=hint)
+    singfac = vec((modes.mlow:modes.mhigh) .- q .* (modes.nlow:modes.nhigh)')
+
+    u2 .= singfac .* du1
+    lmul!(UpperTriangular(fmat_lower'), u2)
+    lmul!(LowerTriangular(fmat_lower), u2)
+    mul!(u2, kmat, u1, 1, 1)
+    u2 .*= singfac
+    return u2
+end

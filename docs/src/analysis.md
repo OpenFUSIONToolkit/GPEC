@@ -92,7 +92,7 @@ Modules = [GeneralizedPerturbedEquilibrium.Analysis.ErrorFields]
 
 ## EnergyDecomposition
 
-A scripted diagnostic, the Julia counterpart of the Fortran `gpout_recon` with `effective_field_flag` and `standard_form_flag`. It needs `integrator = "Forward"` or `"Riccati"`, `vac_flag = true`, one toroidal mode number and an ideal solve.
+A scripted diagnostic, the Julia counterpart of the Fortran `gpout_recon` with `effective_field_flag` and `standard_form_flag`. It needs `vac_flag = true`, one toroidal mode number and an ideal solve by any integrator; matched results are refused.
 
 ```julia
 using GeneralizedPerturbedEquilibrium
@@ -101,7 +101,7 @@ ffs = GeneralizedPerturbedEquilibrium.main(["examples/Solovev_ideal_example"]).f
 ed = ED.decompose_plasma_energy(ffs; eigenmodes=[1, 2])
 ```
 
-The ψ integrals run over every saved ODE step as well as the equilibrium knots, since the knots alone miss the structure of ξ at the rational surfaces. The effective-field total can differ from the standard-form one by a grid-independent amount whose cause is still open (−0.4 % on the DIII-D-like example).
+The ψ integrals run over every node of the stored solution as well as the equilibrium knots, since the knots alone miss the structure of ξ at the rational surfaces. The effective-field total can differ from the standard-form one by a grid-independent amount whose cause is still open (−0.4 % on the DIII-D-like example).
 
 Relative error against `ffs.free_boundary.ep` on the Solovev test fixture (PEST, `mpert = 8`):
 

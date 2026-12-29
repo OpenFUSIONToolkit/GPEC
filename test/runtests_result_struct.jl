@@ -200,7 +200,6 @@ include("display_check.jl")
 
                     sol = ffs.solution
                     @test sol isa FFS.SolutionProfiles
-                    @test size(sol.u_store, 3) == 1   # no conjugate momentum
                     @test sol.u_store[:, :, 1, end] ≈ I rtol = 1e-8
                     @test ffs.basis !== nothing && sol.psi_store == ffs.basis.psi[.!ffs.basis.issing]
                     @test sol.step == length(sol.psi_store) == size(sol.u_store, 4)
@@ -212,6 +211,8 @@ include("display_check.jl")
                     @test ffs.diagnostics === nothing
                     @test size(ffs.wp) == (ffs.numpert_total, ffs.numpert_total)
                     @test ffs.free_boundary !== nothing && ffs.free_boundary.wp == ffs.wp
+                    # The stored momentum ends at the edge response, which comes from the stiffness matrix.
+                    @test sol.u_store[:, :, 2, end] ≈ ffs.wp .* ffs.equil.psio^2 rtol = 1e-6
                     @test ffs.free_boundary.wt0 ≈ ffs.wp + ffs.free_boundary.wv rtol = 1e-12
 
                     # Galerkin publishes its Δ′ through the same unified field the Riccati BVP
@@ -256,6 +257,7 @@ include("display_check.jl")
                         group = ideal ? gal : matched
                         @test read(f["$group/psi"]) == sol.psi_store
                         @test read(f["$group/xi_psi"]) == sol.u_store[:, :, 1, :]
+                        @test read(f["$group/u2"]) == sol.u_store[:, :, 2, :]
                         @test read(f["$group/dxi_psidpsi"]) == sol.du_store
                         @test read(f["$group/xi_s"]) == sol.xi_s_store
                         @test isempty(_collect_metadata_violations(f[group]))

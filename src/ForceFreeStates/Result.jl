@@ -13,7 +13,7 @@ formalism produced the solution.
   - `psi_store::Vector{Float64}` - ψ at each node.
   - `q_store::Vector{Float64}` - Safety factor at each node.
   - `u_store::Array{ComplexF64,4}` - `(N, N, 2, step)` solution state: Ξ_ψ in the first
-    component and its conjugate momentum in the second. `(N, N, 1, step)`, without the momentum, for a Galerkin or matched solution.
+    component and its conjugate momentum in the second.
   - `du_store::Array{ComplexF64,3}` - `(N, N, step)` dΞ_ψ/dψ.
   - `xi_s_store::Array{ComplexF64,3}` - `(N, N, step)` Clebsch displacement Ξ_s.
 """
@@ -156,8 +156,9 @@ gal_ef_columns(gal::GalerkinResult) = (2gal.msing+1):size(gal.edge_response, 2)
 gal_wp(gal::GalerkinResult, psio::Float64) = gal.edge_response[:, gal_ef_columns(gal)] ./ psio^2
 
 # `SolutionProfiles` of the closed columns `xi`, `xi_deriv` (npert, ngrid, ncol) on the grid of `basis`: on-surface
-# `issing` points are dropped and Ξ_s = −A⁻¹(B·Ξ′ + C·Ξ) as in `sing_der!`.
-function _outer_profiles(basis::OuterSolutionBasis, xi::AbstractArray{ComplexF64,3}, xi_deriv::AbstractArray{ComplexF64,3}, mats::MatrixSplines)
+# `issing` points are dropped, and the conjugate momentum and Ξ_s follow from Ξ and Ξ′.
+function _outer_profiles(basis::OuterSolutionBasis, xi::AbstractArray{ComplexF64,3}, xi_deriv::AbstractArray{ComplexF64,3}, mats::MatrixSplines,
+    modes::ModeSpace)
     npert = size(xi, 1)
 
     keep = .!basis.issing
@@ -167,7 +168,7 @@ function _outer_profiles(basis::OuterSolutionBasis, xi::AbstractArray{ComplexF64
     dxi_f = xi_deriv[:, keep, :]
     ngrid_f = length(psi_f)
 
-    u_store = zeros(ComplexF64, npert, npert, 1, ngrid_f)
+    u_store = zeros(ComplexF64, npert, npert, 2, ngrid_f)
     du_store = zeros(ComplexF64, npert, npert, ngrid_f)
     xi_s_store = zeros(ComplexF64, npert, npert, ngrid_f)
 
@@ -176,6 +177,7 @@ function _outer_profiles(basis::OuterSolutionBasis, xi::AbstractArray{ComplexF64
         ξ = @view xi_f[:, ip, :]
         ξ′ = @view dxi_f[:, ip, :]
         @views u_store[:, :, 1, ip] .= ξ
+        @views compute_node_momentum!(u_store[:, :, 2, ip], ξ′, ξ, mats, modes, q_f[ip], psi_f[ip]; hint=hint)
         @views du_store[:, :, ip] .= ξ′
         @views compute_node_xi_s!(xi_s_store[:, :, ip], ξ′, ξ, mats, psi_f[ip]; hint=hint)
     end
@@ -218,7 +220,7 @@ function build_result(
         SolutionProfiles(odet.step, odet.psi_store, odet.q_store,
             odet.u_store, odet.du_store, odet.xi_s_store)
     elseif !isempty(gal_ef)
-        _outer_profiles(basis, @view(basis.xi[:, :, gal_ef]), @view(basis.xi_deriv[:, :, gal_ef]), mats)
+        _outer_profiles(basis, @view(basis.xi[:, :, gal_ef]), @view(basis.xi_deriv[:, :, gal_ef]), mats, intr)
     else
         nothing
     end
@@ -252,18 +254,17 @@ function build_result(
 end
 
 """
-    solution_state_at(ffs, psi; rtol=ffs.control.algorithm.eulerlagrange_tolerance) -> Array{ComplexF64,3}
+    solution_state_at(ffs, psi; rtol=1e-10) -> Array{ComplexF64,3}
 
-State `(u₁, u₂)` of a Forward or Riccati run's stored Euler-Lagrange solution at `psi`, in the basis of
+State `(u₁, u₂)` of the stored Euler-Lagrange solution at `psi`, in the basis of
 `ffs.solution.u_store`. A saved step is returned as stored; otherwise the system is integrated to
 `psi` from the nearest saved step that no singular surface separates from it. The stored basis is a
 constant right-multiple of the integrated one and the system is linear in `u`, so this is the state
 the integrator would have saved at `psi`, without interpolating between saved steps.
 """
-function solution_state_at(ffs::ForceFreeStatesResult, psi::Float64; rtol::Float64=ffs.control.algorithm.eulerlagrange_tolerance)
+function solution_state_at(ffs::ForceFreeStatesResult, psi::Float64; rtol::Float64=1e-10)
     sol = ffs.solution
-    sol !== nothing && size(sol.u_store, 3) == 2 ||
-        throw(ArgumentError("solution_state_at needs an ODE integrator's ξ solution; Galerkin and matched solutions store no conjugate momentum"))
+    sol === nothing && throw(ArgumentError("solution_state_at needs a ξ solution; the $(ffs.integrator) integrator produced none"))
     psis = @view sol.psi_store[1:sol.step]
     i = searchsortedlast(psis, psi)
     (i >= 1 && psis[i] == psi) && return sol.u_store[:, :, :, i]

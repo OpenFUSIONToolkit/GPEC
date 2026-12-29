@@ -48,6 +48,7 @@ function save_to_hdf5(
         out_h5["$group/psi"] = outer_solution.psi_store
         out_h5["$group/q"] = outer_solution.q_store
         out_h5["$group/xi_psi"] = outer_solution.u_store[:, :, 1, :]
+        out_h5["$group/u2"] = outer_solution.u_store[:, :, 2, :]
         out_h5["$group/dxi_psidpsi"] = outer_solution.du_store
         out_h5["$group/xi_s"] = outer_solution.xi_s_store
     end

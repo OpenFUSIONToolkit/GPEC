@@ -204,6 +204,9 @@ const MAIN_H5_ANNOTATIONS = [
     "ForceFreeStates/Solutions/GalerkinIntegration/xi_psi" =>
         (; long_name="closed axis-to-edge ξ^ψ profiles (ideal closure; identity-at-edge basis)", dims=("mode", "solution", "psi"),
             attach=(3 => "ForceFreeStates/Solutions/GalerkinIntegration/psi",)),
+    "ForceFreeStates/Solutions/GalerkinIntegration/u2" =>
+        (; long_name="conjugate momenta of the closed ξ^ψ profiles", dims=("mode", "solution", "psi"),
+            attach=(3 => "ForceFreeStates/Solutions/GalerkinIntegration/psi",)),
     "ForceFreeStates/Solutions/GalerkinIntegration/dxi_psidpsi" =>
         (; long_name="ψ_N derivative of the closed ξ^ψ profiles", dims=("mode", "solution", "psi"), attach=(3 => "ForceFreeStates/Solutions/GalerkinIntegration/psi",)),
     "ForceFreeStates/Solutions/GalerkinIntegration/xi_s" =>
@@ -215,6 +218,9 @@ const MAIN_H5_ANNOTATIONS = [
         (; long_name="safety factor q on the matched-solution grid", dims=("psi",), attach=(1 => "ForceFreeStates/Solutions/Match/psi",)),
     "ForceFreeStates/Solutions/Match/xi_psi" =>
         (; long_name="closed axis-to-edge ξ^ψ profiles (inner-layer closure; identity-at-edge basis)", dims=("mode", "solution", "psi"),
+            attach=(3 => "ForceFreeStates/Solutions/Match/psi",)),
+    "ForceFreeStates/Solutions/Match/u2" =>
+        (; long_name="conjugate momenta of the closed ξ^ψ profiles", dims=("mode", "solution", "psi"),
             attach=(3 => "ForceFreeStates/Solutions/Match/psi",)),
     "ForceFreeStates/Solutions/Match/dxi_psidpsi" =>
         (; long_name="ψ_N derivative of the closed ξ^ψ profiles", dims=("mode", "solution", "psi"), attach=(3 => "ForceFreeStates/Solutions/Match/psi",)),

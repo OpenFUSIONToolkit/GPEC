@@ -169,6 +169,18 @@ end
         @test ric.ca_r ≈ fwd.ca_r rtol = 1e-3
     end
 
+    @testset "conjugate momentum from Ξ and Ξ′" begin
+        # The momentum the integrator carries follows from the displacement and its derivative at every stored node.
+        ctrl, intr, equil, _, mats = prepared_solovev(; fixture="regression_tj_ideal_example")
+        odet = first(FFS.eulerlagrange_integration(ctrl, equil, mats, intr))
+        FFS.materialize_derivative_stores!(odet, equil, mats, intr)
+        u2 = zeros(ComplexF64, intr.numpert_total, intr.numpert_total)
+        for k in 1:odet.step
+            FFS.compute_node_momentum!(u2, odet.du_store[:, :, k], odet.u_store[:, :, 1, k], mats, intr, odet.q_store[k], odet.psi_store[k])
+            @test u2 ≈ odet.u_store[:, :, 2, k] rtol = 1e-10
+        end
+    end
+
     @testset "sparse saving keeps the states next to each surface" begin
         ctrl, intr, equil, _, mats = prepared_solovev()
         sparse = FFS.ForceFreeStatesControl(;
