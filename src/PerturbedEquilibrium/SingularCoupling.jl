@@ -371,8 +371,8 @@ function build_coupling_operators!(resp::PlasmaResponse; verbose::Bool=false)
             lpsi = sing_surf.psifac - spot_psi
             rpsi = sing_surf.psifac + spot_psi
 
-            # Ξ, Ξ′ at lpsi/rpsi as in Fortran gpeq_sol: unit-edge basis → its stored Ξ′, ideal → EL relation, kinetic → stored Ξ′.
-            if resp.unit_edge_basis
+            # Ξ, Ξ′ at lpsi/rpsi as in Fortran gpeq_sol: Galerkin → its stored Ξ′, ideal → EL relation, kinetic → stored Ξ′.
+            if ffs.integrator === :galerkin
                 u_l, ud_l = _matched_solution_at(lpsi, resnum, solution, nstep)
                 u_r, ud_r = _matched_solution_at(rpsi, resnum, solution, nstep)
             elseif use_el

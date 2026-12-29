@@ -95,7 +95,7 @@ end
             for k in ("schema_version", "Conventions", "title", "date_created")
                 @test haskey(ra, k)
             end
-            @test ra["schema_version"] == "2.1"
+            @test ra["schema_version"] == "2.2"
 
             # Dimension scales: the ψ_N coordinate of the forward integration is a
             # scale and is attached to its q profile (netCDF-4 pattern).

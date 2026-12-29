@@ -79,10 +79,9 @@ function plasma_response(ffs::ForceFreeStatesResult; compute_singular_coupling::
 
     m_modes, n_modes = mode_arrays(ffs)
     # A run has at most one ξ solution, already closed at the rationals and carrying populated
-    # Ξ′ / Ξ_s stores. A unit-edge solution's stored Ξ′ is used as is downstream.
+    # Ξ′ / Ξ_s stores.
     solution = ffs.solution
-    resp = PlasmaResponse(; ffs, m_modes, n_modes, compute_singular_coupling, compute_torque_response,
-        unit_edge_basis=solution !== nothing && solution.basis === :unit_edge)
+    resp = PlasmaResponse(; ffs, m_modes, n_modes, compute_singular_coupling, compute_torque_response)
 
     if ForceFreeStates.require_solution(ffs, "plasma response calculation")
         build_response_operators!(resp; verbose)

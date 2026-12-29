@@ -6,7 +6,7 @@ const FFS = GeneralizedPerturbedEquilibrium.ForceFreeStates
 edge_wp(odet, equil) = (odet.u[:, :, 2] / odet.u[:, :, 1]) ./ equil.psio^2
 
 # A fixture (Solovev by default) prepared as solve prepares it, up to the integration. Each integration mutates its
-# intr (sing[s].delta_prime etc.), so every run takes a freshly prepared one.
+# intr (sing[s].alpha etc.), so every run takes a freshly prepared one.
 function prepared_solovev(; fixture="regression_solovev_ideal_example", integrator="Riccati", singfac_min=nothing, nchunks=0, over=Dict{String,Any}())
     GPEC = GeneralizedPerturbedEquilibrium
     ex = joinpath(@__DIR__, "test_data", fixture)
@@ -108,10 +108,11 @@ end
     end
 
     @testset "stored solution" begin
-        # Every solver step of every chunk is stored, in increasing ψ, ending at the edge state.
+        # Every solver step of every chunk is stored, in increasing ψ, ending at the edge state with unit displacement.
         @test odet_ric.step == length(odet_ric.psi_store) == size(odet_ric.u_store, 4)
         @test all(diff(odet_ric.psi_store) .> 0)
-        @test odet_ric.u_store[:, :, :, end] ≈ odet_ric.u
+        @test odet_ric.u_store[:, :, 1, end] == I
+        @test odet_ric.u_store[:, :, 2, end] ≈ edge_wp(odet_ric, equil) .* equil.psio^2
 
         # Each stored column is a solution: integrated directly from one stored node it lands on the next.
         psi = odet_ric.psi_store
@@ -135,16 +136,15 @@ end
             @test isapprox(direct, odet_ric.u_store[:, :, :, k+1]; rtol=1e-5)
         end
 
-        # They are the solutions Forward stores: scaled to a unit edge displacement, ξ and its conjugate momentum
+        # They are the solutions Forward stores: column by column, ξ and its conjugate momentum
         # agree at the nodes the two integrators share, which lie on each side of every surface.
-        function edge_scaled(integrator)
+        function stored_states(integrator)
             ctrl, intr, equil, _, mats = prepared_solovev(; integrator)
             odet = first(FFS.eulerlagrange_integration(ctrl, equil, mats, intr))
-            edge = odet.u_store[:, :, 1, odet.step]
-            return odet, intr, [cat(odet.u_store[:, :, 1, k] / edge, odet.u_store[:, :, 2, k] / edge; dims=3) for k in 1:odet.step]
+            return odet, intr, [odet.u_store[:, :, :, k] for k in 1:odet.step]
         end
-        ric, intr, state_ric = edge_scaled("Riccati")
-        fwd, _, state_fwd = edge_scaled("Forward")
+        ric, intr, state_ric = stored_states("Riccati")
+        fwd, _, state_fwd = stored_states("Forward")
         shared = [(findfirst(==(p), ric.psi_store), k) for (k, p) in enumerate(fwd.psi_store[1:fwd.step]) if p in ric.psi_store]
         @test length(shared) >= 2 * intr.msing
         for component in 1:2
@@ -152,12 +152,47 @@ end
         end
     end
 
-    # Note: a Solovev per-surface Δ' regression testset previously lived here,
-    # exercising the (1 - ca_l[res,res,2]) / (4π²·psio) calculation from the
-    # Riccati path. Per-surface Δ' is now treated as a stub (left in the code
-    # for future work but de-emphasized): not reported, not output, and not
-    # regression-tested on any actual equilibrium. The canonical Δ' is the
-    # STRIDE BVP Δ' matrix (see runtests_parallel_integration.jl).
+    @testset "crossing coefficients are those of the stored solution" begin
+        # The small-solution coefficients of the unit-edge columns are Δ_EF, which the Δ′ boundary-value problem finds on its own.
+        ctrl, intr, equil, _, mats = prepared_solovev(; fixture="regression_tj_ideal_example")
+        ric, riccati = FFS.eulerlagrange_integration(ctrl, equil, mats, intr)
+        ef = first(FFS.compute_delta_prime_matrix(intr, riccati.propagators, riccati.chunks, riccati.columns.axis_state; psio=equil.psio)).ef
+        ctrl_f, intr_f, equil_f, _, mats_f = prepared_solovev(; fixture="regression_tj_ideal_example", integrator="Forward")
+        fwd = first(FFS.eulerlagrange_integration(ctrl_f, equil_f, mats_f, intr_f))
+        for odet in (ric, fwd), s in 1:intr.msing
+            ires = 1 + intr.sing[s].m[1] - intr.mlow
+            @test iszero(odet.ca_l[ires, :, 1, s]) && iszero(odet.ca_r[ires, :, 1, s])
+            @test odet.ca_l[ires, :, 2, s] ≈ ef[2s-1, :] rtol = 1e-3
+            @test odet.ca_r[ires, :, 2, s] ≈ ef[2s, :] rtol = 1e-3
+        end
+        @test ric.ca_l ≈ fwd.ca_l rtol = 1e-3
+        @test ric.ca_r ≈ fwd.ca_r rtol = 1e-3
+    end
+
+    @testset "sparse saving keeps the states next to each surface" begin
+        ctrl, intr, equil, _, mats = prepared_solovev()
+        sparse = FFS.ForceFreeStatesControl(;
+            (f => getfield(ctrl, f) for f in fieldnames(typeof(ctrl)))...,
+            algorithm=Riccati(; eulerlagrange_tolerance=ctrl.algorithm.eulerlagrange_tolerance, save_interval=7)
+        )
+        odet = first(FFS.eulerlagrange_integration(sparse, equil, mats, intr))
+        ctrl, intr, equil, _, mats = prepared_solovev()
+        reference = first(FFS.eulerlagrange_integration(ctrl, equil, mats, intr))
+        @test odet.step < reference.step
+        @test odet.ca_l == reference.ca_l && odet.ca_r == reference.ca_r
+    end
+
+    @testset "an edge near fixed-boundary marginal stability warns" begin
+        odet = FFS.OdeState(2, 1, 1, 0)
+        odet.psi_store[1] = 0.9
+        odet.u_store[:, :, 2, 1] .= [1 0; 0 1]
+        # A spread of column norms alone is harmless; nearly parallel columns are not.
+        odet.u_store[:, :, 1, 1] .= [1 1e-20; 0 1e-20]
+        @test_logs min_level = Logging.Warn FFS.normalize_edge_displacement!(odet)
+        @test odet.u_store[:, :, 1, 1] == I
+        odet.u_store[:, :, 1, 1] .= [1 1; 0 1e-12]
+        @test_logs (:warn, r"close to marginal") FFS.normalize_edge_displacement!(odet)
+    end
 
     @testset "Riccati end state has U₂ ≈ I" begin
         # The edge state is reduced to the canonical Riccati form (S, I).
@@ -227,7 +262,7 @@ end
         axis_state = riccati.columns.axis_state
         @test intr.psilim == odet.psi_store[end] == chunks[end].psi_end
         @test length(propagators) == length(chunks) && count(c -> c.needs_crossing, chunks) == intr.msing
-        @test odet.u_store[:, :, :, end] ≈ odet.u
+        @test odet.u_store[:, :, 1, end] == I && odet.u_store[:, :, 2, end] ≈ edge_wp(odet, equil) .* equil.psio^2
         free = FFS.free_run(edge_wp(odet, equil), ctrl, equil, mats, intr)
         @test isfinite(free.et[1])
         # The Δ′ system reproduces the plasma response of the axis-to-edge products, and says so when it does not.

@@ -2,7 +2,7 @@
 Response matrix construction for perturbed equilibrium calculations.
 
 Based on gpresp.f from GPEC, implementing resp_index=0 (energy-based inductance).
-Uses ForceFreeStates eigenmode solutions and vacuum response data.
+Uses the ForceFreeStates solutions and vacuum response data.
 
 Reference: [Park Phys. Plasmas 2009 056115]
 """
@@ -17,14 +17,14 @@ using ..Utilities.FourierTransforms
         ffs::ForceFreeStatesResult
     )::NamedTuple
 
-Extract the ForceFreeStates eigenmode displacements at the plasma boundary (the last stored step of
+Extract the ForceFreeStates solution displacements at the plasma boundary (the last stored step of
 `solution`) and the quantities needed to turn them into the boundary normal field.
 
 ## Returns
 
 Named tuple with:
 
-  - `ξ_psi_boundary`: radial displacement ξ_ψ, `[numpert_total, numpert_total]` (mode × eigenmode)
+  - `ξ_psi_boundary`: radial displacement ξ_ψ, `[numpert_total, numpert_total]` (mode × solution column)
   - `dPsi_drho`: flux factor `χ₁·2π = (2π)²·psio` converting ξ_ψ to normal field
   - `q_boundary`: safety factor at the boundary
   - `psi_boundary`: normalized flux at the boundary
@@ -58,7 +58,7 @@ end
         ffs::ForceFreeStatesResult
     )::Matrix{ComplexF64}
 
-Compute the normal magnetic field at the plasma boundary from the eigenmode displacements,
+Compute the normal magnetic field at the plasma boundary from the displacements of the solution columns,
 `bwp_mn[i,j] = i·(dΨ/dρ)·(m_i − n_i·q)·ξ_ψ[i,j]` [Park Phys. Plasmas 2009 056115 eq. 4].
 
 ## Arguments
@@ -68,7 +68,7 @@ Compute the normal magnetic field at the plasma boundary from the eigenmode disp
 
 ## Returns
 
-  - `bwp_mn`: `[numpert_total, numpert_total]`, the normal field of Fourier mode i in response to eigenmode j
+  - `bwp_mn`: `[numpert_total, numpert_total]`, the normal field of Fourier mode i of solution column j
 """
 function compute_normal_magnetic_field(
     boundary_data::NamedTuple,
@@ -106,8 +106,8 @@ end
         ffs::ForceFreeStatesResult
     )::Matrix{ComplexF64}
 
-Build the boundary flux matrix `flxmats[i,j]`: the normal field `bwp_mn` of Fourier mode i in response
-to eigenmode j at the plasma boundary (see `compute_normal_magnetic_field`).
+Build the boundary flux matrix `flxmats[i,j]`: the normal field `bwp_mn` of Fourier mode i of solution
+column j at the plasma boundary (see `compute_normal_magnetic_field`).
 """
 function build_flux_matrix(
     equil::Equilibrium.PlasmaEquilibrium,

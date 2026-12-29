@@ -41,13 +41,14 @@ function riccati_eulerlagrange_integration(
         initialize_el_at_axis!(odet, ctrl, mats, equil.profiles, intr)
         columns = _assemble_propagators_serially!(odet, propagators, chunks, ctrl, equil, intr)
     end
-    compute_delta_prime_from_ca!(odet, intr, equil)
 
     if intr.verbose
         @info "Evaluating fixed-boundary stability criterion"
     end
     odet.nzero = evaluate_stability_criterion!(odet, equil.profiles)
     restore_solution_columns!(odet, propagators, chunks, columns)
+    normalize_edge_displacement!(odet)
+    crossing_coefficients!(odet, bases, intr)
     fill_crossings!(odet, bases, crossing_fill_fractions(ctrl), equil, intr)
 
     return odet, (; propagators, chunks, columns, bases)
@@ -82,7 +83,7 @@ function stored_step_indices(prop::ChunkPropagator, chunk::IntegrationChunk, aft
     nstep = length(prop.psi)
     order = chunk.direction == 1 ? ((after_crossing ? 1 : 2):1:nstep) : ((nstep-1):-1:1)
     return [k for (i, k) in enumerate(order) if
-            i == length(order) || i % ctrl.algorithm.save_interval == 0 || prop.psi[k] >= ctrl.dW_edge_scan_start]
+            i == length(order) || (after_crossing && i == 1) || i % ctrl.algorithm.save_interval == 0 || prop.psi[k] >= ctrl.dW_edge_scan_start]
 end
 
 # Multiply the chunk propagators from the axis outward, crossing each singular surface, and fill `odet`'s stores

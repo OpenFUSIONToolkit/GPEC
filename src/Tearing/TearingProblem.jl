@@ -93,8 +93,9 @@ function CommonSolve.solve(prob::TearingProblem, model::SLAYERModel; config::Tea
     validate(prob, config)
     isempty(surfaces) && return empty_tearing_result(prob, config, model)
     dp = ffs.delta_prime
-    blocks = dp === nothing ? nothing : prob.fixed_boundary ? dp.fixedboundary : dp.freeboundary
-    dp !== nothing && blocks === nothing &&
+    dp === nothing && throw(ArgumentError("SLAYER tearing needs the Δ′ matrix; solve with Riccati() or Galerkin()"))
+    blocks = prob.fixed_boundary ? dp.fixedboundary : dp.freeboundary
+    blocks === nothing &&
         error("TearingProblem: the solve did not compute the $(prob.fixed_boundary ? "fixed" : "free")-boundary Δ′")
 
     equil.kinetic === nothing &&
@@ -104,28 +105,9 @@ function CommonSolve.solve(prob::TearingProblem, model::SLAYERModel; config::Tea
 
     params = _tearing_params(model, equil, surfaces, loaded)
 
-    # Prefer the full inter-surface Δ' matrix; fall back to a diagonal of each surface's scalar delta_prime.
-    dpm = blocks === nothing ? Matrix{ComplexF64}(undef, 0, 0) : blocks.Delta
-    dp = if !isempty(dpm) && size(dpm) == (length(params), length(params))
-        Matrix{ComplexF64}(dpm)
-    else
-        # Coarse fallback; surfaces with no entry get Δ'=0 (zero tearing drive).
-        n_missing = count(s -> isempty(s.delta_prime), surfaces)
-        @warn(
-            "SLAYER: delta_prime_matrix is empty or wrong-sized " *
-            "($(size(dpm)) vs " *
-            "($(length(params)),$(length(params)))); falling back to the " *
-            "diagonal `sing.delta_prime` stub. Growth rates use a coarse " *
-            "per-surface Δ' and may be unreliable" *
-            (n_missing > 0 ? "; $n_missing surface(s) have NO Δ' entry and " *
-                             "default to Δ'=0 (zero tearing drive)." : ".")
-        )
-        M = zeros(ComplexF64, length(params), length(params))
-        for (k, s) in enumerate(surfaces)
-            M[k, k] = isempty(s.delta_prime) ? 0.0 + 0im : s.delta_prime[1]
-        end
-        M
-    end
+    size(blocks.Delta) == (length(params), length(params)) ||
+        throw(ArgumentError("SLAYER tearing: the Δ′ matrix is $(join(size(blocks.Delta), "×")) but the result carries $(length(params)) surfaces"))
+    dp = Matrix{ComplexF64}(blocks.Delta)
 
     rational_psi = Float64[surfaces[p.ising].psifac for p in params]
     rational_q = Float64[surfaces[p.ising].q for p in params]

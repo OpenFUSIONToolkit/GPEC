@@ -1,3 +1,4 @@
+using LinearAlgebra
 using TOML
 using HDF5
 include("display_check.jl")
@@ -60,9 +61,9 @@ include("display_check.jl")
             @test api.psilim ≈ reference.psilim rtol = 1e-12
             @test length(api.surfaces) == length(reference.surfaces)
 
-            # The solution is the forward integrator's dense axis-basis profile set.
+            # The solution is the forward integrator's dense profile set, with unit edge displacement.
             @test api.solution isa FFS.SolutionProfiles
-            @test api.solution.basis === :el_axis
+            @test api.solution.u_store[:, :, 1, end] == I
             @test api.closure === :ideal
         end
     end
@@ -76,7 +77,7 @@ include("display_check.jl")
 
             @test api.integrator === :riccati
             @test api.control.algorithm.nchunks == 40
-            @test api.solution !== nothing && api.solution.basis === :el_axis
+            @test api.solution !== nothing && api.solution.u_store[:, :, 1, end] == I
             @test api.delta_prime !== nothing
             msing = length(api.surfaces)
             @test size(api.delta_prime.freeboundary.Delta) == (msing, msing)
@@ -569,7 +570,7 @@ include("display_check.jl")
             @test matched.match !== nothing && matched.penetrated_area_weighted_field == matched.match.penetrated_area_weighted_field
             # The matched ξ is built from the Riccati solve's own outer solutions, on its stored grid.
             @test ric.basis !== nothing && size(ric.basis.xi, 3) == 2 * length(ric.surfaces) + ric.numpert_total
-            @test matched.solution.basis === :unit_edge && matched.solution.psi_store == ric.basis.psi
+            @test size(matched.solution.u_store, 3) == 1 && matched.solution.psi_store == ric.basis.psi
             @test matched.solution.u_store[:, :, 1, :] == permutedims(matched.match.xi, (1, 3, 2))
             # A Riccati basis always carries its cut solution, so the composite inner profiles need no option.
             @test length(solve(MatchProblem(ric; eta=1e-7, rho=1e-7, rotation=1.0), GGJModel(; real_profiles=true)).match.inner_xi) == length(ric.surfaces)
@@ -628,7 +629,7 @@ include("display_check.jl")
             @test_throws MethodError TearingProblem(gal; inner_model=:ggj_ray)
             # The Galerkin solve is itself ideal-closed: its EF columns, identity at the edge, with their δW.
             @test gal.closure === :ideal
-            @test gal.solution !== nothing && gal.solution.basis === :unit_edge
+            @test gal.solution !== nothing && size(gal.solution.u_store, 3) == 1
             N = gal.numpert_total
             @test gal.solution.u_store[:, :, 1, end] ≈ Matrix{ComplexF64}(I, N, N) atol = 1e-10
             @test size(gal.wp) == (N, N) && norm(gal.wp - gal.wp') <= 1e-8 * norm(gal.wp)

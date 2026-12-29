@@ -1,25 +1,23 @@
 """
     SolutionProfiles
 
-The solve's ξ solution on its radial grid, in the exact shape PerturbedEquilibrium consumes.
+The solve's ξ solution on its radial grid, in the exact shape PerturbedEquilibrium consumes. Column `j` has unit
+displacement of edge mode `j`, whichever integrator ran; `u_store[:, :, 1, k] * free_boundary.wt` gives the free-boundary
+eigenmodes.
 Field names mirror the `OdeState` store subset so the consumers read the same names whichever
 formalism produced the solution.
 
 ## Fields
 
-  - `basis::Symbol` - The basis the profiles are in: `:el_axis` (an ODE integrator's solution columns) or
-    `:unit_edge` (the ideal Galerkin solution or a `MatchProblem` solution; each column has unit displacement of one
-    edge mode).
   - `step::Int` - Number of stored radial nodes.
   - `psi_store::Vector{Float64}` - ψ at each node.
   - `q_store::Vector{Float64}` - Safety factor at each node.
   - `u_store::Array{ComplexF64,4}` - `(N, N, 2, step)` solution state: Ξ_ψ in the first
-    component and its conjugate momentum in the second.
+    component and its conjugate momentum in the second. `(N, N, 1, step)`, without the momentum, for a Galerkin or matched solution.
   - `du_store::Array{ComplexF64,3}` - `(N, N, step)` dΞ_ψ/dψ.
   - `xi_s_store::Array{ComplexF64,3}` - `(N, N, step)` Clebsch displacement Ξ_s.
 """
 struct SolutionProfiles
-    basis::Symbol
     step::Int
     psi_store::Vector{Float64}
     q_store::Vector{Float64}
@@ -159,7 +157,7 @@ gal_wp(gal::GalerkinResult, psio::Float64) = gal.edge_response[:, gal_ef_columns
 
 # `SolutionProfiles` of the closed columns `xi`, `xi_deriv` (npert, ngrid, ncol) on the grid of `basis`: on-surface
 # `issing` points are dropped and Ξ_s = −A⁻¹(B·Ξ′ + C·Ξ) as in `sing_der!`.
-function _unit_edge_profiles(basis::OuterSolutionBasis, xi::AbstractArray{ComplexF64,3}, xi_deriv::AbstractArray{ComplexF64,3}, mats::MatrixSplines)
+function _outer_profiles(basis::OuterSolutionBasis, xi::AbstractArray{ComplexF64,3}, xi_deriv::AbstractArray{ComplexF64,3}, mats::MatrixSplines)
     npert = size(xi, 1)
 
     keep = .!basis.issing
@@ -169,8 +167,7 @@ function _unit_edge_profiles(basis::OuterSolutionBasis, xi::AbstractArray{Comple
     dxi_f = xi_deriv[:, keep, :]
     ngrid_f = length(psi_f)
 
-    # u_store[:, :, 2] stays zero: the conjugate momentum has no consumer on this path.
-    u_store = zeros(ComplexF64, npert, npert, 2, ngrid_f)
+    u_store = zeros(ComplexF64, npert, npert, 1, ngrid_f)
     du_store = zeros(ComplexF64, npert, npert, ngrid_f)
     xi_s_store = zeros(ComplexF64, npert, npert, ngrid_f)
 
@@ -183,7 +180,7 @@ function _unit_edge_profiles(basis::OuterSolutionBasis, xi::AbstractArray{Comple
         @views compute_node_xi_s!(xi_s_store[:, :, ip], ξ′, ξ, mats, psi_f[ip]; hint=hint)
     end
 
-    return SolutionProfiles(:unit_edge, ngrid_f, psi_f, q_f, u_store, du_store, xi_s_store)
+    return SolutionProfiles(ngrid_f, psi_f, q_f, u_store, du_store, xi_s_store)
 end
 
 """
@@ -218,10 +215,10 @@ function build_result(
     # `SolutionProfiles.du_store`/`xi_s_store` populated by construction.
     solution = if odet !== nothing
         materialize_derivative_stores!(odet, equil, mats, intr)
-        SolutionProfiles(:el_axis, odet.step, odet.psi_store, odet.q_store,
+        SolutionProfiles(odet.step, odet.psi_store, odet.q_store,
             odet.u_store, odet.du_store, odet.xi_s_store)
     elseif !isempty(gal_ef)
-        _unit_edge_profiles(basis, @view(basis.xi[:, :, gal_ef]), @view(basis.xi_deriv[:, :, gal_ef]), mats)
+        _outer_profiles(basis, @view(basis.xi[:, :, gal_ef]), @view(basis.xi_deriv[:, :, gal_ef]), mats)
     else
         nothing
     end
@@ -265,8 +262,8 @@ the integrator would have saved at `psi`, without interpolating between saved st
 """
 function solution_state_at(ffs::ForceFreeStatesResult, psi::Float64; rtol::Float64=ffs.control.algorithm.eulerlagrange_tolerance)
     sol = ffs.solution
-    sol !== nothing && sol.basis === :el_axis ||
-        throw(ArgumentError("solution_state_at needs an ODE integrator's ξ solution; a matched solution stores no conjugate momentum"))
+    sol !== nothing && size(sol.u_store, 3) == 2 ||
+        throw(ArgumentError("solution_state_at needs an ODE integrator's ξ solution; Galerkin and matched solutions store no conjugate momentum"))
     psis = @view sol.psi_store[1:sol.step]
     i = searchsortedlast(psis, psi)
     (i >= 1 && psis[i] == psi) && return sol.u_store[:, :, :, i]

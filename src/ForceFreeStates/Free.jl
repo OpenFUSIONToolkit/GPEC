@@ -57,32 +57,29 @@ function power_norm_matrix!(Nmat::AbstractMatrix{ComplexF64}, jmat::AbstractVect
     return Nmat
 end
 
-"""
-    normalize_eigenfunctions!(odet::OdeState, wt::AbstractMatrix{ComplexF64}, psio::Float64) -> OdeState
+# Condition number of the edge displacement, columns normalized, above which the edge is close to fixed-boundary marginal.
+const EDGE_DISPLACEMENT_COND_MAX = 1e10
 
-Rescale the stored EL solution vectors in `odet.u_store` (and `du_store`/`xi_s_store` when a
-path has already filled them) so the edge displacement matches the free-boundary eigenvectors
-`wt` (scaled by `2π·psio·1e-3`). Modifies `odet` in place. Call after `free_run` when
-downstream code consumes the stored ξ profiles.
 """
-@with_pool pool function normalize_eigenfunctions!(odet::OdeState, wt::AbstractMatrix{ComplexF64}, psio::Float64)
-    N = size(wt, 1)
-    tmp_mat = zeros!(pool, ComplexF64, N, N)
-    coeffs = odet.u[:, :, 1, end] \ (wt .* (2π * psio * 1e-3))
-    @views for istep in 1:odet.step
-        mul!(tmp_mat, odet.u_store[:, :, 1, istep], coeffs)
-        odet.u_store[:, :, 1, istep] .= tmp_mat
-        mul!(tmp_mat, odet.u_store[:, :, 2, istep], coeffs)
-        odet.u_store[:, :, 2, istep] .= tmp_mat
-        # Only the galerkin path carries derivative stores this early; materialized ones
-        # are built from the normalized u_store afterwards.
-        if !isempty(odet.du_store)
-            mul!(tmp_mat, odet.du_store[:, :, istep], coeffs)
-            odet.du_store[:, :, istep] .= tmp_mat
-            mul!(tmp_mat, odet.xi_s_store[:, :, istep], coeffs)
-            odet.xi_s_store[:, :, istep] .= tmp_mat
-        end
+    normalize_edge_displacement!(odet)
+
+Rescale the stored solution `odet.u_store` to unit edge displacement: column `j` has ξ = 1 in edge mode `j` and 0 in
+the others. Warns when the edge is so close to fixed-boundary marginal stability that this basis is ill-conditioned.
+"""
+function normalize_edge_displacement!(odet::OdeState)
+    edge = odet.u_store[:, :, 1, odet.step]
+    condition = cond(edge ./ norm.(eachcol(edge))')
+    condition > EDGE_DISPLACEMENT_COND_MAX &&
+        @warn "The edge displacement matrix at ψ = $(odet.psi_store[odet.step]) has condition number $(@sprintf("%.1e", condition)): the edge is " *
+              "close to marginal for a fixed-boundary mode, so W_p and the stored solutions are unreliable. Move the edge."
+    # Row-pivoted LU is unaffected by the spread of the column norms; `u / edge` would factor the adjoint and is not.
+    to_unit_edge = lu(edge) \ I(size(edge, 1))
+    buffer = similar(edge)
+    @views for istep in 1:odet.step, k in 1:2
+        mul!(buffer, odet.u_store[:, :, k, istep], to_unit_edge)
+        odet.u_store[:, :, k, istep] .= buffer
     end
+    odet.u_store[:, :, 1, odet.step] .= I(size(edge, 1))
     return odet
 end
 

@@ -1,7 +1,7 @@
 """
-Field reconstruction from eigenmode response.
+Field reconstruction from the control-surface response.
 
-Converts eigenmode response coefficients to physical displacement and magnetic
+Converts response coefficients to physical displacement and magnetic
 field perturbations in mode space, following the GPEC gpeq module approach.
 
 Displacement components from ODE integration (u_store/du_store/xi_s_store):
@@ -77,8 +77,8 @@ function reconstruct_physical_fields(
     npsi = size(solution.u_store, 4)
     psi_grid = solution.psi_store[1:npsi]
 
-    # Sum weighted eigenmode contributions to get ξ_ψ, dξ_ψ/dψ, and ξ_s in mode space
-    xi_psi_modes, xi_psi1_modes, xi_s_modes = sum_eigenmode_contributions(
+    # Sum weighted solution columns to get ξ_ψ, dξ_ψ/dψ, and ξ_s in mode space
+    xi_psi_modes, xi_psi1_modes, xi_s_modes = sum_solution_columns(
         response_vector,
         flux_matrix,
         solution,
@@ -167,12 +167,12 @@ function reconstruct_physical_fields(
 end
 
 """
-    sum_eigenmode_contributions(
+    sum_solution_columns(
         response_vector, flux_matrix, solution, ffs
     ) -> (xi_psi_modes, xi_psi1_modes, xi_s_modes)
 
-Project the mode-basis response `response_vector` (Φ_tot = P·Φ_x) onto eigenmode amplitudes
-`α = flux_matrix \\ response_vector` and sum the stored eigenmode profiles `u_store`, `du_store` and
+Project the mode-basis response `response_vector` (Φ_tot = P·Φ_x) onto solution-column amplitudes
+`α = flux_matrix \\ response_vector` and sum the stored profiles `u_store`, `du_store` and
 `xi_s_store` weighted by α on every surface (Fortran gpeq_sol).
 
 # Returns
@@ -181,7 +181,7 @@ Project the mode-basis response `response_vector` (Φ_tot = P·Φ_x) onto eigenm
   - `xi_psi1_modes`: Radial derivative dξ_ψ/dψ(ψ, m) [npsi, numpert_total]
   - `xi_s_modes`: Surface displacement ξ_s(ψ, m) = χ₁(q ξ^θ - ξ^ζ) = -A⁻¹(B·dξ_ψ/dψ + C·ξ_ψ) [npsi, numpert_total]
 """
-function sum_eigenmode_contributions(
+function sum_solution_columns(
     response_vector::Vector{ComplexF64},
     flux_matrix::Matrix{ComplexF64},
     solution::SolutionProfiles,
@@ -190,8 +190,8 @@ function sum_eigenmode_contributions(
     numpert_total = ffs.numpert_total
     npsi = size(solution.u_store, 4)
 
-    # Convert mode-basis response (Phi_tot) to eigenmode amplitudes alpha
-    # flux_matrix[mode, eigenmode], so: flux_matrix * alpha = response_vector
+    # Convert mode-basis response (Phi_tot) to column amplitudes alpha
+    # flux_matrix[mode, column], so: flux_matrix * alpha = response_vector
     alpha = flux_matrix \ response_vector   # [numpert_total]
 
     xi_psi_modes = zeros(ComplexF64, npsi, numpert_total)
@@ -200,7 +200,7 @@ function sum_eigenmode_contributions(
     # Surfaces are independent; threaded over ψ.
     Utilities.@gpec_threads for ipsi in 1:npsi
         # u_store[:,:,1] = Ξ_ψ (radial displacement). @view avoids copying the numpert_total²
-        # eigenmode-matrix slice on every surface (mul! takes the view directly).
+        # matrix slice on every surface (mul! takes the view directly).
         mul!(view(xi_psi_modes, ipsi, :),
             @view(solution.u_store[:, :, 1, ipsi]),
             alpha)

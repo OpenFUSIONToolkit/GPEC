@@ -107,11 +107,31 @@ function crossing_fill(series::SingAsymptotics, coefficients::AbstractMatrix{Com
 end
 
 """
+    crossing_coefficients!(odet, bases, intr)
+
+Fill `odet.ca_l` and `odet.ca_r` with the asymptotic coefficients of the stored solution on either side of each
+crossed surface [Glasser 2016, Phys. Plasmas 23, 112506, Eq. 50]. Its big-solution coefficients are zero.
+"""
+function crossing_coefficients!(odet::OdeState, bases::AbstractDict, intr::ForceFreeStatesInternal)
+    for (ising, basis) in bases
+        ising <= intr.msing || continue
+        singp = intr.sing[ising]
+        left = searchsortedlast(@view(odet.psi_store[1:odet.step]), singp.psifac)
+        ipert_res = 1 .+ singp.m .- intr.mlow .+ (singp.n .- intr.nlow) .* intr.mpert
+        for (ca, ua, node) in ((odet.ca_l, basis.left, left), (odet.ca_r, basis.right, left + 1))
+            ca[:, :, :, ising] .= sing_get_ca(odet.u_store[:, :, :, node], ua, intr)
+            ca[ipert_res, :, 1, ising] .= 0
+        end
+        odet.ca_populated = true
+    end
+    return odet
+end
+
+"""
     fill_crossings!(odet, bases, fractions, equil, intr)
 
 Add states to the integrator's stored solution inside the crossing distance of every crossed surface, on both sides,
-at `fractions` of that distance (`crossing_fill`). That solution is the ideal one, so its big-solution coefficient
-is set to zero; solutions that carry a big solution are filled by `outer_solution_basis`. `crit_store` is
+at `fractions` of that distance (`crossing_fill`), from the coefficients of `crossing_coefficients!`. `crit_store` is
 interpolated linearly across each surface.
 """
 function fill_crossings!(odet::OdeState, bases::AbstractDict, fractions::Vector{Float64}, equil::Equilibrium.PlasmaEquilibrium,
@@ -127,11 +147,8 @@ function fill_crossings!(odet::OdeState, bases::AbstractDict, fractions::Vector{
         # Only surfaces the stored solution stops at on both sides.
         (1 <= left < nstep && isapprox(singp.psifac - odet.psi_store[left], basis.dpsi; rtol=1e-9) &&
          isapprox(odet.psi_store[left+1] - singp.psifac, basis.dpsi; rtol=1e-9)) || continue
-        ipert_res = 1 .+ singp.m .- intr.mlow .+ (singp.n .- intr.nlow) .* intr.mpert
-        for (sig, node, ua, series) in ((-1.0, left, basis.left, basis.left_series), (1.0, left + 1, basis.right, basis.right_series))
-            ca = sing_get_ca(odet.u_store[:, :, :, node], ua, intr)
-            ca[ipert_res, :, 1] .= 0
-            points = crossing_fill(series, [ca[:, :, 1]; ca[:, :, 2]], singp.psifac, sig, basis.dpsi, fractions)
+        for (sig, ca, series) in ((-1.0, odet.ca_l, basis.left_series), (1.0, odet.ca_r, basis.right_series))
+            points = crossing_fill(series, [ca[:, :, 1, ising]; ca[:, :, 2, ising]], singp.psifac, sig, basis.dpsi, fractions)
             append!(filled, points)
             for (psi, _) in points
                 weight = (psi - odet.psi_store[left]) / (odet.psi_store[left+1] - odet.psi_store[left])

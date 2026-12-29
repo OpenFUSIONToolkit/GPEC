@@ -1,3 +1,4 @@
+using LinearAlgebra
 using TOML
 using HDF5
 include("h5_metadata_check.jl")
@@ -56,7 +57,7 @@ include("display_check.jl")
             # The solve's ξ solution, with its derivative stores populated by construction.
             sol = ffs.solution
             @test sol isa FFS.SolutionProfiles
-            @test sol.basis === :el_axis
+            @test sol.u_store[:, :, 1, end] == I
             @test sol.step == size(sol.u_store, 4)
             @test size(sol.du_store) == (ffs.numpert_total, ffs.numpert_total, sol.step)
             @test size(sol.xi_s_store) == (ffs.numpert_total, ffs.numpert_total, sol.step)
@@ -103,7 +104,7 @@ include("display_check.jl")
             ffs = ret.ffs
             riccati_result[] = ffs
             @test ffs.integrator === :riccati
-            @test ffs.solution !== nothing && ffs.solution.basis === :el_axis
+            @test ffs.solution !== nothing && ffs.solution.u_store[:, :, 1, end] == I
             @test ffs.solution.step == length(ffs.solution.psi_store) == size(ffs.solution.du_store, 3)
             # Each surface carries the Mercier exponent its crossing used; Forward builds the same series.
             @test all(s -> length(s.alpha) == length(s.m), ffs.surfaces)
@@ -199,7 +200,8 @@ include("display_check.jl")
 
                     sol = ffs.solution
                     @test sol isa FFS.SolutionProfiles
-                    @test sol.basis === :unit_edge
+                    @test size(sol.u_store, 3) == 1   # no conjugate momentum
+                    @test sol.u_store[:, :, 1, end] ≈ I rtol = 1e-8
                     @test ffs.basis !== nothing && sol.psi_store == ffs.basis.psi[.!ffs.basis.issing]
                     @test sol.step == length(sol.psi_store) == size(sol.u_store, 4)
                     @test !iszero(sol.du_store)      # analytic galerkin Ξ′

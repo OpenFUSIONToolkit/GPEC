@@ -258,7 +258,7 @@ effective-field total can also differ by a grid-independent amount on some equil
 not a check of the algebra, since an error that moves a total by a few percent stays below it.
 """
 function decompose_plasma_energy(ffs::FFS.ForceFreeStatesResult; eigenmodes::AbstractVector{<:Integer}=[1])
-    ffs.solution !== nothing && ffs.solution.basis === :el_axis || throw(ArgumentError("energy decomposition needs an ODE integrator's ξ solution"))
+    ffs.solution !== nothing && size(ffs.solution.u_store, 3) == 2 || throw(ArgumentError("energy decomposition needs an ODE integrator's ξ solution"))
     ffs.free_boundary === nothing && throw(ArgumentError("energy decomposition needs the free-boundary eigenmodes (vac_flag = true)"))
     ffs.nlow == ffs.nhigh || throw(ArgumentError("energy decomposition handles a single toroidal mode number"))
     ffs.mats.kinetic === nothing || throw(ArgumentError("energy decomposition handles ideal solves only, not kinetic ones"))

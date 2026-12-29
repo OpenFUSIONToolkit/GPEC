@@ -97,15 +97,23 @@ The number of Julia threads is set at startup (`-t N` or `JULIA_NUM_THREADS`); t
 | `ForceFreeStates/FreeBoundaryStability/W_freeboundary_eigenmodes` | the eigenvectors, unit power norm |
 | `ForceFreeStates/FreeBoundaryStability/vacuum_eigenvalue` | least eigenvalue of the vacuum energy matrix |
 | `ForceFreeStates/EdgeScan/` | `total_energy`, `plasma_energy`, `vacuum_energy` and `vacuum_eigenvalue` against `psi` and `q` as the control surface moves outward from `dW_edge_scan_start` |
-| `ForceFreeStates/Solutions/ForwardIntegration/` | the forward integrator's `psi`, `q`, `xi_psi`, `xi_s`, `dxi_psidpsi` profiles and the `crit` scan whose zero crossings mark fixed-boundary instability |
+| `ForceFreeStates/Solutions/ForwardIntegration/` | the `"Forward"` or `"Riccati"` solution: `psi`, `q`, `xi_psi`, its momentum `u2`, `xi_s`, `dxi_psidpsi`, and the `crit` scan whose zero crossings mark fixed-boundary instability |
 | `ForceFreeStates/EulerLagrangeMatrices/` | the ``\bar{F}``, ``\bar{K}``, ``\bar{G}`` matrices on `psi`, written when `write_el_matrices = true` |
 | `ForceFreeStates/LayerOverlap/` | the resistive-layer overlap scan, when `psilim_from_layer_overlap` is set (table below) |
 | `SingularSurfaces/rational_psi`, `rational_q`, `rational_m`, `rational_n`, `dqdpsi` | the rational surfaces of the domain, core to edge |
 | `SingularSurfaces/D_I`, `E`, `F`, `G`, `H`, `K`, `M` | the Mercier index and the Glasser–Greene–Johnson layer coefficients at each surface |
 | `SingularSurfaces/alpha` | the Mercier exponent ``\alpha = \sqrt{-D_I}`` the solve's asymptotic series used at each surface; it approaches the value from `D_I` as `delta_mlow` and `delta_mhigh` are raised |
-| `SingularSurfaces/ca_left`, `ca_right` | the asymptotic (large, small) coefficients on either side of each surface, from ideal crossings |
+| `SingularSurfaces/ca_left`, `ca_right` | the asymptotic (large, small) coefficients of the same solutions as `xi_psi` on either side of each surface, from ideal crossings; the resonant large coefficient is zero |
 | `SingularSurfaces/Delta_prime_matrix` | the free-boundary Δ′ matrix in the PEST-3 convention, from `"Riccati"` or `"Galerkin"`, with `pest3_A`, `pest3_B`, `pest3_Gamma`; `Delta_prime_raw_freeboundary` is the side-major (left, right) matrix they are folded from. The same set with a `_fixedboundary` suffix is the Δ′ with a conformal wall on the plasma, `Delta_EF` the error-field response, and `edge_response` the edge momentum of each fixed-boundary big-solution column (what matching needs for the matched `W_plasma`) |
 | `SingularSurfaces/Kinetic/` | the surfaces of a kinetic solve |
+
+Every integrator stores its ``\xi`` solutions in the same basis: column ``j`` of `xi_psi` (`ffs.solution.u_store[:, :, 1, k]`) has unit displacement of edge harmonic ``j`` and none of the others, with or without a vacuum. The free-boundary eigenmodes are linear combinations of the columns:
+
+```julia
+xi_least_stable = ffs.solution.u_store[:, :, 1, k] * ffs.free_boundary.wt[:, 1]   # at ffs.solution.psi_store[k]
+```
+
+This basis does not exist when the edge is exactly marginal to a fixed-boundary mode, where ``W_P`` is also singular; the solve warns when the edge is close to that.
 
 The energy matrices are power-normalized: the eigenmode energies are the generalized eigenvalues of the pencil ``W v = \lambda N v``, with ``N`` the surface-norm matrix ``\xi^\dagger N \xi = \langle|\xi|^2\rangle`` built from the Jacobian Fourier coefficients, so each is an energy per unit surface-averaged squared displacement rather than joules, and the spectrum is invariant to the working coordinate because ``W`` and ``N`` transform by the same congruence.
 `Info/psilim` and `Info/qlim` record the outer edge of the integration domain.

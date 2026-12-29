@@ -25,10 +25,11 @@ function save_to_hdf5(
     diag = result.diagnostics
     msing = length(result.surfaces)
     # Closed ξ profiles share dataset names and (mode, solution, psi) axis order across the Solutions groups:
-    # ForwardIntegration for an ODE integrator's columns, GalerkinIntegration for the ideal Galerkin solution and Match
+    # ForwardIntegration for an ODE integrator's solution, GalerkinIntegration for the ideal Galerkin solution and Match
     # for a MatchProblem solution (the last two on the grid of the outer solutions).
-    xi_solution = (result.solution !== nothing && result.solution.basis === :el_axis) ? result.solution : nothing
-    unit_edge_solution = (result.solution !== nothing && result.solution.basis === :unit_edge) ? result.solution : nothing
+    on_outer_grid = result.closure === :matched || result.integrator === :galerkin
+    ode_solution = on_outer_grid ? nothing : result.solution
+    outer_solution = on_outer_grid ? result.solution : nothing
 
 
     # File-level metadata contract (schema_version, Conventions, title, date).
@@ -42,13 +43,13 @@ function save_to_hdf5(
         write_galerkin!(out_h5, gal_data, result.basis; basis_output=result.control.algorithm.basis_output)
     end
 
-    if unit_edge_solution !== nothing
+    if outer_solution !== nothing
         group = result.closure === :matched ? "ForceFreeStates/Solutions/Match" : "ForceFreeStates/Solutions/GalerkinIntegration"
-        out_h5["$group/psi"] = unit_edge_solution.psi_store
-        out_h5["$group/q"] = unit_edge_solution.q_store
-        out_h5["$group/xi_psi"] = unit_edge_solution.u_store[:, :, 1, :]
-        out_h5["$group/dxi_psidpsi"] = unit_edge_solution.du_store
-        out_h5["$group/xi_s"] = unit_edge_solution.xi_s_store
+        out_h5["$group/psi"] = outer_solution.psi_store
+        out_h5["$group/q"] = outer_solution.q_store
+        out_h5["$group/xi_psi"] = outer_solution.u_store[:, :, 1, :]
+        out_h5["$group/dxi_psidpsi"] = outer_solution.du_store
+        out_h5["$group/xi_s"] = outer_solution.xi_s_store
     end
 
     save_equilibrium_ingest!(out_h5, equil)
@@ -114,10 +115,10 @@ function save_to_hdf5(
     out_h5["$fwd/nstep_total"] = diag !== nothing ? diag.total_steps : 0  # Total ODE solver steps taken
     out_h5["$fwd/psi"] = diag !== nothing ? diag.psi_store : Float64[]
     out_h5["$fwd/q"] = diag !== nothing ? diag.q_store : Float64[]
-    out_h5["$fwd/xi_psi"] = xi_solution !== nothing ? xi_solution.u_store[:, :, 1, :] : ComplexF64[]
-    out_h5["$fwd/u2"] = xi_solution !== nothing ? xi_solution.u_store[:, :, 2, :] : ComplexF64[] # conjugate momenta of ξ_ψ
-    out_h5["$fwd/dxi_psidpsi"] = xi_solution !== nothing ? xi_solution.du_store : ComplexF64[]
-    out_h5["$fwd/xi_s"] = xi_solution !== nothing ? xi_solution.xi_s_store : ComplexF64[]
+    out_h5["$fwd/xi_psi"] = ode_solution !== nothing ? ode_solution.u_store[:, :, 1, :] : ComplexF64[]
+    out_h5["$fwd/u2"] = ode_solution !== nothing ? ode_solution.u_store[:, :, 2, :] : ComplexF64[] # conjugate momenta of ξ_ψ
+    out_h5["$fwd/dxi_psidpsi"] = ode_solution !== nothing ? ode_solution.du_store : ComplexF64[]
+    out_h5["$fwd/xi_s"] = ode_solution !== nothing ? ode_solution.xi_s_store : ComplexF64[]
     out_h5["$fwd/crit"] = diag !== nothing ? diag.crit_store : Float64[]
 
     # Write edge stability scan data (only present when dW_edge_scan_start < psilim).
@@ -173,7 +174,6 @@ function save_to_hdf5(
         end
     end
 
-    # Per-surface ca-based Δ' (`sing.delta_prime`) is a stub; only the BVP matrix is emitted (see SingType.delta_prime docstring).
 
     # Write the Δ' payload on one set of canonical paths, whichever formalism produced it
     # (Riccati BVP or Galerkin): both compute the same quantities in the same PEST-3
