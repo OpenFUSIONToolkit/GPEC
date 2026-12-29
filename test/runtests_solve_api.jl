@@ -677,6 +677,26 @@ include("display_check.jl")
     # Each workflow is run from a deck through `main` and from the same inputs through the API.
     # A known drift is `@test_broken`, so the change that removes it surfaces as an unexpected pass.
     @testset "deck and API parity" begin
+        @testset "Solov'ev geometry $method" for method in ("numerical", "auto", "analytic")
+            mktempdir() do dir
+                inputs = Dict("Equilibrium" => Dict("geometry_method" => method, "jac_type" => "boozer", "mpsi" => 48, "mtheta" => 64),
+                    "Solovev" => Dict("a" => 0.2, "q0" => 1.5),
+                    "ForceFreeStates" => Dict("nn" => 1, "vac_flag" => false,
+                        "truncate_at_rational_offset" => false, "integrator" => "Forward"))
+                open(io -> TOML.print(io, inputs), joinpath(dir, "gpec.toml"), "w")
+                from_deck = GPEC.main([dir]).ffs
+                src = GPEC.Equilibrium.SolovevConfig(; a=0.2, q0=1.5)
+                eq = PlasmaEquilibrium(src; geometry_method=method, jac_type="boozer", mpsi=48, mtheta=64)
+                api = solve(eq, Forward(); nn=1, vac_flag=false, truncate_at_rational_offset=false)
+                @test api.metric.fs ≈ from_deck.metric.fs rtol = 1e-12
+                @test api.wp ≈ from_deck.wp rtol = 1e-10
+                restored = GPEC.equilibrium_from_h5(joinpath(dir, "gpec.h5")).equil
+                @test restored.config.geometry_method == method
+                @test restored.params.geometry_method_resolved == (method == "auto" ? "analytic" : method)
+                @test GPEC.Equilibrium.metric_at(restored, 0.423, 0.137).g ≈ GPEC.Equilibrium.metric_at(eq, 0.423, 0.137).g rtol = 1e-12
+            end
+        end
+
         @testset "hdf5 file forcing" begin
             pe_kwargs = (; compute_singular_coupling=true)
             mktempdir() do dir

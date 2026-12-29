@@ -747,7 +747,7 @@ Build the (ψ,θ) flux→cylindrical transformation geometry on the DFT θ grid:
 transformation matrix entries t11/t12/t21/t22/t33 and the Jacobian J_theta, as
 `[mtheta, npsi]` arrays (one column per flux surface), shared by the ξ and b reconstructions.
 
-The smooth rzphi primitives are sampled at the equilibrium ψ-knots and cubic-resampled onto
+Analytic geometry is evaluated directly on the DFT grid. Numerical primitives are cubic-resampled onto
 `psi_grid`. Their ψ-derivatives come from differentiating that resample spline, not from
 resampling the bicubic's own ψ-derivatives, which are only C¹ and ring near the axis and edge.
 """
@@ -758,6 +758,21 @@ function _build_rzphi_geometry(
 )
     npsi = length(psi_grid)
     R0 = equil.ro
+
+    if equil.params.geometry_method_resolved == "analytic"
+        t11, t12, t21, t22, t33, J_theta = ntuple(_ -> Matrix{Float64}(undef, mtheta, npsi), 6)
+        Utilities.@gpec_threads for i in eachindex(psi_grid)
+            surface = Equilibrium.analytic_surface(equil, psi_grid[i])
+            for j in 1:mtheta
+                point = Equilibrium.surface_point(surface, (j - 1) / mtheta)
+                t11[j, i], t12[j, i] = point.r
+                t21[j, i], t22[j, i] = point.z
+                t33[j, i] = -1.0 / (2π * point.R)
+                J_theta[j, i] = point.J
+            end
+        end
+        return (; t11, t12, t21, t22, t33, J_theta)
+    end
 
     knot_psi = collect(equil.rzphi_xs)   # coarse equilibrium ψ-knots
     nknot = length(knot_psi)
