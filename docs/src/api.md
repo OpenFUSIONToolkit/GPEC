@@ -98,6 +98,10 @@ A forcing file is replayed from its raw contents under `Input/RawInputs/ForcingT
 
 ## Equilibrium and kinetic profiles
 
+For pointwise geometry, use `Equilibrium.geometry_at(eq, psi, theta)`, `Equilibrium.metric_at(eq, psi, theta)`
+or `Equilibrium.metric_derivatives_at(eq, psi, theta)`. Use normalized poloidal flux and a poloidal angle in turns.
+The metric is covariant in normalized flux, poloidal turns and toroidal turns.
+
 Analytic equilibria take their parameters from a config object, with the `eq_type` implied, and IMAS equilibria from a data dictionary:
 
 ```julia

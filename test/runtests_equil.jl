@@ -720,6 +720,26 @@ using Printf
             return Eq.equilibrium_solver(dri)
         end
 
+        @testset "Flux-coordinate geometry at and between nodes" begin
+            pe = build_solovev_equilibrium()
+            s, t = 0.437, 0.221
+            point = Eq.geometry_at(pe, s, t)
+            metric = Eq.metric_at(pe, s, t)
+            deriv = Eq.metric_derivatives_at(pe, s, t)
+            @test point.J == metric.J == deriv.J
+            @test point.R ≈ Eq.flux_surface_metric(pe, s, t).r
+            @test metric.g ≈ deriv.g
+            @test metric.g[3, 3] ≈ (2π * point.R)^2
+            h = 1e-6
+            @test deriv.ds ≈ (Eq.metric_at(pe, s + h, t).g - Eq.metric_at(pe, s - h, t).g) / (2h) rtol = 1e-7
+            @test deriv.dt ≈ (Eq.metric_at(pe, s, t + h).g - Eq.metric_at(pe, s, t - h).g) / (2h) rtol = 1e-7
+            grid = zeros(length(pe.rzphi_xs), length(pe.rzphi_ys), 8)
+            Eq.metric_grid!(grid, pe)
+            i, j = 19, 22
+            node = Eq.metric_at(pe, pe.rzphi_xs[i], pe.rzphi_ys[j])
+            @test grid[i, j, 1:6] ≈ node.g[[1, 5, 9, 8, 3, 2]] / node.J rtol = 1e-10
+        end
+
         @testset "Solovev flux map is exact, live and replayed" begin
             eq_config = Eq.EquilibriumConfig(; eq_type="sol", eq_filename="unused", jac_type="pest",
                 grid_type="core_edge_packed", psilow=1e-4, psihigh=0.99, mpsi=32, mtheta=64)
