@@ -14,6 +14,7 @@ const TEST_SUITES = [
     "runtests_coordinate_invariant.jl" => "core",
     "runtests_eulerlagrange.jl" => "core",
     "runtests_solovev_geometry.jl" => "core",
+    "runtests_solovev_ideal.jl" => "core",
     "runtests_riccati.jl" => "core",
     "runtests_galerkin.jl" => "core",
     "runtests_galerkin_cholesky.jl" => "core",
