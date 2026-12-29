@@ -47,6 +47,41 @@ Its global boundary-value problem over all surfaces gives the Δ′ matrix of [G
 
 `kinetic = "KineticForces"` replaces the ideal energy matrices by their drift-kinetic form, which needs `[Equilibrium] kinetic_file`; see [Kinetic Forces](kinetic_forces.md).
 
+## Analytic ideal crossing benchmark
+
+Run `julia --project=. test/verification/solovev_ideal.jl` to compare Forward and Riccati with an exact linearized
+``n=3`` Solov'ev perturbation. Append `--scan` to vary the poloidal bandwidth, radial resolution and
+`singfac_min` separately with Forward. The calculation prescribes the total displacement at the last stored
+surface and omits the vacuum and external forcing.
+
+In right-handed laboratory cylindrical coordinates, use outward flux ``\psi=a^2\psi_N`` and ``\mu_0=1``.
+The unit-elongation equilibrium and complex displacement amplitude multiplying ``e^{3i\phi_{\rm lab}}`` are
+
+```math
+\begin{aligned}
+\psi &= (R^2-1)^2/4+R^2Z^2,\quad \mathbf B = (2RZ,3/R,1-R^2-2Z^2),\quad p=4(a^2-\psi),\\
+L &= R^2(R^2/2+4Z^2-1),\quad D = 9/(2R^2),\\
+\boldsymbol\xi &= \big(L-3D+9iZ,\ i(L+R^4/3+D)-3Z,\ 3iR\big).
+\end{aligned}
+```
+
+Direct differentiation gives ``\nabla\cdot\boldsymbol\xi=0`` and
+``\nabla\times\mathbf b=12i\boldsymbol\xi`` for ``\mathbf b=\nabla\times(\boldsymbol\xi\times\mathbf B)``.
+The pressure perturbation is ``4\boldsymbol\xi\cdot\nabla\psi``.
+The script projects the cylindrical expressions into Hamada, PEST and Boozer coordinates independently of the computed equilibrium.
+It reports the condition number of the column-normalized edge matrix and the largest relative 2-norm errors
+in the displacement and Jacobian-weighted radial flux spectra at saved nodes nearest ``\psi_N=0.25,0.5,0.75``.
+
+At ``a=0.1`` the integration encounters no rational surface. At ``a=0.2`` it crosses ``q=5/3`` at
+``\psi_N\simeq0.6632835362``. The resonant flux vanishes there for any finite displacement.
+The more discriminating checks compare the ``m=5`` displacement and its radial derivative with the smooth
+solution at both ends of the Frobenius crossing. The derivative reference uses a centered difference
+of the analytic projection with step ``10^{-5}`` in ``\psi_N``. The last columns give the absolute large-
+and small-solution coefficients of the reconstructed state in each local Frobenius basis.
+
+The [geometry derivation](equilibrium.md) gives the angle weights and Jacobian for each coordinate system.
+The benchmark uses an independent Fourier primitive of each angular weight to project the cylindrical solution.
+
 ## Running it
 
 From `examples/DIIID-like_ideal_example/gpec.toml` (abridged):
