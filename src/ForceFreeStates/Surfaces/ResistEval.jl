@@ -96,12 +96,9 @@ function resist_geometry(equil::Equilibrium.PlasmaEquilibrium,
     R_min = Inf
     for itheta in 1:ntheta
         theta = equil.rzphi_ys[itheta]
-        f1 = equil.rzphi_rsquared((psi_f, theta))
-        f2 = equil.rzphi_offset((psi_f, theta))
-        jac = equil.rzphi_jac((psi_f, theta))
-        fy1 = FastInterpolations.deriv_view(equil.rzphi_rsquared, (0, 1))((psi_f, theta))
-        fy2 = FastInterpolations.deriv_view(equil.rzphi_offset, (0, 1))((psi_f, theta))
-        fy3 = FastInterpolations.deriv_view(equil.rzphi_nu, (0, 1))((psi_f, theta))
+        g = Equilibrium.rzphi_primitives(equil, psi_f, theta; with_nu=true)
+        f1, f2, jac = g.r2, g.deta, g.jac
+        fy1, fy2, fy3 = g.r2_y, g.deta_y, g.nu_y
 
         rfac = sqrt(f1)
         eta = twopi * (theta + f2)

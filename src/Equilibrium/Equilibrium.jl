@@ -27,7 +27,7 @@ using Roots
 using TOML
 using FastInterpolations
 using AdaptiveArrayPools
-import StaticArrays: @MMatrix, SVector
+import StaticArrays: @MMatrix, SVector, SMatrix
 import ..Utilities
 import IMASdd
 
@@ -46,6 +46,7 @@ include("Axisymmetric/SolveTolerances.jl")
 include("Grid/GridRefinement.jl")
 include("Grid/PsiGrid.jl")
 include("Axisymmetric/Separatrix.jl")
+include("Derived/GeometryEvaluation.jl")
 include("Derived/FluxSurfaceMetrics.jl")
 include("Derived/CoordinateInvariant.jl")
 include("Sources/GFile.jl")
@@ -67,7 +68,7 @@ export reform, EquilibriumConfig, PlasmaEquilibrium, EquilibriumParameters, Anal
     ProfileSplines, GeometryProfileSplines, compute_geometry_profiles,
     KineticProfileSplines, kinetic_profile_splines, shift_exb_rotation,
     KineticProfileData, IonSpecies, read_kinetic_file, write_kinetic_h5, attach_kinetic_profiles!
-export flux_surface_metric, flux_surface_area
+export flux_surface_metric, flux_surface_area, geometry_at, metric_at, metric_derivatives_at
 export wants_two_pass, refined_psi_grid, merge_mandatory_nodes, bracket_mandatory_nodes, enforce_min_spacing, implied_knot_count
 export compute_jac_delpsi, compute_sqrt_jac_delpsi, compute_sqrtamat, rootarea_to_area_weight, area_to_rootarea_weight
 

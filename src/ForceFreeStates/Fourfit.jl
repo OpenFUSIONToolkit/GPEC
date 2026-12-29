@@ -164,54 +164,7 @@ function make_metric(equil::Equilibrium.PlasmaEquilibrium, mpert::Int)
     metric.xs .= equil.rzphi_xs
     metric.ys .= equil.rzphi_ys .* 2π
 
-    # Temporary array for the covariant basis vectors over J
-    v = @MMatrix zeros(Float64, 3, 3)
-
-    # --- Main computation loop over the (ψ, θ) grid ---
-    # Access grid point values and derivatives directly from interpolant storage
-    for ipsi in 1:mpsi
-        for jtheta in 1:mtheta
-            theta_norm = equil.rzphi_ys[jtheta] # θ is from 0 to 1
-
-            # Grid point values: nodal_derivs.partials[1,:,:] = f, [2,:,:] = ∂f/∂ψ, [3,:,:] = ∂f/∂θ
-            r_coord_sq = equil.rzphi_rsquared.nodal_derivs.partials[1, ipsi, jtheta]
-            eta_offset = equil.rzphi_offset.nodal_derivs.partials[1, ipsi, jtheta]
-            jac = equil.rzphi_jac.nodal_derivs.partials[1, ipsi, jtheta]
-            jac1 = equil.rzphi_jac.nodal_derivs.partials[2, ipsi, jtheta] # ∂J/∂ψ
-
-            rfac = sqrt(r_coord_sq)
-            eta = 2π * (theta_norm + eta_offset)
-            r_major = equil.ro + rfac * cos(eta) # This is the R coordinate
-
-            # --- Covariant basis vectors e_ψ, e_θ, e_ζ divided by J ---
-            fx1 = equil.rzphi_rsquared.nodal_derivs.partials[2, ipsi, jtheta]
-            fx2 = equil.rzphi_offset.nodal_derivs.partials[2, ipsi, jtheta]
-            fx3 = equil.rzphi_nu.nodal_derivs.partials[2, ipsi, jtheta]
-            fy1 = equil.rzphi_rsquared.nodal_derivs.partials[3, ipsi, jtheta]
-            fy2 = equil.rzphi_offset.nodal_derivs.partials[3, ipsi, jtheta]
-            fy3 = equil.rzphi_nu.nodal_derivs.partials[3, ipsi, jtheta]
-
-            v[1, 1] = fx1 / (2.0 * rfac * jac)
-            v[1, 2] = fx2 * 2π * rfac / jac
-            v[1, 3] = fx3 * r_major / jac
-            v[2, 1] = fy1 / (2.0 * rfac * jac)
-            v[2, 2] = (1.0 + fy2) * 2π * rfac / jac
-            v[2, 3] = fy3 * r_major / jac
-            v[3, 3] = 2π * r_major / jac
-
-            # Store results
-            v1 = @view v[1, :]
-            v2 = @view v[2, :]
-            metric.fs[ipsi, jtheta, 1] = dot(v1, v1) * jac
-            metric.fs[ipsi, jtheta, 2] = dot(v2, v2) * jac
-            metric.fs[ipsi, jtheta, 3] = v[3, 3] * v[3, 3] * jac
-            metric.fs[ipsi, jtheta, 4] = v[2, 3] * v[3, 3] * jac
-            metric.fs[ipsi, jtheta, 5] = v[3, 3] * v[1, 3] * jac
-            metric.fs[ipsi, jtheta, 6] = dot(v1, v2) * jac
-            metric.fs[ipsi, jtheta, 7] = jac
-            metric.fs[ipsi, jtheta, 8] = jac1
-        end
-    end
+    Equilibrium.metric_grid!(metric.fs, equil)
 
     # FFT after dropping the duplicated θ=2π endpoint (matches Fortran fspline_fit_2)
     metric.fourier_coeffs = Utilities.FourierCoefficients(metric.xs, metric.ys, metric.fs, mpert - 1)
