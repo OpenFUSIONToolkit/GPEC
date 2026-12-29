@@ -79,7 +79,7 @@ already true, so the galerkin-matched path keeps its analytic derivatives.
 
 Derivatives are recomputed rather than accumulated during integration because they are
 needed only at saved nodes, not at every Runge-Kutta stage. Recomputing after the Gaussian
-fixup transforms and the free-boundary normalization is exact rather than merely close: the
+fixup transforms and the edge normalization is exact rather than merely close: the
 Euler-Lagrange system is linear in `u`, and both operations right-multiply the solution by a
 mixing matrix `T`, so `du(ψ, u·T) = du(ψ, u)·T`.
 

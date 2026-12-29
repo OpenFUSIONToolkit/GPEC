@@ -55,9 +55,9 @@ records needed to undo it, and singular-surface asymptotic coefficients.
   - `xi_s_store::Array{ComplexF64,3}` - Clebsch displacement Ξ_s (Glasser 2016 Eq. 18) at each stored step; empty until materialized, like `du_store`.
   - `du_store_populated::Bool` - True once `du_store`/`xi_s_store` hold valid data in the final basis.
   - `crit_store::Vector{Float64}` - Critical eigenvalue (smallest eigenvalue of W⁻¹) at each stored step.
-  - `ca_r::Array{ComplexF64,4}` - Asymptotic coefficients right of each singular surface, shape `(numpert_total, numpert_total, 2, msing)`.
+  - `ca_r::Array{ComplexF64,4}` - Asymptotic coefficients of the columns of `u_store` right of each singular surface, shape `(numpert_total, numpert_total, 2, msing)`.
   - `ca_l::Array{ComplexF64,4}` - Asymptotic coefficients left of each singular surface, same shape.
-  - `ca_populated::Bool` - True once an ideal crossing has filled `ca_l`/`ca_r`; false on kinetic and galerkin-matched runs, where the writer emits zero-extent datasets.
+  - `ca_populated::Bool` - True once `crossing_coefficients!` has filled `ca_l`/`ca_r`; false on kinetic and galerkin-matched runs, where the writer emits zero-extent datasets.
   - `edge_scan::EdgeScanState` - Edge dW scan results; a disabled sentinel (`N_edge = 0`) unless `findmax_dW_edge!` ran.
   - `psifac::Float64` - Current ψ of the integrator.
   - `q::Float64` - q at `psifac`.
@@ -150,28 +150,6 @@ function grow_reduction_store!(odet::OdeState)
     append!(odet.fixstep, zeros(Int64, added))
     odet.numunorms_init = cap + added
     return odet
-end
-
-"""
-    compute_delta_prime_from_ca!(odet, intr, equil)
-
-**Stub, not physically valid.** Fill each surface's `delta_prime` with the per-surface estimate
-`(1 - ca_l[i,c,2,s]) / (4π²·psio)` from the asymptotic coefficients, `c` being the column in which the small
-solution of resonance `i` starts. It ignores inter-surface coupling and the vacuum, so it does not agree with the
-physical `ForceFreeStatesResult.delta_prime`.
-"""
-function compute_delta_prime_from_ca!(odet::OdeState, intr::ForceFreeStatesInternal, equil::Equilibrium.PlasmaEquilibrium)
-    denom = (2π)^2 * equil.psio  # = twopi * chi1 in SingularCoupling.jl
-    for s in 1:intr.msing
-        sing = intr.sing[s]
-        n_modes = length(sing.m)
-        resize!(intr.sing[s].delta_prime, n_modes)
-        for i in 1:n_modes
-            ipert_res = 1 + sing.m[i] - intr.mlow + (sing.n[i] - intr.nlow) * intr.mpert
-            column = 1 <= ipert_res <= intr.numpert_total ? findfirst(isone, @view odet.ca_r[ipert_res, :, 2, s]) : nothing
-            intr.sing[s].delta_prime[i] = column === nothing ? 0.0 + 0.0im : (1 - odet.ca_l[ipert_res, column, 2, s]) / denom
-        end
-    end
 end
 
 # Empirical (a, b) of STRIDE's log-divergent ODE cost model at the axis, rational surfaces and edge.
@@ -275,7 +253,7 @@ end
 
 Forward branch of [`eulerlagrange_integration`](@ref): integrates chunk by chunk from the axis,
 applying Gaussian reduction whenever the condition number of u₁ exceeds `ctrl.algorithm.renorm_threshold` and undoing it
-via `transform_u!` at the end, so `odet.u_store` comes back dense in the axis basis. `ctrl.algorithm`
+via `transform_u!` at the end. `odet.u_store` comes back with unit edge displacement. `ctrl.algorithm`
 must be a `Forward`, whose settings it reads; `verbose` overrides `intr.verbose` for progress logging.
 """
 function forward_eulerlagrange_integration(ctrl::ForceFreeStatesControl, equil::Equilibrium.PlasmaEquilibrium, mats::MatrixSplines, intr::ForceFreeStatesInternal;
@@ -322,7 +300,11 @@ function forward_eulerlagrange_integration(ctrl::ForceFreeStatesControl, equil::
 
     # Undo Gaussian reduction to get true solution vectors
     transform_u!(odet, intr)
-    bases === nothing || fill_crossings!(odet, bases, crossing_fill_fractions(ctrl), equil, intr)
+    normalize_edge_displacement!(odet)
+    if bases !== nothing
+        crossing_coefficients!(odet, bases, intr)
+        fill_crossings!(odet, bases, crossing_fill_fractions(ctrl), equil, intr)
+    end
 
     return odet, nothing
 end
@@ -584,8 +566,7 @@ end
 Cross ideal singular surface `ising` in its asymptotic basis [Glasser & Kolemen 2018, Phys. Plasmas 25, 082502,
 Eq. 36]: the solutions are expanded in the left basis, the column carrying each resonance's big solution ends at
 the surface, the nonresonant coefficients continue into the right basis, and each small solution starts there in
-the freed column. `basis` is the surface's entry of `asymptotic_bases`. Records both coefficient sets in
-`odet.ca_l` and `odet.ca_r`, and the column reduction for `transform_u!`. Fortran `ode_ideal_cross` steps across
+the freed column. `basis` is the surface's entry of `asymptotic_bases`. Records the column reduction for `transform_u!`. Fortran `ode_ideal_cross` steps across
 with a trapezoidal rule instead.
 """
 function cross_ideal_singular_surf!(
@@ -605,10 +586,7 @@ function cross_ideal_singular_surf!(
     pivots, factors = eliminate_big_solutions!(ca, ipert_res)
     next_fixup!(odet)
     record_crossing!(odet, pivots, factors)
-    odet.ca_l[:, :, :, ising] .= ca
     start_small_solutions!(ca, ipert_res, pivots)
-    odet.ca_r[:, :, :, ising] .= ca
-    odet.ca_populated = true
 
     odet.psifac += 2 * basis.dpsi
     state_from_basis!(odet.u, basis.right, [ca[:, :, 1]; ca[:, :, 2]])
@@ -1190,4 +1168,28 @@ With `kinetic=true` the non-Hermitian kinetic A is used.
     mul!(tmp_mat, cmat, u1)
     xi_s .-= tmp_mat
     return xi_s
+end
+
+"""
+    compute_node_momentum!(u2, du1, u1, mats, modes, q, psieval; hint=Ref(1))
+
+Evaluate the conjugate momentum u₂ = Q·(F̄·Q·Ξ′_ψ + K̄·Ξ_ψ), Q = diag(m − nq) [Glasser Phys. Plasmas 2016 112506
+Eqs. 22-24], of an ideal solution at `psieval` into `u2`. `du1` and `u1` are the Ξ′_ψ and Ξ_ψ blocks at that ψ, and `q`
+is the safety factor there.
+"""
+@with_pool pool function compute_node_momentum!(u2::AbstractMatrix{ComplexF64}, du1::AbstractMatrix{ComplexF64}, u1::AbstractMatrix{ComplexF64},
+    mats::MatrixSplines, modes::ModeSpace, q::Float64, psieval::Float64; hint::Base.RefValue{Int}=Ref(1))
+
+    fmat_lower = acquire!(pool, ComplexF64, modes.numpert_total, modes.numpert_total)
+    kmat = similar!(pool, fmat_lower)
+    mats.ideal.F_spline_lower(vec(fmat_lower), psieval; hint=hint)
+    mats.ideal.K_spline(vec(kmat), psieval; hint=hint)
+    singfac = vec((modes.mlow:modes.mhigh) .- q .* (modes.nlow:modes.nhigh)')
+
+    u2 .= singfac .* du1
+    lmul!(UpperTriangular(fmat_lower'), u2)
+    lmul!(LowerTriangular(fmat_lower), u2)
+    mul!(u2, kmat, u1, 1, 1)
+    u2 .*= singfac
+    return u2
 end

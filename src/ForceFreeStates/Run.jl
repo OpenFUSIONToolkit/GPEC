@@ -89,7 +89,6 @@ function run_force_free_states(
                 @info "Computing free boundary energies ($wall_desc)"
             end
             free_energies = free_run(plasma_energy_matrix(odet.u, equil.psio), ctrl, equil, mats, intr; verbose=intr.verbose)
-            normalize_eigenfunctions!(odet, free_energies.wt, equil.psio)
             if real(free_energies.et[1]) < 0
                 if intr.verbose
                     @warn "Free-boundary mode unstable for n = $nstring"

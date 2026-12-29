@@ -237,8 +237,8 @@ end
 """
     decompose_plasma_energy(ffs; eigenmodes=[1]) -> NamedTuple
 
-Decompose δW_p of the free-boundary eigenmodes `eigenmodes` of an ideal, single-n FFS solve by the Forward
-or Riccati integrator with the vacuum response (`vac_flag = true`). Fields of the result:
+Decompose δW_p of the free-boundary eigenmodes `eigenmodes` of an ideal, single-n FFS solve
+with the vacuum response (`vac_flag = true`). Fields of the result:
 
   - `psi` - radial nodes (`radial_nodes`); `theta` - θ knots in [0, 1); `R`, `Z` - node positions in m
   - `terms` - `TERMS`, the names along the term axis
@@ -258,7 +258,8 @@ effective-field total can also differ by a grid-independent amount on some equil
 not a check of the algebra, since an error that moves a total by a few percent stays below it.
 """
 function decompose_plasma_energy(ffs::FFS.ForceFreeStatesResult; eigenmodes::AbstractVector{<:Integer}=[1])
-    ffs.solution !== nothing && ffs.solution.basis === :el_axis || throw(ArgumentError("energy decomposition needs an ODE integrator's ξ solution"))
+    ffs.solution === nothing && throw(ArgumentError("energy decomposition needs a ξ solution"))
+    ffs.closure === :matched && throw(ArgumentError("energy decomposition handles ideal solutions only, not matched ones"))
     ffs.free_boundary === nothing && throw(ArgumentError("energy decomposition needs the free-boundary eigenmodes (vac_flag = true)"))
     ffs.nlow == ffs.nhigh || throw(ArgumentError("energy decomposition handles a single toroidal mode number"))
     ffs.mats.kinetic === nothing || throw(ArgumentError("energy decomposition handles ideal solves only, not kinetic ones"))

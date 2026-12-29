@@ -109,8 +109,10 @@
         @test r.enabled == false
         @test repr(r) == "TearingResult(disabled)"
 
-        # With surfaces to analyse, the profiles must come from the equilibrium.
-        bare = (equil=(; kinetic=nothing), surfaces=[nothing], delta_prime=nothing)
+        # With surfaces to analyse, the solve must have computed Δ′ and the profiles must come from the equilibrium.
+        forward = (equil=(; kinetic=nothing), surfaces=[nothing], delta_prime=nothing)
+        @test_throws "needs the Δ′ matrix" solve(TearingProblem(forward), SLAYERModel())
+        bare = (equil=(; kinetic=nothing), surfaces=[nothing], delta_prime=(; freeboundary=(;)))
         @test_throws "carries no kinetic profiles" solve(TearingProblem(bare), SLAYERModel())
     end
 

@@ -214,10 +214,9 @@ The complete GPEC analysis pipeline:
 ### Stability
 - `SingType` - Singular surface data including:
   - Rational surface location (ψ, ρ, q = m/n, dq/dψ)
-  - Δ' (tearing stability parameter) — **stub**; the valid Δ' is `ForceFreeStatesResult.delta_prime` (`DeltaPrimeData`)
   - Asymptotic solution bases at the inner-layer boundaries
 - `ForceFreeStatesResult` - Published product of a solve: mode space, metric/matrix fits, singular
-  surfaces, and the per-integrator products (ξ solution and its basis, free-boundary energies,
+  surfaces, and the per-integrator products (ξ solution, free-boundary energies,
   STRIDE Δ', Galerkin solve). Optional products are `nothing` when the integrator that ran cannot
   supply them, and consumers warn-and-skip via `require` / `require_solution`.
 - `ForceFreeStatesInternal` - Solve-time scratch; does not cross a module boundary once the result

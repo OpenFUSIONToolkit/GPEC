@@ -1,15 +1,14 @@
 """
     SolutionProfiles
 
-The solve's ξ solution on its radial grid, in the exact shape PerturbedEquilibrium consumes.
+The solve's ξ solution on its radial grid, in the exact shape PerturbedEquilibrium consumes. Column `j` has unit
+displacement of edge mode `j`, whichever integrator ran; `u_store[:, :, 1, k] * free_boundary.wt` gives the free-boundary
+eigenmodes.
 Field names mirror the `OdeState` store subset so the consumers read the same names whichever
 formalism produced the solution.
 
 ## Fields
 
-  - `basis::Symbol` - The basis the profiles are in: `:el_axis` (an ODE integrator's solution columns) or
-    `:unit_edge` (the ideal Galerkin solution or a `MatchProblem` solution; each column has unit displacement of one
-    edge mode).
   - `step::Int` - Number of stored radial nodes.
   - `psi_store::Vector{Float64}` - ψ at each node.
   - `q_store::Vector{Float64}` - Safety factor at each node.
@@ -19,7 +18,6 @@ formalism produced the solution.
   - `xi_s_store::Array{ComplexF64,3}` - `(N, N, step)` Clebsch displacement Ξ_s.
 """
 struct SolutionProfiles
-    basis::Symbol
     step::Int
     psi_store::Vector{Float64}
     q_store::Vector{Float64}
@@ -158,8 +156,9 @@ gal_ef_columns(gal::GalerkinResult) = (2gal.msing+1):size(gal.edge_response, 2)
 gal_wp(gal::GalerkinResult, psio::Float64) = gal.edge_response[:, gal_ef_columns(gal)] ./ psio^2
 
 # `SolutionProfiles` of the closed columns `xi`, `xi_deriv` (npert, ngrid, ncol) on the grid of `basis`: on-surface
-# `issing` points are dropped and Ξ_s = −A⁻¹(B·Ξ′ + C·Ξ) as in `sing_der!`.
-function _unit_edge_profiles(basis::OuterSolutionBasis, xi::AbstractArray{ComplexF64,3}, xi_deriv::AbstractArray{ComplexF64,3}, mats::MatrixSplines)
+# `issing` points are dropped, and the conjugate momentum and Ξ_s follow from Ξ and Ξ′.
+function _outer_profiles(basis::OuterSolutionBasis, xi::AbstractArray{ComplexF64,3}, xi_deriv::AbstractArray{ComplexF64,3}, mats::MatrixSplines,
+    modes::ModeSpace)
     npert = size(xi, 1)
 
     keep = .!basis.issing
@@ -169,7 +168,6 @@ function _unit_edge_profiles(basis::OuterSolutionBasis, xi::AbstractArray{Comple
     dxi_f = xi_deriv[:, keep, :]
     ngrid_f = length(psi_f)
 
-    # u_store[:, :, 2] stays zero: the conjugate momentum has no consumer on this path.
     u_store = zeros(ComplexF64, npert, npert, 2, ngrid_f)
     du_store = zeros(ComplexF64, npert, npert, ngrid_f)
     xi_s_store = zeros(ComplexF64, npert, npert, ngrid_f)
@@ -179,11 +177,12 @@ function _unit_edge_profiles(basis::OuterSolutionBasis, xi::AbstractArray{Comple
         ξ = @view xi_f[:, ip, :]
         ξ′ = @view dxi_f[:, ip, :]
         @views u_store[:, :, 1, ip] .= ξ
+        @views compute_node_momentum!(u_store[:, :, 2, ip], ξ′, ξ, mats, modes, q_f[ip], psi_f[ip]; hint=hint)
         @views du_store[:, :, ip] .= ξ′
         @views compute_node_xi_s!(xi_s_store[:, :, ip], ξ′, ξ, mats, psi_f[ip]; hint=hint)
     end
 
-    return SolutionProfiles(:unit_edge, ngrid_f, psi_f, q_f, u_store, du_store, xi_s_store)
+    return SolutionProfiles(ngrid_f, psi_f, q_f, u_store, du_store, xi_s_store)
 end
 
 """
@@ -218,10 +217,10 @@ function build_result(
     # `SolutionProfiles.du_store`/`xi_s_store` populated by construction.
     solution = if odet !== nothing
         materialize_derivative_stores!(odet, equil, mats, intr)
-        SolutionProfiles(:el_axis, odet.step, odet.psi_store, odet.q_store,
+        SolutionProfiles(odet.step, odet.psi_store, odet.q_store,
             odet.u_store, odet.du_store, odet.xi_s_store)
     elseif !isempty(gal_ef)
-        _unit_edge_profiles(basis, @view(basis.xi[:, :, gal_ef]), @view(basis.xi_deriv[:, :, gal_ef]), mats)
+        _outer_profiles(basis, @view(basis.xi[:, :, gal_ef]), @view(basis.xi_deriv[:, :, gal_ef]), mats, intr)
     else
         nothing
     end
@@ -255,18 +254,17 @@ function build_result(
 end
 
 """
-    solution_state_at(ffs, psi; rtol=ffs.control.algorithm.eulerlagrange_tolerance) -> Array{ComplexF64,3}
+    solution_state_at(ffs, psi; rtol=1e-10) -> Array{ComplexF64,3}
 
-State `(u₁, u₂)` of a Forward or Riccati run's stored Euler-Lagrange solution at `psi`, in the basis of
+State `(u₁, u₂)` of the stored Euler-Lagrange solution at `psi`, in the basis of
 `ffs.solution.u_store`. A saved step is returned as stored; otherwise the system is integrated to
 `psi` from the nearest saved step that no singular surface separates from it. The stored basis is a
 constant right-multiple of the integrated one and the system is linear in `u`, so this is the state
 the integrator would have saved at `psi`, without interpolating between saved steps.
 """
-function solution_state_at(ffs::ForceFreeStatesResult, psi::Float64; rtol::Float64=ffs.control.algorithm.eulerlagrange_tolerance)
+function solution_state_at(ffs::ForceFreeStatesResult, psi::Float64; rtol::Float64=1e-10)
     sol = ffs.solution
-    sol !== nothing && sol.basis === :el_axis ||
-        throw(ArgumentError("solution_state_at needs an ODE integrator's ξ solution; a matched solution stores no conjugate momentum"))
+    sol === nothing && throw(ArgumentError("solution_state_at needs a ξ solution; the $(ffs.integrator) integrator produced none"))
     psis = @view sol.psi_store[1:sol.step]
     i = searchsortedlast(psis, psi)
     (i >= 1 && psis[i] == psi) && return sol.u_store[:, :, :, i]

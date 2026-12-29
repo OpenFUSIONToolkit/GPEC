@@ -261,7 +261,7 @@ end
 # Copy of ffs with the match applied: the matched ξ, its edge response (the matched columns are EF + plasma·cout, so
 # their edge response is too) and the free-boundary energies of that response with the solve's own vacuum.
 function _matched_result(ffs::ForceFreeStatesResult, match::MatchResult)
-    solution = isempty(match.xi) ? nothing : _unit_edge_profiles(ffs.basis, match.xi, match.xi_deriv, ffs.mats)
+    solution = isempty(match.xi) ? nothing : _outer_profiles(ffs.basis, match.xi, match.xi_deriv, ffs.mats, ffs)
     # Matched edge momentum: the ideal EF response plus the big-solution columns weighted by cout.
     wp = nothing
     free_boundary = nothing

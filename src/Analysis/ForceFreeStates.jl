@@ -44,18 +44,14 @@ const _RESONANCE_MASK = 0.1
 # (harmonic × ψ) points with |m − nq| ≥ _RESONANCE_MASK, harmonics m = mlow, mlow+1, … of toroidal mode n.
 _unmasked(q, mlow, nrow, n) = [abs(mlow + i - 1 - n * qj) >= _RESONANCE_MASK for i in 1:nrow, qj in q]
 
-# ξ^ψ of the least stable free-boundary eigenmode. Forward stores its solution already rotated into the eigenmodes
-# (scaled by 2π·ψ₀·10⁻³); Galerkin stores one column per unit edge displacement, so its columns are combined by the
-# least stable eigenvector with the same scaling.
-_least_stable(xi, wt, psio, gal::Bool) =
-    gal ? reduce(hcat, [xi[:, :, i] * (wt[:, 1] .* (2π * psio * 1e-3)) for i in axes(xi, 3)]) : xi[:, 1, :]
+# ξ^ψ of the least stable free-boundary eigenmode, scaled by 2π·ψ₀·10⁻³, from the unit-edge-displacement columns `xi`.
+_least_stable(xi, wt, psio) = reduce(hcat, [xi[:, :, i] * (wt[:, 1] .* (2π * psio * 1e-3)) for i in axes(xi, 3)])
 
 function _mode_displacement_data(r::ForceFreeStatesResult)
     sol = r.solution
-    xi = _least_stable(sol.u_store[:, :, 1, :], r.free_boundary === nothing ? nothing : r.free_boundary.wt, r.equil.psio,
-        sol.basis === :unit_edge && r.free_boundary !== nothing)
+    xi = _least_stable(sol.u_store[:, :, 1, :], r.free_boundary.wt, r.equil.psio)
     keep = _unmasked(sol.q_store, r.mlow, size(xi, 1), r.nlow)
-    return (; mlow=r.mlow, psi=sol.psi_store, xi, keep, dW=r.free_boundary === nothing ? nothing : _first_energy(r.free_boundary.et), matched=_matched(r))
+    return (; mlow=r.mlow, psi=sol.psi_store, xi, keep, dW=_first_energy(r.free_boundary.et), matched=_matched(r))
 end
 
 function _mode_displacement_data(h5path::AbstractString)
@@ -63,7 +59,7 @@ function _mode_displacement_data(h5path::AbstractString)
         # An ODE integrator stores its profiles in ForwardIntegration, a Galerkin solve in GalerkinIntegration, a matched solution in Match.
         group = !isempty(fid["$_FWD/xi_psi"]) ? _FWD : haskey(fid, "$_MATCH/xi_psi") ? _MATCH : _GAL
         psi = read(fid["$group/psi"])
-        xi = _least_stable(read(fid["$group/xi_psi"]), read(fid["$_FBS/W_freeboundary_eigenmodes"]), read(fid["Equilibrium/psi_total"]), group != _FWD)
+        xi = _least_stable(read(fid["$group/xi_psi"]), read(fid["$_FBS/W_freeboundary_eigenmodes"]), read(fid["Equilibrium/psi_total"]))
         mlow = read(fid["Info/mlow"])
         keep = _unmasked(read(fid["$group/q"]), mlow, size(xi, 1), read(fid["Info/nlow"]))
         (; mlow, psi, xi, keep, dW=_first_energy(read(fid["$_FBS/eigenmode_energies"])), matched=_matched(fid))

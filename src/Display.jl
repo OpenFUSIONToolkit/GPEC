@@ -126,7 +126,7 @@ function Base.show(io::IO, s::SingType)
 end
 
 function Base.show(io::IO, s::SolutionProfiles)
-    return print(io, "SolutionProfiles(", s.basis, ", ", s.step, " ψ nodes ∈ ", _span(s.psi_store), ", ξ ", _shape(s.u_store), ")")
+    return print(io, "SolutionProfiles(", s.step, " ψ nodes ∈ ", _span(s.psi_store), ", ξ ", _shape(s.u_store), ")")
 end
 
 function Base.show(io::IO, fb::FreeBoundaryResult)
@@ -180,7 +180,7 @@ function Base.show(io::IO, r::ForceFreeStates.ForceFreeStatesResult)
 end
 
 function _solution_note(r::ForceFreeStates.ForceFreeStatesResult)
-    r.solution === nothing || return "ξ profiles stored ($(r.solution.step) ψ nodes, $(r.solution.basis) basis)"
+    r.solution === nothing || return "ξ profiles stored ($(r.solution.step) ψ nodes)"
     return "not computed ($(r.integrator) without a match)"
 end
 
@@ -283,7 +283,6 @@ function Base.show(io::IO, ::MIME"text/plain", r::PlasmaResponse)
     _row(io, "Coupling", coupling)
     isempty(r.dominant_singular_values) || _row(io, "Dominant σ", _list(_fmt.(r.dominant_singular_values); max=3))
     _row(io, "Torque resp.", isempty(r.T_xe) ? "not computed" : "T_xe $(_shape(r.T_xe))")
-    r.unit_edge_basis && _row(io, "Basis", "unit edge displacement")
     _plots_row(io, r)
     return nothing
 end

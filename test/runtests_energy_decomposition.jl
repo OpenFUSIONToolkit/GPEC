@@ -114,6 +114,16 @@ using TOML
         @test red.dW_standard ≈ ed.dW_standard rtol = 1e-5  # measured 1.4e-6
     end
 
+    @testset "Galerkin solution" begin
+        # Its conjugate momentum is computed from Ξ and Ξ′; the decomposition reads it at every node.
+        gffs = solve_deck(template; integrator="Galerkin", eq_overrides=overrides)
+        ged = ED.decompose_plasma_energy(gffs; eigenmodes=[1, 2])
+        @test all(abs.(ged.relative_error_standard) .< 5e-4)
+        @test ged.dW_standard ≈ ed.dW_standard rtol = 1e-4
+        matched = solve(MatchProblem(gffs; eta=1e-7, rho=1e-7, rotation=1.0), GGJModel())
+        @test_throws "not matched ones" ED.decompose_plasma_energy(matched)
+    end
+
     @testset "F′ ≠ 0: the DIII-D-like reconstruction" begin
         # The Solovev fixture has F′ = 0, so the poloidal current and the qF′ part of j^ζ are exercised only here.
         dffs = solve_deck(joinpath(@__DIR__, "..", "examples", "DIIID-like_ideal_example"))

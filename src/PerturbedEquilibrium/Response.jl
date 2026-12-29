@@ -2,7 +2,7 @@
     build_response_operators!(resp; verbose=false)
 
 Build the control-surface response operators of `resp.ffs` onto `resp` (Fortran gpresp, resp_index=0
-energy method): the eigenmode flux matrix, the wt0-based plasma inductance Λ, the vacuum surface
+energy method): the solution-column flux matrix, the wt0-based plasma inductance Λ, the vacuum surface
 inductance L, the permeability P = Λ·L⁻¹ and the reluctance, kept in flux space and conformed to the
 root-area-weighted field space for output [Park et al., Phys. Plasmas 14, 052110 (2007)].
 """
@@ -11,7 +11,7 @@ function build_response_operators!(resp::PlasmaResponse; verbose::Bool=false)
     equil = ffs.equil
     verbose && @info "Computing plasma response (wt0-based inductance)"
 
-    # Build flux matrix from ForceFreeStates eigenmodes [mode × eigenmode]
+    # Build flux matrix from the ForceFreeStates solution [mode × column]
     resp.flux_matrix = build_flux_matrix(equil, ffs.solution, ffs)
 
     # Plasma inductance Lambda (wt0 formula, Fortran resp_induct_flag=TRUE default)

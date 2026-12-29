@@ -183,13 +183,17 @@ const MAIN_H5_ANNOTATIONS = [
     "ForceFreeStates/Solutions/ForwardIntegration/q" =>
         (; long_name="safety factor at saved solution snapshots", dims=("psi",), attach=(1 => "ForceFreeStates/Solutions/ForwardIntegration/psi",)),
     "ForceFreeStates/Solutions/ForwardIntegration/xi_psi" =>
-        (; long_name="fundamental-matrix solutions ξ^ψ (arbitrary amplitude)", dims=("mode", "solution", "psi"), attach=(3 => "ForceFreeStates/Solutions/ForwardIntegration/psi",)),
+        (;
+            long_name="ideal or kinetic solutions ξ^ψ, one per edge mode with unit displacement at the edge; times W_freeboundary_eigenmodes gives the free-boundary eigenmodes",
+            dims=("mode", "solution", "psi"),
+            attach=(3 => "ForceFreeStates/Solutions/ForwardIntegration/psi",)
+        ),
     "ForceFreeStates/Solutions/ForwardIntegration/u2" =>
-        (; long_name="conjugate momenta of the fundamental-matrix solutions (arbitrary amplitude)", dims=("mode", "solution", "psi")),
+        (; long_name="conjugate momenta of the unit-edge-displacement solutions ξ^ψ", dims=("mode", "solution", "psi")),
     "ForceFreeStates/Solutions/ForwardIntegration/dxi_psidpsi" =>
-        (; long_name="ψ_N derivative of the fundamental-matrix solutions ξ^ψ (arbitrary amplitude)", dims=("mode", "solution", "psi")),
+        (; long_name="ψ_N derivative of the unit-edge-displacement solutions ξ^ψ", dims=("mode", "solution", "psi")),
     "ForceFreeStates/Solutions/ForwardIntegration/xi_s" =>
-        (; long_name="Clebsch surface-displacement solutions Ξ_s (arbitrary amplitude)", dims=("mode", "solution", "psi"),
+        (; long_name="Clebsch surface displacement Ξ_s of the unit-edge-displacement solutions", dims=("mode", "solution", "psi"),
             attach=(3 => "ForceFreeStates/Solutions/ForwardIntegration/psi",)),
     "ForceFreeStates/Solutions/ForwardIntegration/crit" =>
         (; long_name="DCON zero-crossing criterion at saved snapshots", dims=("psi",), attach=(1 => "ForceFreeStates/Solutions/ForwardIntegration/psi",)),
@@ -199,6 +203,9 @@ const MAIN_H5_ANNOTATIONS = [
         (; long_name="safety factor q on the Galerkin solution grid", dims=("psi",), attach=(1 => "ForceFreeStates/Solutions/GalerkinIntegration/psi",)),
     "ForceFreeStates/Solutions/GalerkinIntegration/xi_psi" =>
         (; long_name="closed axis-to-edge ξ^ψ profiles (ideal closure; identity-at-edge basis)", dims=("mode", "solution", "psi"),
+            attach=(3 => "ForceFreeStates/Solutions/GalerkinIntegration/psi",)),
+    "ForceFreeStates/Solutions/GalerkinIntegration/u2" =>
+        (; long_name="conjugate momenta of the closed ξ^ψ profiles", dims=("mode", "solution", "psi"),
             attach=(3 => "ForceFreeStates/Solutions/GalerkinIntegration/psi",)),
     "ForceFreeStates/Solutions/GalerkinIntegration/dxi_psidpsi" =>
         (; long_name="ψ_N derivative of the closed ξ^ψ profiles", dims=("mode", "solution", "psi"), attach=(3 => "ForceFreeStates/Solutions/GalerkinIntegration/psi",)),
@@ -211,6 +218,9 @@ const MAIN_H5_ANNOTATIONS = [
         (; long_name="safety factor q on the matched-solution grid", dims=("psi",), attach=(1 => "ForceFreeStates/Solutions/Match/psi",)),
     "ForceFreeStates/Solutions/Match/xi_psi" =>
         (; long_name="closed axis-to-edge ξ^ψ profiles (inner-layer closure; identity-at-edge basis)", dims=("mode", "solution", "psi"),
+            attach=(3 => "ForceFreeStates/Solutions/Match/psi",)),
+    "ForceFreeStates/Solutions/Match/u2" =>
+        (; long_name="conjugate momenta of the closed ξ^ψ profiles", dims=("mode", "solution", "psi"),
             attach=(3 => "ForceFreeStates/Solutions/Match/psi",)),
     "ForceFreeStates/Solutions/Match/dxi_psidpsi" =>
         (; long_name="ψ_N derivative of the closed ξ^ψ profiles", dims=("mode", "solution", "psi"), attach=(3 => "ForceFreeStates/Solutions/Match/psi",)),
@@ -244,10 +254,12 @@ const MAIN_H5_ANNOTATIONS = [
             long_name="Mercier exponent α = √(−D_I) the solve's asymptotic series used at each rational surface (ν = α − 1/2); converges to SingularSurfaces/D_I with the poloidal harmonics retained",
             dims=("surface",), attach=(1 => "SingularSurfaces/rational_psi", 1 => "SingularSurfaces/rational_q")),
     "SingularSurfaces/ca_left" =>
-        (; long_name="asymptotic large/small-solution coefficient matrices just left of each surface (zero-extent when not computed — ideal crossings only)",
+        (;
+            long_name="asymptotic large/small-solution coefficients of the solutions ξ^ψ (unit edge displacement) just left of each surface (zero-extent when not computed — ideal crossings only)",
             dims=("mode", "solution", "large_small", "surface")),
     "SingularSurfaces/ca_right" =>
-        (; long_name="asymptotic large/small-solution coefficient matrices just right of each surface (zero-extent when not computed — ideal crossings only)",
+        (;
+            long_name="asymptotic large/small-solution coefficients of the solutions ξ^ψ (unit edge displacement) just right of each surface (zero-extent when not computed — ideal crossings only)",
             dims=("mode", "solution", "large_small", "surface")),
     "SingularSurfaces/E" =>
         (; long_name="Glasser-Greene-Johnson coefficient E per surface", dims=("surface",), attach=(1 => "SingularSurfaces/rational_psi", 1 => "SingularSurfaces/rational_q")),

@@ -48,10 +48,8 @@ spectra.
 
   - `ffs::ForceFreeStatesResult` - The result the operators were built from.
   - `m_modes`, `n_modes` - Poloidal and toroidal mode number of each entry of a spectrum [numpert_total].
-  - `unit_edge_basis::Bool` - The solution is a Galerkin or `MatchProblem` one (`basis = :unit_edge`); the singular coupling
-    then takes Ξ′ from its `du_store`.
   - `compute_singular_coupling::Bool`, `compute_torque_response::Bool` - The [`plasma_response`](@ref) options it was built with.
-  - `flux_matrix::Matrix{ComplexF64}` - Control-surface flux of the free-boundary eigenmodes [mode × eigenmode].
+  - `flux_matrix::Matrix{ComplexF64}` - Control-surface flux of each solution column [mode × column].
   - `plasma_inductance_flux`, `surface_inductance_flux`, `permeability_flux` - Λ, L and P = Λ·L⁻¹ acting
     on the physical control-surface flux Φ_x; the applied quantities and energies are evaluated with these.
   - `geometric_matrices` - The S, T, X, Y, Z interpolants of `ForceFreeStates.build_kinetic_metric_matrices`, which turn a
@@ -111,7 +109,6 @@ on a `ResonantCoupling`):
     ffs::ForceFreeStatesResult
     m_modes::Vector{Int} = Int[]
     n_modes::Vector{Int} = Int[]
-    unit_edge_basis::Bool = false
     compute_singular_coupling::Bool = true
     compute_torque_response::Bool = false
 

@@ -53,7 +53,7 @@ ForceFreeStatesResult  Riccati, ideal closure
   Fixed boundary     8 crit sign changes (unvalidated, not a stability verdict)
   Free boundary      stable: et₁ = 16.4, ep₁ = 14.04, ev₁ = 2.365, vacuum λ = 2.315
   Δ′_ii (ψ_N)        2/1: 0.1781, 3/1: -317.9
-  Solution           ξ profiles stored (448 ψ nodes, el_axis basis)
+  Solution           ξ profiles stored (448 ψ nodes)
   Wall               ConformalWall, standoff = 0.2415 a
   Plots              14 of 15 available (see available_plots)
 ```
