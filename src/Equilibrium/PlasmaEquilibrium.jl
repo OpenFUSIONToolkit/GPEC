@@ -392,15 +392,15 @@ The final, self-contained result of the equilibrium reconstruction, in flux coor
 
       + `rzphi_xs::Vector{Float64}`: ψ coordinates (length mpsi+1)
       + `rzphi_ys::Vector{Float64}`: θ coordinates (length mtheta+1)
-  - **Geometric quantities (rzphi, 4 interpolants):**
-    2D cubic interpolants for flux-coordinate mapping with periodic BC in theta.
+  - **Geometric quantities (four rzphi channels):**
+    Callable flux-coordinate maps with periodic poloidal angle and cached nodal derivatives.
 
       + **x value:** normalized ψ
       + **y value:** SFL poloidal angle ∈ [0, 1]
-      + `rzphi_rsquared::CubicInterpolantND`: r_coord² = (R - ro)² + (Z - zo)²
-      + `rzphi_offset::CubicInterpolantND`: η/(2π) - θₙₑw (angle offset)
-      + `rzphi_nu::CubicInterpolantND`: ν in ϕ = 2πζ + ν(ψ, θ)
-      + `rzphi_jac::CubicInterpolantND`: Jacobian
+      + `rzphi_rsquared`: r_coord² = (R - ro)² + (Z - zo)²
+      + `rzphi_offset`: η/(2π) - θₙₑw (angle offset)
+      + `rzphi_nu`: ν in ϕ = 2πζ + ν(ψ, θ)
+      + `rzphi_jac`: Jacobian
   - **Physics quantities (eqfun, 3 interpolants):**
     2D cubic interpolants storing local physics and geometric quantities.
 
@@ -423,7 +423,7 @@ The final, self-contained result of the equilibrium reconstruction, in flux coor
   - `kinetic::Union{Nothing,KineticProfileData}`: the raw kinetic profiles of `config.kinetic_file` (or of
     [`attach_kinetic_profiles!`](@ref)), on the file's own ψ grid; `nothing` when none are attached
 """
-mutable struct PlasmaEquilibrium{P<:ProfileSplines,G<:GeometryProfileSplines,I2D<:FastInterpolations.CubicInterpolantND}
+mutable struct PlasmaEquilibrium{P<:ProfileSplines,G<:GeometryProfileSplines,C,I2D<:FastInterpolations.CubicInterpolantND}
     config::EquilibriumConfig
     params::EquilibriumParameters
     profiles::P
@@ -433,11 +433,11 @@ mutable struct PlasmaEquilibrium{P<:ProfileSplines,G<:GeometryProfileSplines,I2D
     rzphi_xs::Vector{Float64}
     rzphi_ys::Vector{Float64}
 
-    # Geometric quantities (4 interpolants)
-    rzphi_rsquared::I2D
-    rzphi_offset::I2D
-    rzphi_nu::I2D
-    rzphi_jac::I2D
+    # Geometry channels share the same point and nodal evaluation interface.
+    rzphi_rsquared::C
+    rzphi_offset::C
+    rzphi_nu::C
+    rzphi_jac::C
 
     # Physics quantities (3 interpolants)
     eqfun_B::I2D

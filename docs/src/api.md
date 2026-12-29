@@ -106,6 +106,7 @@ Analytic equilibria take their parameters from a config object, with the `eq_typ
 
 ```julia
 eq = PlasmaEquilibrium(Equilibrium.SolovevConfig(; elongation=1.5); mpsi=0)
+eq = PlasmaEquilibrium(Equilibrium.SolovevConfig(); jac_type="pest", geometry_method="analytic")
 eq = PlasmaEquilibrium(dd; imas_cocos=11)    # inverse flux-surface grid if the dd has one, else rectangular ψ(R,Z) map
 ```
 

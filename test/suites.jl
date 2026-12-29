@@ -13,6 +13,7 @@ const TEST_SUITES = [
     "runtests_core_capped_knots.jl" => "core",
     "runtests_coordinate_invariant.jl" => "core",
     "runtests_eulerlagrange.jl" => "core",
+    "runtests_solovev_geometry.jl" => "core",
     "runtests_riccati.jl" => "core",
     "runtests_galerkin.jl" => "core",
     "runtests_galerkin_cholesky.jl" => "core",

@@ -28,6 +28,7 @@ specified in the input.
 
   - `eq_type::String` - Type of equilibrium file ("efit", "chease", "ifile", "imas", ...); an analytic config implies its own
   - `eq_filename::String` - Path to equilibrium input file
+  - `geometry_method::String` - Flux-coordinate geometry evaluation ("numerical", "analytic", or "auto")
   - `jac_type::String` - Jacobian coordinate type ("hamada", "pest", "equal_arc", "boozer", "park", "custom")
   - `power_bp::Int` - Poloidal field power exponent for Jacobian (internal, derived from `jac_type`; not a deck key)
   - `power_b::Int` - Total field power exponent for Jacobian (internal, derived from `jac_type`; not a deck key)
@@ -75,6 +76,7 @@ specified in the input.
     r0_norm::Float64 = 1.0
     b0_norm::Float64 = 1.0
 
+    geometry_method::String = "numerical"
     jac_type::String = "hamada"
     power_bp::Int = 0
     power_b::Int = 0
@@ -117,10 +119,11 @@ specified in the input.
     Inner constructor that derives the Jacobian exponents from `jac_type` and validates the inputs.
     """
     # The `_` slots are the `power_*` fields, always derived from `jac_type` here.
-    function EquilibriumConfig(eq_type, eq_filename, r0_norm, b0_norm, jac_type, _, _, _, _,
+    function EquilibriumConfig(eq_type, eq_filename, r0_norm, b0_norm, geometry_method, jac_type, _, _, _, _,
         jac_custom_power_bp, jac_custom_power_b, jac_custom_power_r, jac_custom_power_rc,
         grid_type, psilow, psihigh, mpsi, psi_accuracy, mtheta, newq0, flux_surface_rtol,
         imas_cocos, imas_use_inverse, kinetic_file, kinetic_group, kinetic_format, composition...)
+        geometry_method in ("numerical", "analytic", "auto") || throw(ArgumentError("geometry_method must be numerical, analytic or auto, got $geometry_method"))
         if jac_type == "hamada"
             @info "Forcing hamada coordinate jacobian exponents: power_*"
             power_b = 0
@@ -188,7 +191,7 @@ specified in the input.
         kinetic_format in KINETIC_FORMATS || error("kinetic_format = \"$kinetic_format\" must be one of $KINETIC_FORMATS")
         isempty(kinetic_file) && eq_type != "imas" && any(!isnothing, composition) &&
             error("the kinetic composition keys of [Equilibrium] describe the profiles of kinetic_file (or of an IMAS dd); set kinetic_file")
-        return new(eq_type, eq_filename, r0_norm, b0_norm, jac_type, power_bp, power_b, power_r, power_rc,
+        return new(eq_type, eq_filename, r0_norm, b0_norm, geometry_method, jac_type, power_bp, power_b, power_r, power_rc,
             jac_custom_power_bp, jac_custom_power_b, jac_custom_power_r, jac_custom_power_rc,
             grid_type, psilow, psihigh, mpsi, psi_accuracy, mtheta, newq0, flux_surface_rtol,
             imas_cocos, imas_use_inverse, kinetic_file, kinetic_group, kinetic_format, composition...)
@@ -215,6 +218,7 @@ A mutable struct containing computed equilibrium parameters and diagnostic flags
   - `ro::Union{Nothing,Float64}` - R-coordinate of the magnetic axis [m]
   - `zo::Union{Nothing,Float64}` - Z-coordinate of the magnetic axis [m]
   - `psio::Union{Nothing,Float64}` - Total flux difference |ψ_axis - ψ_boundary| [Wb/rad]
+  - `geometry_method_resolved::String` - Flux-coordinate geometry used to form this equilibrium
   - `psihigh_resolved::Union{Nothing,Float64}` - Outer flux limit the equilibrium was formed on
     (the outermost ψ node); the plasma edge downstream of `PlasmaEquilibrium`.
   - `rsep::Union{Nothing,Vector{Float64}}` - R-coordinates of the plasma boundary [m]
@@ -269,6 +273,7 @@ A mutable struct containing computed equilibrium parameters and diagnostic flags
     ro::Union{Nothing,Float64} = nothing
     zo::Union{Nothing,Float64} = nothing
     psio::Union{Nothing,Float64} = nothing
+    geometry_method_resolved::String = "numerical"
     psihigh_resolved::Union{Nothing,Float64} = nothing
     rsep::Union{Nothing,Vector{Float64}} = nothing
     zsep::Union{Nothing,Vector{Float64}} = nothing

@@ -448,8 +448,14 @@ function equilibrium_from_h5(h5path::AbstractString)
         collect(theta) == ys || error("$h5path has a nonuniform equilibrium theta grid")
         grid2d = (xs, theta)
         opts2d = (bc=(CubicFit(), PeriodicBC()), extrap=(ExtendExtrap(), WrapExtrap()))
-        rzphi = map(("rcoords", "offset", "nu", "jac")) do name
-            cubic_interp(grid2d, Matrix{Float64}(read(f, "Equilibrium/Geometry/$name")); opts2d...)
+        rzphi = if params.geometry_method_resolved == "analytic"
+            source = analytic_config(inputs)
+            source isa Equilibrium.SolovevConfig || error("Missing analytic geometry source in $h5path")
+            first(Equilibrium.solovev_grid(source, config, xs, ys))
+        else
+            map(("rcoords", "offset", "nu", "jac")) do name
+                cubic_interp(grid2d, Matrix{Float64}(read(f, "Equilibrium/Geometry/$name")); opts2d...)
+            end
         end
         eqfun = Equilibrium._eqfun_from_geometry(profiles, rzphi..., params.ro, params.psio, grid2d, opts2d)
         geometry = Equilibrium.compute_geometry_profiles(xs, ys, rzphi[1], rzphi[2], rzphi[4], params.ro)

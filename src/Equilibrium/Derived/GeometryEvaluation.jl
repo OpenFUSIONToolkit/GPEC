@@ -1,3 +1,26 @@
+function resolve_geometry_method(config, source)
+    config.geometry_method == "numerical" && return "numerical"
+    if source isa SolovevConfig && config.jac_type in SOLOVEV_COORDINATES &&
+       config.psilow > 0 && 0 < source.a * sqrt(config.psihigh) / source.r0 < 0.5
+        return "analytic"
+    end
+    config.geometry_method == "auto" && return "numerical"
+    throw(
+        ArgumentError(
+            "No analytic geometry for $(config.eq_type) with $(config.jac_type) on the requested domain. Use Solov'ev with Hamada, PEST or Boozer, psilow > 0 and a√psihigh/R₀ < 1/2."
+        )
+    )
+end
+
+# A surface evaluator lets reconstruction reuse the angle integrals for all points at one ψ.
+analytic_surface(eq::PlasmaEquilibrium, psi) = solovev_surface(eq.rzphi_rsquared.chart, psi)
+surface_point(surface, theta) = solovev_point(surface, 2π * theta)
+
+# Common coordinate interface. Angles in turns, ν in radians.
+function _geometry_point(c::SolovevCoordinate, eq, psi, theta)
+    return solovev_point(solovev_surface(c.chart, psi), 2π * theta)
+end
+
 function _geometry_point(c::FastInterpolations.CubicInterpolantND, eq, psi, theta)
     pt = (psi, theta)
     hint = (Ref(1), Ref(1))

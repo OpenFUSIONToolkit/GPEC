@@ -79,7 +79,7 @@ function Base.show(io::IO, ::MIME"text/plain", eq::PlasmaEquilibrium)
     _row(io, "Beta", "β_N = $(_fmt(p.betan)), β_t = $betat, β_p(1) = $(_fmt(p.betap1)), l_i(1) = $(_fmt(p.li1))")
     _row(io, "Field/current", "B_T = $(_fmt(p.bt0)) T, I_p = $(_fmt(p.crnt)) MA")
     _row(io, "Shape", "R = $(_fmt(p.rmean)) m, a = $(_fmt(p.amean)) m, κ = $(_fmt(p.kappa)), δ_upper = $(_fmt(p.delta1)), δ_lower = $(_fmt(p.delta2))")
-    _row(io, "Grid", "$(length(eq.rzphi_xs)) ψ × $(length(eq.rzphi_ys)) θ, ψ ∈ $(_span(eq.rzphi_xs)), $(eq.config.jac_type) coordinates")
+    _row(io, "Grid", "$(length(eq.rzphi_xs)) ψ × $(length(eq.rzphi_ys)) θ, ψ ∈ $(_span(eq.rzphi_xs)), $(eq.config.jac_type) coordinates, $(p.geometry_method_resolved) geometry")
     _row(io, "Kinetic", eq.kinetic === nothing ? "none attached" : _list(_kinetic_names(eq.kinetic); max=14))
     _plots_row(io, eq)
     return nothing

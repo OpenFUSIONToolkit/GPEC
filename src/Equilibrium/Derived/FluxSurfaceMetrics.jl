@@ -3,6 +3,12 @@ function rzphi_primitives(equil::PlasmaEquilibrium, psi::Float64, theta::Float64
     return _rzphi_primitives(equil.rzphi_rsquared, equil, psi, theta, hint, with_nu)
 end
 
+function _rzphi_primitives(c::SolovevCoordinate, equil, psi, theta, hint, with_nu)
+    p = _geometry_point(c, equil, psi, theta)
+    r, off, nu, jac = solovev_channels(p, theta)
+    return (; r2=r[1], deta=off[1], jac=jac[1], r2_y=r[3], deta_y=off[3], nu_y=with_nu ? nu[3] : nothing)
+end
+
 function _rzphi_primitives(c::FastInterpolations.CubicInterpolantND, equil, psi, theta, hint, with_nu)
     pt = (psi, theta)
     r2 = c(pt; hint)

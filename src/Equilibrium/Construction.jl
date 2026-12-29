@@ -65,9 +65,12 @@ and attached, unless `kinetic` passes already-read ones.
 """
 function PlasmaEquilibrium(eq_config::EquilibriumConfig, source=nothing; override_psi_nodes::Union{Nothing,Vector{Float64}}=nothing,
     kinetic::Union{Nothing,KineticProfileData}=nothing)
+    method = resolve_geometry_method(eq_config, source)
     eq_input = run_input(eq_config, source)
 
-    plasma_equilibrium = if eq_config.eq_type == "efit_by_inversion"
+    plasma_equilibrium = if method == "analytic"
+        analytic_equilibrium(eq_input, source; override_psi_nodes)
+    elseif eq_config.eq_type == "efit_by_inversion"
         equilibrium_solver_by_inversion(eq_input; override_psi_nodes)
     elseif eq_config.eq_type == "efit_arclength"
         equilibrium_solver(eq_input, arclength_fieldline_int; override_psi_nodes)

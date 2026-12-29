@@ -28,6 +28,7 @@ using TOML
 using FastInterpolations
 using AdaptiveArrayPools
 import StaticArrays: @MMatrix, SVector, SMatrix
+using FastGaussQuadrature: gausslegendre
 import ..Utilities
 import IMASdd
 
@@ -46,6 +47,7 @@ include("Axisymmetric/SolveTolerances.jl")
 include("Grid/GridRefinement.jl")
 include("Grid/PsiGrid.jl")
 include("Axisymmetric/Separatrix.jl")
+include("Sources/Analytic/SolovevGeometry.jl")
 include("Derived/GeometryEvaluation.jl")
 include("Derived/FluxSurfaceMetrics.jl")
 include("Derived/CoordinateInvariant.jl")

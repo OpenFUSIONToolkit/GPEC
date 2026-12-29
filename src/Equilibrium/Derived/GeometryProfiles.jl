@@ -11,14 +11,14 @@ equilibrium construction time. Port of Fortran `set_geom` (pentrc/dcon_interface
         → GeometryProfileSplines
 
 Build named cubic splines for flux-surface-averaged area, ⟨r⟩, and ⟨R⟩ from the
-equilibrium's 2D rzphi interpolants, by trapezoidal sums over the θ nodes at the bicubic's nodal values.
+equilibrium's 2D rzphi interpolants, by trapezoidal sums over the θ nodes at the stored nodes.
 """
 function compute_geometry_profiles(
     rzphi_xs::Vector{Float64},
     rzphi_ys::Vector{Float64},
-    rzphi_rsquared::FastInterpolations.CubicInterpolantND,
-    rzphi_offset::FastInterpolations.CubicInterpolantND,
-    rzphi_jac::FastInterpolations.CubicInterpolantND,
+    rzphi_rsquared,
+    rzphi_offset,
+    rzphi_jac,
     ro::Float64
 )
     npsi = length(rzphi_xs)
